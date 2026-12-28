@@ -479,9 +479,11 @@
 .plan-renew-toggle.is-unset .renew-dot { background: var(--label-disabled); }
 .plan-renew-toggle.is-unset:hover { background: var(--fill-2); color: var(--label-2); }
 .quota-bars { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--label-2); }
-.q-row { display: grid; grid-template-columns: 18px minmax(48px, 1fr) 30px; align-items: center; gap: 6px; }
-.q-row b { text-align: right; font-weight: 600; color: var(--label); }
-.q-track { height: 5px; border-radius: 999px; background: var(--fill-2); overflow: hidden; }
+.q-row { display: flex; align-items: center; gap: 5px; }
+.q-row > span:first-child { width: 16px; flex-shrink: 0; }
+.q-row b { min-width: 32px; flex-shrink: 0; text-align: right; font-weight: 600; color: var(--label); }
+.q-row .q-reset { flex-shrink: 0; font-size: 10px; color: var(--label-3); white-space: nowrap; }
+.q-track { flex: 1; min-width: 34px; height: 5px; border-radius: 999px; background: var(--fill-2); overflow: hidden; }
 .q-track i { display: block; height: 100%; border-radius: 999px; }
 .q-track i.tone-success { background: #10b981; }
 .q-track i.tone-warning { background: #f59e0b; }

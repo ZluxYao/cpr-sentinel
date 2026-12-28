@@ -40,6 +40,35 @@ export interface QuotaEstimateConfig {
   useLimit?: boolean; countBy?: 'verdict' | 'group'
   planQuota: Record<string, number>
 }
+export interface WeComConfig {
+  enabled: boolean
+  webhookUrl: string
+  notifyOnDegraded: boolean
+  notifyOnRecovering: boolean
+  notifyOnRestored: boolean
+  digestEnabled: boolean
+  digestKind: 'daily' | 'interval'
+  digestTime: string
+  digestIntervalMinutes: number
+  digestTimezone: string
+  reportMode: 'brief' | 'standard' | 'custom'
+  customTemplate: string
+  expiringDays: number
+  upgradeStreakDays: number
+}
+export interface WeComState {
+  nextDigestDue?: number | null
+  lastDigestAt?: number | null
+  lastEventAt?: number | null
+  lastError?: string | null
+  sentTotal: number
+}
+export interface WeComPreview {
+  markdown: string
+  vars: Record<string, string>
+  presets: { brief: string; standard: string }
+  state: WeComState
+}
 export interface ProbeBar {
   at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string
 }
@@ -168,11 +197,11 @@ export interface Config {
   triggerPaused?: boolean;
   passive?: { enabled: boolean; plans: string[]; groups: string[]; rules: PassiveRule[] };
   requestModel: string; probeModel?: string; probeCases?: ProbeCase[]; timeline?: TimelineConfig;
-  recovery?: RecoveryConfig; naming?: NamingConfig; quotaEstimate?: QuotaEstimateConfig;
+  recovery?: RecoveryConfig; naming?: NamingConfig; quotaEstimate?: QuotaEstimateConfig; wecom?: WeComConfig;
   keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
   degradedModels: string[]; detectionMethod: DetectionMethod; detectionMethods?: DetectionMethod[]; confirmationMethod?: DetectionMethod | null; degradeRule: 'degraded_model' | 'target_mismatch'; normalGroupId: string; normalGroupIds?: string[]; aliases: Record<string, string>; lowConfidencePercent: number; degradedPercent: number; confirmationRounds: number;
   triggerErrorCodes: TriggerCode[]; triggerCooldownMinutes: number; triggerPlans: string[]; triggerGroups: string[]; pendingGroupId: string; moveBeforeDetection: boolean; autoRestore: boolean; restoreOriginal?: boolean; reviewTestGroup?: boolean;
-  lowConfidenceRetries: number; failureRetries: number; requestRejectedAction: 'continue' | 'disable'; retryDelaySeconds: number; autoDisable: boolean; autoMoveGroup: boolean; targetGroupId: string; retentionDays: number; retentionPerAccount: number;
+  lowConfidenceRetries: number; failureRetries: number; requestRejectedAction: 'continue' | 'disable'; retryDelaySeconds: number; autoDisable: boolean; autoMoveGroup: boolean; onlyMoveFromNormalGroups?: boolean; targetGroupId: string; retentionDays: number; retentionPerAccount: number;
   schedules?: SchedulePlan[]; reviewScheduleActions?: boolean; skipDetectConfirm?: boolean; manualRestoreOriginal?: boolean;
   schedule: { enabled: boolean; kind: string; intervalMinutes: number; time: string; timezone: string; scope: string; accountIds: string[]; filter: Filter };
   autoCheckUpdates: boolean; updateIntervalHours: number; mirrorPrefix: string; maxConcurrency: number; challengesPerRound: number;

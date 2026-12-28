@@ -11,6 +11,7 @@ mod naming;
 mod passive;
 mod probe;
 mod progress;
+mod wecom;
 use gateway_plugin_sdk::{
     CallBudgets, Manifest, PluginFault, Stage,
     call::management::*,
@@ -88,6 +89,8 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/move-degraded"),
         ("POST", "api/naming/apply"),
         ("POST", "api/subscriptions/sync"),
+        ("POST", "api/wecom/preview"),
+        ("POST", "api/wecom/test"),
         ("POST", "api/banks/check"),
         ("POST", "api/banks/apply"),
         ("POST", "api/banks/rollback"),
@@ -190,7 +193,7 @@ async fn handle(
         let mut m = runtime.state.lock().await;
         m.load(h).await?;
         return Ok(
-            json!({"config":m.control.config,"configRevision":m.control.config_revision,"healthRevision":m.health.revision(),"banks":m.bank_status(),"keys":keys,"groups":groups,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
+            json!({"config":m.control.config,"configRevision":m.control.config_revision,"healthRevision":m.health.revision(),"wecomState":m.control.wecom_state,"banks":m.bank_status(),"keys":keys,"groups":groups,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
         );
     }
 
@@ -358,6 +361,25 @@ async fn handle_locked(
                 _ => return Err(host::fault("willRenew 须为布尔值或 null")),
             };
             m.set_account_renew(h, account_id, will_renew).await
+        }
+        ("POST", "api/wecom/preview") => {
+            let draft: Option<wecom::WeComConfig> = body
+                .get("wecom")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| host::fault("企微配置格式无效"))?;
+            m.wecom_preview(h, draft).await
+        }
+        ("POST", "api/wecom/test") => {
+            let draft: Option<wecom::WeComConfig> = body
+                .get("wecom")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| host::fault("企微配置格式无效"))?;
+            let kind = body["kind"].as_str().unwrap_or("test");
+            m.wecom_send_test(h, draft, kind).await
         }
         ("POST", "api/naming/apply") => {
             let ids: Option<Vec<String>> = body

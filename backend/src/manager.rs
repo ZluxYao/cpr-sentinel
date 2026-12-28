@@ -60,6 +60,9 @@ pub struct Control {
     /// Poll window and last outcome of the request-log trigger.
     #[serde(default)]
     pub error_trigger: TriggerStatus,
+    /// Runtime delivery state of WeCom notifications & scheduled digests.
+    #[serde(default)]
+    pub wecom_state: crate::wecom::WeComState,
 }
 
 /// Request-log trigger state shown on the accounts page. `since` is the
@@ -109,6 +112,7 @@ impl Default for Control {
             pending_schedule: None,
             error_trigger_seen: vec![],
             error_trigger: TriggerStatus::default(),
+            wecom_state: crate::wecom::WeComState::default(),
         }
     }
 }
@@ -560,9 +564,20 @@ impl Manager {
             state.control.error_trigger.since = Some(now() + TRIGGER_OVERLAP_MS);
         }
         let timeline_changed = state.control.config.timeline != config.timeline;
+        let wecom_schedule_changed = state.control.config.wecom.schedule_fingerprint()
+            != config.wecom.schedule_fingerprint();
         state.control.config = config;
         if timeline_changed {
             state.health.bump_revision();
+        }
+        if !state.control.config.wecom.enabled || !state.control.config.wecom.digest_enabled {
+            state.control.wecom_state.next_digest_due = None;
+            if !state.control.config.wecom.enabled {
+                state.control.wecom_state.last_error = None;
+            }
+        } else if wecom_schedule_changed || state.control.wecom_state.next_digest_due.is_none() {
+            state.control.wecom_state.next_digest_due =
+                state.control.config.wecom.next_digest_due(now());
         }
         state.refresh_schedule_summary();
         if serde_json::to_vec(&state.control).unwrap().len() > host::STATE_LIMIT {
@@ -635,12 +650,13 @@ impl Manager {
             cfg.pending_group_id.clear();
         }
         // Older readers reject the multi-group field. Only restoration jobs
-        // need to persist it in their snapshot.
+        // or normal-group-guarded isolation jobs need to persist it in their snapshot.
+        let need_normal_for_guard = cfg.auto_move_group && cfg.only_move_from_normal_groups;
         cfg.restore_original &= cfg.auto_restore;
-        if cfg.restore_original {
+        if cfg.restore_original && !need_normal_for_guard {
             cfg.normal_group_id.clear();
         }
-        if !cfg.auto_restore || cfg.restore_original {
+        if (!cfg.auto_restore || cfg.restore_original) && !need_normal_for_guard {
             cfg.normal_group_ids.clear();
         }
         if !cfg.uses_fingerprint() {
@@ -1545,7 +1561,7 @@ impl Manager {
             // spend its remaining budget on redundant identity/update calls.
             let current = host::account_groups(host, &j.account_id).await?;
             if group_set(&current) == wanted {
-                return Ok(());
+                return Ok(true);
             }
             if j.trigger_group_verified {
                 if current != [j.config.pending_group_id.as_str()] {
@@ -1556,6 +1572,17 @@ impl Manager {
                     != plan.original_groups.iter().collect::<BTreeSet<_>>()
             {
                 return Err(fault("账户分组已变化，已停止计划自动移组"));
+            }
+            if !restore && j.config.only_move_from_normal_groups {
+                let normal = j.config.normal_groups();
+                let source_groups: &[String] = if j.trigger_group_verified {
+                    j.original_group_ids.as_deref().unwrap_or(&[])
+                } else {
+                    &current
+                };
+                if !source_groups.iter().any(|g| normal.contains(g)) {
+                    return Ok(false);
+                }
             }
             if !restore {
                 Self::action_account(host, j).await?;
@@ -1570,7 +1597,7 @@ impl Manager {
             )
             .await?;
             Self::action_account(host, j).await?;
-            Ok(())
+            Ok(true)
         };
         let result = match deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, action).await {
@@ -1588,7 +1615,8 @@ impl Manager {
             None => action.await,
         };
         match result {
-            Ok(()) => self.jobs[i].0.group_state = "moved".into(),
+            Ok(true) => self.jobs[i].0.group_state = "moved".into(),
+            Ok(false) => self.jobs[i].0.group_state = "skipped".into(),
             Err(e) => {
                 self.jobs[i].0.group_state = "failed".into();
                 self.jobs[i].0.group_error = Some(e.message);
@@ -1627,7 +1655,9 @@ impl Manager {
                 .await?;
             }
             self.check_identity(host, i).await?;
-            let original = if j.config.auto_restore && j.config.restore_original {
+            let original = if (j.config.auto_restore && j.config.restore_original)
+                || (j.config.auto_move_group && j.config.only_move_from_normal_groups)
+            {
                 Origins::load(host, std::iter::once(j.account_id.as_str()))
                     .await?
                     .get(&j.account_id, pending)
@@ -1721,6 +1751,17 @@ impl Manager {
         }
         if maintenance && self.control.next_due.is_some_and(|d| d <= now()) {
             self.run_due_plans(host).await?;
+        }
+        if maintenance
+            && self.control.config.wecom.enabled
+            && self.control.config.wecom.digest_enabled
+            && self
+                .control
+                .wecom_state
+                .next_digest_due
+                .is_some_and(|d| d <= now())
+        {
+            self.run_due_wecom_digest(host).await;
         }
         Ok(())
     }
@@ -2551,7 +2592,131 @@ impl Manager {
         {
             let _ = self.rename_single_account(host, &done.account_id).await;
         }
+        if self.control.config.wecom.enabled
+            && let Some(md) = crate::wecom::render_event_markdown(
+                &self.control.config.wecom,
+                outcome,
+                &done.account_name,
+                &done.message,
+                now(),
+            )
+        {
+            let webhook = self.control.config.wecom.webhook_url.clone();
+            match crate::wecom::send_markdown(host, &webhook, &md).await {
+                Ok(()) => {
+                    self.control.wecom_state.last_event_at = Some(now());
+                    self.control.wecom_state.last_error = None;
+                    self.control.wecom_state.sent_total =
+                        self.control.wecom_state.sent_total.saturating_add(1);
+                }
+                Err(e) => {
+                    self.control.wecom_state.last_error = Some(e.message);
+                }
+            }
+            let _ = self.save(host).await;
+        }
         Ok(())
+    }
+
+    async fn build_wecom_digest(
+        &mut self,
+        host: &HostClient,
+        override_wecom: Option<&crate::wecom::WeComConfig>,
+    ) -> Result<(String, BTreeMap<String, String>), PluginFault> {
+        let mut cfg = self.control.config.clone();
+        if let Some(wc) = override_wecom {
+            cfg.wecom = wc.clone();
+        }
+        let accounts = self.passive.accounts(host).await?;
+        self.health.load(host).await?;
+        self.lifecycle.load(host).await?;
+        let health_map = self.health.snapshot(&cfg.timeline);
+        let lc = self.lifecycle.snapshot(now());
+        let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
+        let vars =
+            crate::wecom::build_digest_vars(&cfg, &accounts, &health_map, total_output_usd, now());
+        let markdown = crate::wecom::render_digest_markdown(&cfg.wecom, &vars);
+        Ok((markdown, vars))
+    }
+
+    async fn run_due_wecom_digest(&mut self, host: &HostClient) {
+        let ts = now();
+        self.control.wecom_state.next_digest_due = self.control.config.wecom.next_digest_due(ts);
+        let webhook = self.control.config.wecom.webhook_url.clone();
+        let result = match self.build_wecom_digest(host, None).await {
+            Ok((md, _)) => crate::wecom::send_markdown(host, &webhook, &md).await,
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(()) => {
+                self.control.wecom_state.last_digest_at = Some(now());
+                self.control.wecom_state.last_error = None;
+                self.control.wecom_state.sent_total =
+                    self.control.wecom_state.sent_total.saturating_add(1);
+            }
+            Err(e) => {
+                self.control.wecom_state.last_error = Some(e.message);
+            }
+        }
+        let _ = self.save(host).await;
+    }
+
+    pub async fn wecom_preview(
+        &mut self,
+        host: &HostClient,
+        draft: Option<crate::wecom::WeComConfig>,
+    ) -> Result<Value, PluginFault> {
+        let (markdown, vars) = self.build_wecom_digest(host, draft.as_ref()).await?;
+        Ok(json!({
+            "markdown": markdown,
+            "vars": vars,
+            "presets": {
+                "brief": crate::wecom::PRESET_BRIEF,
+                "standard": crate::wecom::PRESET_STANDARD,
+            },
+            "state": self.control.wecom_state,
+        }))
+    }
+
+    pub async fn wecom_send_test(
+        &mut self,
+        host: &HostClient,
+        draft: Option<crate::wecom::WeComConfig>,
+        kind: &str,
+    ) -> Result<Value, PluginFault> {
+        let active_cfg = draft
+            .clone()
+            .unwrap_or_else(|| self.control.config.wecom.clone());
+        let webhook = active_cfg.webhook_url.trim().to_owned();
+        if webhook.is_empty() {
+            return Err(fault("请先填写企业微信机器人 Webhook 地址"));
+        }
+        let (markdown, _) = if kind == "digest" {
+            self.build_wecom_digest(host, Some(&active_cfg)).await?
+        } else {
+            let vars = BTreeMap::new();
+            let text = format!(
+                "### 🔔 CPR 哨兵 · 企微通道连通测试\n\n> 状态：<font color=\"info\">**Webhook 连接正常**</font>\n> 版本：`v{}`\n> 说明：实时降智/复活告警与定时汇总通知已就绪。",
+                env!("CARGO_PKG_VERSION")
+            );
+            (text, vars)
+        };
+        crate::wecom::send_markdown(host, &webhook, &markdown).await?;
+        let ts = now();
+        if kind == "digest" {
+            self.control.wecom_state.last_digest_at = Some(ts);
+        } else {
+            self.control.wecom_state.last_event_at = Some(ts);
+        }
+        self.control.wecom_state.last_error = None;
+        self.control.wecom_state.sent_total = self.control.wecom_state.sent_total.saturating_add(1);
+        let _ = self.save(host).await;
+        Ok(json!({
+            "ok": true,
+            "sentAt": ts,
+            "markdown": markdown,
+            "state": self.control.wecom_state,
+        }))
     }
 
     async fn restore_graduated_group(

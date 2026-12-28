@@ -1,5 +1,29 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.2`：企业微信实时/定时通知、7d 主窗口识别修复、5h/7d 重置时间显示与正常分组移组保护
+
+- **需求**：
+  1. 新增企业微信机器人 Webhook 通知，支持状态变更实时告警与定时汇总报告（含预设与自定义模板）。
+  2. 账户主表「订阅 / 额度 / 到期」列的 `5h` / `7d` 进度条直接显示重置时间，并修复实机截图中 Pro / ProMax 账号 7 天窗口未显示（被错归入 `5h`）的问题。
+  3. 新增「仅自动迁移正常分组内的账号」保护开关，避免非正常分组账号在测出降智时被误移入隔离组。
+- **改动**：
+  - 后端：
+    - `backend/src/wecom.rs`：新增企微通知模块（`WeComConfig`、`WeComState`、`PRESET_BRIEF`、`PRESET_STANDARD`、`build_digest_vars`、`render_digest_markdown`、`render_event_markdown`、`send_markdown`），通过 CPR 宿主托管出站 `host.http` 发送 Markdown 消息，附配置校验与模板渲染单元测试。
+    - `backend/src/host.rs`：重构 `extract_quota_windows`，按 `accountWide` 优先（屏蔽单模型限流窗口覆盖），并严格先按 `windowSeconds` 时长（`518400..=691200` / `>=2d` 归 `7d`，`14400..=21600` 归 `5h`）判定窗口类型，彻底修复 OpenAI Pro/ProMax 单 7 天 `primary` 窗口误判为 `5h` 的根因；新增 `extract_quota_windows_respects_duration_and_account_wide_priority` 单元测试。
+    - `backend/src/domain.rs`、`backend/src/manager.rs`、`backend/src/main.rs`：
+      - `Config` 新增 `wecom: WeComConfig` 与 `only_move_from_normal_groups: bool`（含正常分组非空且与隔离组互斥校验）；
+      - `apply_group_action` 在开启 `only_move_from_normal_groups` 时核验来源分组是否属于 `normal_groups()`，不属于则跳过移组（`group_state = "skipped"`，消息显示「未在正常分组，已保留原分组」），并在任务快照及 `prepare_test_group` 中保留所需 `normal_group_ids` / `original_group_ids`；新增 `only_move_from_normal_groups_validation_and_skip_message` 单元测试；
+      - `Control` 新增 `wecom_state`，在 `set_config` 计算 DST 安全下次定时汇总时间，在 `start_tick` 驱动定时汇总，在 `on_job_completed` 驱动 3 类实时告警；新增 `POST api/wecom/preview`、`POST api/wecom/test` 并在 `GET api/bootstrap` 附带 `wecomState`。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/components/Settings.vue`：新增「企微通知」配置页（发送统计状态条、Webhook 掩码显隐、测试/立即汇总发送、3 类实时告警开关、每日/间隔调度与时区、精简/标准/自定义模板与 22 变量快捷胶囊、实时预览框）；在「降智处理 → 确认降智后」新增「仅自动迁移『正常分组』内的账号」开关与实时校验提示。
+    - `frontend/src/App.vue`、`frontend/src/style.css`：新增 `formatResetShort(iso, now)`，在 `5h` / `7d` 进度条右侧直接显示短格式倒计时或日期时间（`<24h` 显示 `42m`/`3h15m`，`>=24h` 显示 `MM-DD HH:mm`），微调 `plan` 列最小宽至 `190px` 及 `.q-row b` 最小宽至 `32px`。
+  - 版本与发布：递增补丁版本至 `0.1.2`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.2.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（58 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 桌面端与 390×780 移动端）：验证了「企微通知」全交互、主表 `5h` / `7d`（含 `promax` 单 7 天窗口与 `100%` 间距）重置时间展示，以及「降智处理」中「仅自动迁移正常分组内的账号」开关与保存校验，零控制台报错与失败请求。
+- **未验证项 / 限制**：真实企微机器人 Webhook 出站送达与 `v0.1.2` Linux `x86_64` 打包发布待推送 `v0.1.2` 标签后由 GitHub Actions 与 CPR 宿主机实测验证。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.1`：续订本地开关、单号已用/预估额度与完整健康生命线弹窗
 
 - **需求**：

@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -41,7 +41,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   }
   throw new Error('数据正在更新，请稍后重试')
 }
-export interface Bootstrap { config: Config; configRevision: number; healthRevision?: number; groups: Group[]; keys: { id: string; name: string }[]; jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }
+export interface Bootstrap { config: Config; configRevision: number; healthRevision?: number; wecomState?: WeComState; groups: Group[]; keys: { id: string; name: string }[]; jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }
 export const api = {
   health: () => request<HealthSnapshot>('GET', 'api/health'),
   healthTimeline: (accountId: string) => request<AccountTimelineDetail>('GET', `api/health/timeline?accountId=${encodeURIComponent(accountId)}`),
@@ -78,6 +78,8 @@ export const api = {
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),
+  wecomPreview: (wecom?: WeComConfig) => request<WeComPreview>('POST', 'api/wecom/preview', wecom ? { wecom } : {}),
+  wecomTest: (wecom?: WeComConfig, kind: 'test' | 'digest' = 'test') => request<{ ok: boolean; sentAt: number; markdown: string; state: WeComState }>('POST', 'api/wecom/test', { ...(wecom ? { wecom } : {}), kind }),
   lifecycle: () => request<LifecycleResponse>('GET', 'api/lifecycle'),
   syncLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/sync', {}),
   updateLifecycle: (patch: Record<string, unknown>) => request<{ profile: LifecycleProfileView }>('POST', 'api/lifecycle/update', patch),

@@ -630,21 +630,69 @@ fn extract_quota_windows(
     let mut r5 = None;
     let mut u7 = None;
     let mut r7 = None;
-    for w in list {
-        let used = w["usedPercent"].as_f64();
-        let reset = w["resetAt"].as_str().map(str::to_owned);
-        let secs = w["windowSeconds"].as_u64().unwrap_or(0);
-        let key = w["key"].as_str().unwrap_or_default().to_ascii_lowercase();
-        let role = w["role"].as_str().unwrap_or_default().to_ascii_lowercase();
-        let is_5h = (14_400..=21_600).contains(&secs) || key.contains("5h") || role == "primary";
-        let is_7d =
-            (518_400..=691_200).contains(&secs) || key.contains("7d") || role == "secondary";
-        if is_5h && u5.is_none() {
-            u5 = used;
-            r5 = reset;
-        } else if is_7d && u7.is_none() {
-            u7 = used;
-            r7 = reset;
+    for prefer_account_wide in [true, false] {
+        for w in list {
+            let is_account_wide = w["accountWide"].as_bool().unwrap_or(true);
+            if is_account_wide != prefer_account_wide {
+                continue;
+            }
+            let used = w["usedPercent"]
+                .as_f64()
+                .or_else(|| w["limitReached"].as_bool().filter(|&b| b).map(|_| 100.0));
+            let reset = w["resetAt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let secs = w["windowSeconds"].as_u64().unwrap_or(0);
+            let key = w["key"].as_str().unwrap_or_default().to_ascii_lowercase();
+            let role = w["role"].as_str().unwrap_or_default().to_ascii_lowercase();
+            let label = w["windowLabelDisplay"]
+                .as_str()
+                .or_else(|| w["labelDisplay"].as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            // Classify by explicit window duration first so single-window 7d
+            // Pro/ProMax primary windows are never misclassified as 5h.
+            let slot = if (518_400..=691_200).contains(&secs) {
+                Some("7d")
+            } else if (14_400..=21_600).contains(&secs) {
+                Some("5h")
+            } else if (172_800..2_160_000).contains(&secs) {
+                Some("7d")
+            } else if secs > 0 {
+                Some("5h")
+            } else if key.contains("7d")
+                || key.contains("week")
+                || label.contains("周")
+                || label.contains("7d")
+                || label.contains("7日")
+            {
+                Some("7d")
+            } else if key.contains("5h")
+                || key.contains("short")
+                || label.contains("5小时")
+                || label.contains("5h")
+            {
+                Some("5h")
+            } else if role == "secondary" {
+                Some("7d")
+            } else if role == "primary" {
+                Some("5h")
+            } else {
+                None
+            };
+            match slot {
+                Some("5h") if u5.is_none() && (used.is_some() || reset.is_some()) => {
+                    u5 = used;
+                    r5 = reset;
+                }
+                Some("7d") if u7.is_none() && (used.is_some() || reset.is_some()) => {
+                    u7 = used;
+                    r7 = reset;
+                }
+                _ => {}
+            }
         }
     }
     (u5, r5, u7, r7)
@@ -1584,5 +1632,58 @@ mod tests {
             .event(json!({"type":"response.reasoning_text.delta","delta":"1,2,3,"}))
             .unwrap();
         assert!(reasoning.text().is_none());
+    }
+
+    #[test]
+    fn extract_quota_windows_respects_duration_and_account_wide_priority() {
+        // Pro/ProMax single 7-day primary window must map to 7d, not 5h.
+        let single_7d = json!([
+            {
+                "accountWide": true,
+                "key": "codex.primary",
+                "role": "primary",
+                "windowSeconds": 604800,
+                "usedPercent": 23.0,
+                "resetAt": "2027-01-03T14:00:00Z"
+            }
+        ]);
+        let (u5, r5, u7, r7) = extract_quota_windows(&single_7d);
+        assert_eq!(u5, None);
+        assert_eq!(r5, None);
+        assert_eq!(u7, Some(23.0));
+        assert_eq!(r7.as_deref(), Some("2027-01-03T14:00:00Z"));
+
+        // Account-wide windows must win over per-model windows listed earlier.
+        let mixed = json!([
+            {
+                "accountWide": false,
+                "key": "spark.primary",
+                "role": "primary",
+                "windowSeconds": 18000,
+                "usedPercent": 99.0,
+                "resetAt": "2027-01-01T01:00:00Z"
+            },
+            {
+                "accountWide": true,
+                "key": "codex.primary",
+                "role": "primary",
+                "windowSeconds": 18000,
+                "usedPercent": 12.0,
+                "resetAt": "2027-01-01T05:00:00Z"
+            },
+            {
+                "accountWide": true,
+                "key": "codex.secondary",
+                "role": "secondary",
+                "windowSeconds": 604800,
+                "usedPercent": 45.0,
+                "resetAt": "2027-01-07T00:00:00Z"
+            }
+        ]);
+        let (u5, r5, u7, r7) = extract_quota_windows(&mixed);
+        assert_eq!(u5, Some(12.0));
+        assert_eq!(r5.as_deref(), Some("2027-01-01T05:00:00Z"));
+        assert_eq!(u7, Some(45.0));
+        assert_eq!(r7.as_deref(), Some("2027-01-07T00:00:00Z"));
     }
 }

@@ -23,7 +23,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode, WeComState } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -190,6 +190,21 @@ function quotaTone(used: number): string {
   return used >= 95 ? 'danger' : used >= 75 ? 'warning' : 'success'
 }
 
+function formatResetShort(iso: string | null | undefined, now: number): string {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const diff = ts - now
+  if (diff <= 0) return '已重置'
+  const mins = Math.ceil(diff / 60_000)
+  if (mins < 60) return `${mins}m`
+  const hours = Math.floor(mins / 60)
+  const remM = mins % 60
+  if (hours < 24) return remM ? `${hours}h${remM}m` : `${hours}h`
+  const d = new Date(ts)
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
 function applyStripFilter(payload: { plan?: string; result?: string }) {
   plan.value = payload.plan ?? ''
   resultFilter.value = payload.result ?? ''
@@ -208,6 +223,7 @@ const fingerprintOpen = ref(false)
 const generalOpen = ref(false)
 const keys = ref<{ id:string; name:string }[]>([]), revision = ref(0), settingsKey = ref(0), nextDue = ref<number|null>(null), scheduleError = ref<string|null>(null)
 const errorTrigger = ref<ErrorTrigger>()
+const wecomState = ref<WeComState>()
 const lastHit = ref<ErrorTrigger>()
 const hitOpen = ref(false)
 const timeOfDay = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -391,7 +407,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:204},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:166},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:110},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:88},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:264},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:124},{key:'actions',label:'操作',kind:'actions',width:264}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:196},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:190},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:86},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:260},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:120},{key:'actions',label:'操作',kind:'actions',width:264}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -654,6 +670,7 @@ async function loadConfig() {
     nextDue.value = b.nextDue
     scheduleError.value = b.scheduleError
     errorTrigger.value = b.errorTrigger
+    wecomState.value = b.wecomState
     settingsKey.value++
     void loadHealth()
     schedulePoll(0)
@@ -1005,10 +1022,10 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               </div>
               <div v-if="row.quota5hUsed != null || row.quota7dUsed != null" class="quota-bars tabular">
                 <div v-if="row.quota5hUsed != null" class="q-row" :title="`5h 已用 ${row.quota5hUsed.toFixed(0)}%${row.quota5hResetAt ? ' · 重置 ' + date(row.quota5hResetAt) : ''}`">
-                  <span>5h</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota5hUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota5hUsed))}%` }" /></span><b>{{ Math.round(row.quota5hUsed) }}%</b>
+                  <span>5h</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota5hUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota5hUsed))}%` }" /></span><b>{{ Math.round(row.quota5hUsed) }}%</b><small v-if="row.quota5hResetAt" class="q-reset">{{ formatResetShort(row.quota5hResetAt, clock) }}</small>
                 </div>
                 <div v-if="row.quota7dUsed != null" class="q-row" :title="`7d 已用 ${row.quota7dUsed.toFixed(0)}%${row.quota7dResetAt ? ' · 重置 ' + date(row.quota7dResetAt) : ''}`">
-                  <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b>
+                  <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b><small v-if="row.quota7dResetAt" class="q-reset">{{ formatResetShort(row.quota7dResetAt, clock) }}</small>
                 </div>
               </div>
               <div v-if="accountQuotaInfo(row)" class="quota-usd-line tabular" :title="accountQuotaInfo(row)!.title">
@@ -1081,7 +1098,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
-      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @error="error=$event" />
+      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @wecom-state="wecomState=$event" @notice="notice=$event" @error="error=$event" />
     </div>
 
     <div v-else-if="tab==='history'" key="history" class="view">

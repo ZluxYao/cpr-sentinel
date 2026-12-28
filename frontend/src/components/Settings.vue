@@ -7,17 +7,17 @@ import { ZSegmented } from '@codex-proxy/ui/segmented'
 import { ZSwitch } from '@codex-proxy/ui/switch'
 import {
   Activity, ArchiveRestore, ArrowDown, ArrowUp, BellRing, CalendarClock, Check, ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, DatabaseBackup, Download, Fingerprint, FolderOpen,
-  Info, ListChecks, MousePointerClick, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload, UserX,
+  Info, ListChecks, MousePointerClick, Plus, RefreshCw, RotateCcw, Save, Send, ShieldAlert, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload, UserX,
 } from '@lucide/vue'
 import PassiveHelp from './PassiveHelp.vue'
 import { createRequestId } from '../request-id'
 import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGroupList } from '../schedules'
 import { api, date, statusLabels } from '../api'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
-import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode } from '../types'
+import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
-const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; pending?: string }>()
-const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; error: [message: string] }>()
+const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; pending?: string }>()
+const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; wecomState: [state: WeComState]; notice: [message: string]; error: [message: string] }>()
 
 const uid = useId()
 const id = (name: string) => `${uid}-${name}`
@@ -36,6 +36,7 @@ const sectionGroups = [
     { key: 'schedule', label: '定时检测', icon: CalendarClock },
   ] },
   { label: '插件管理', items: [
+    { key: 'wecom', label: '企微通知', icon: Send },
     { key: 'bank', label: '指纹库', icon: Fingerprint },
     { key: 'backup', label: '配置备份', icon: DatabaseBackup },
   ] },
@@ -88,12 +89,29 @@ function normalizeFilters(config: Config) {
   }
   config.quotaEstimate.useLimit ??= true
   config.quotaEstimate.countBy ??= 'verdict'
+  config.wecom ??= {
+    enabled: false,
+    webhookUrl: '',
+    notifyOnDegraded: true,
+    notifyOnRecovering: false,
+    notifyOnRestored: true,
+    digestEnabled: false,
+    digestKind: 'daily',
+    digestTime: '09:00',
+    digestIntervalMinutes: 360,
+    digestTimezone: 'Asia/Shanghai',
+    reportMode: 'standard',
+    customTemplate: '',
+    expiringDays: 7,
+    upgradeStreakDays: 7,
+  }
   config.triggerPlans ??= []
   config.triggerGroups ??= []
   config.skipDetectConfirm ??= false
   config.pendingGroupId ??= ''
   config.moveBeforeDetection ??= false
   config.autoRestore ??= false
+  config.onlyMoveFromNormalGroups ??= false
   config.restoreOriginal ??= false
   config.manualRestoreOriginal ??= false
   normalizeSchedules(config)
@@ -230,6 +248,97 @@ const probeCasesError = computed(() => {
   }
   return ''
 })
+const wecomError = computed(() => {
+  const w = cfg.value.wecom
+  if (!w) return ''
+  const url = (w.webhookUrl || '').trim()
+  if (w.enabled && !url) return '开启企业微信通知前，请先填写 Webhook 地址。'
+  if (url && !/^https:\/\/\S+/.test(url)) return 'Webhook 地址须为有效的 HTTPS URL。'
+  if (!['daily', 'interval'].includes(w.digestKind)) return '定时通知周期方式无效。'
+  if (!Number.isInteger(w.digestIntervalMinutes) || w.digestIntervalMinutes < 15 || w.digestIntervalMinutes > 43200) return '定时通知间隔须为 15–43200 分钟。'
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.digestTime || '')) return '每日推送时刻须为 HH:MM（00:00–23:59）。'
+  if (w.enabled && w.digestEnabled && w.reportMode === 'custom' && !w.customTemplate.trim()) return '选择自定义模板时，请填写模板内容或先载入预设。'
+  if (!Number.isInteger(w.expiringDays) || w.expiringDays < 1 || w.expiringDays > 365) return '到期提醒天数须为 1–365 天。'
+  if (!Number.isInteger(w.upgradeStreakDays) || w.upgradeStreakDays < 1 || w.upgradeStreakDays > 365) return '可升级连续正常天数须为 1–365 天。'
+  return ''
+})
+const wecomReportModes = [
+  { value: 'brief', label: '精简日报' },
+  { value: 'standard', label: '标准运营汇总' },
+  { value: 'custom', label: '自定义模板' },
+]
+const wecomTemplateVars = [
+  { key: 'now_date', label: '日期' },
+  { key: 'now_time', label: '时间' },
+  { key: 'paid_total', label: '付费总数' },
+  { key: 'normal_rate', label: '正常率' },
+  { key: 'normal_total', label: '正常数' },
+  { key: 'degraded_total', label: '降智数' },
+  { key: 'recovering_total', label: '观察中' },
+  { key: 'pro_total', label: 'Pro总数' },
+  { key: 'pro_normal', label: '正常Pro' },
+  { key: 'pro_degraded', label: '降智Pro' },
+  { key: 'plus_total', label: 'Plus总数' },
+  { key: 'plus_normal', label: '正常Plus' },
+  { key: 'plus_degraded', label: '降智Plus' },
+  { key: 'quota_max_unlimited', label: '不限总额' },
+  { key: 'quota_max_limited', label: '限额总额' },
+  { key: 'quota_remaining_unlimited', label: '剩余(不限)' },
+  { key: 'quota_remaining_limited', label: '剩余(按限制)' },
+  { key: 'expiring_count', label: '快到期数' },
+  { key: 'renew_on_count', label: '续订数' },
+  { key: 'renew_off_count', label: '不续数' },
+  { key: 'upgrade_plus_count', label: '可升级Plus' },
+  { key: 'total_output_usd', label: '累计产额' },
+]
+const wecomPreviewText = ref('')
+const wecomPresets = ref<{ brief: string; standard: string } | null>(null)
+const wecomBusy = ref('')
+const showWebhook = ref(false)
+async function loadWeComPreview() {
+  if (wecomBusy.value) return
+  wecomBusy.value = 'preview'
+  try {
+    const r = await api.wecomPreview(cfg.value.wecom)
+    wecomPreviewText.value = r.markdown
+    wecomPresets.value = r.presets
+    emit('wecomState', r.state)
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    wecomBusy.value = ''
+  }
+}
+async function sendWeCom(kind: 'test' | 'digest') {
+  if (wecomBusy.value) return
+  const url = (cfg.value.wecom?.webhookUrl || '').trim()
+  if (!url) {
+    emit('error', '请先填写企业微信机器人 Webhook 地址。')
+    return
+  }
+  wecomBusy.value = kind
+  try {
+    const r = await api.wecomTest(cfg.value.wecom, kind)
+    wecomPreviewText.value = r.markdown
+    emit('wecomState', r.state)
+    emit('notice', kind === 'digest' ? '已向企业微信发送当前实时汇总播报。' : '企微测试通知发送成功，请查收群消息。')
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    wecomBusy.value = ''
+  }
+}
+async function loadWeComPreset(mode: 'brief' | 'standard') {
+  if (!wecomPresets.value) await loadWeComPreview()
+  if (wecomPresets.value && cfg.value.wecom) {
+    cfg.value.wecom.customTemplate = wecomPresets.value[mode]
+  }
+}
+function insertWeComVar(key: string) {
+  if (!cfg.value.wecom) return
+  cfg.value.wecom.customTemplate = (cfg.value.wecom.customTemplate || '') + `{{${key}}}`
+}
+
 const recoveryNamingError = computed(() => {
   const rec = cfg.value.recovery
   if (rec) {
@@ -437,10 +546,14 @@ const autoTarget = restoreTarget('restoreOriginal')
 const manualTarget = restoreTarget('manualRestoreOriginal')
 const restoreError = computed(() => {
   const c = cfg.value
+  const normal = c.normalGroupIds ?? []
+  if (c.autoMoveGroup && c.onlyMoveFromNormalGroups) {
+    if (!normal.length) return '开启「仅自动迁移正常分组内的账号」前请先选择正常分组'
+    if (c.targetGroupId && normal.includes(c.targetGroupId)) return '正常分组须与降智隔离分组不同'
+  }
   if (!c.moveBeforeDetection) return ''
   if (!c.pendingGroupId) return '请选择待测试分组'
   if (!c.autoRestore || c.restoreOriginal) return ''
-  const normal = c.normalGroupIds ?? []
   if (!normal.length) return '请选择未降智后移回的正常分组'
   if (normal.some(g => [c.pendingGroupId, c.targetGroupId].includes(g))) return '正常分组须与待测试、降智目标分组不同'
   return ''
@@ -533,6 +646,7 @@ function save() {
   }
   if (restoreError.value) { showSection('actions'); emit('error', restoreError.value); return }
   if (recoveryNamingError.value) { showSection('actions'); emit('error', recoveryNamingError.value); return }
+  if (wecomError.value) { showSection('wecom'); emit('error', wecomError.value); return }
   if (probeCasesError.value) { showSection('probes'); emit('error', probeCasesError.value); return }
   if (invalidCodes.value.length) { showSection('trigger'); emit('error', `无效触发错误码 · ${invalidCodes.value.join('、')}`); return }
   cfg.value.requestModel = cfg.value.requestModel.trim()
@@ -988,6 +1102,10 @@ function save() {
             <span class="help">关闭后仍可手动移入降智目标分组。</span>
           </div>
           <div class="action-row">
+            <ZSwitch v-model="cfg.onlyMoveFromNormalGroups" :disabled="!cfg.autoMoveGroup" label="仅自动迁移「正常分组」内的账号" />
+            <span class="help">{{ cfg.autoMoveGroup ? '开启后，仅当前处于正常分组的账号测出降智时才自动移入隔离；其他分组只记录状态不乱动。' : '需先开启「确认降智后移入指定分组」。' }}</span>
+          </div>
+          <div class="action-row">
             <ZSwitch v-model="cfg.autoDisable" label="确认降智后自动关闭该账户调度" />
             <span class="help" :class="{ 'text-warning': cfg.autoDisable }">关闭调度后，定时计划会跳过该账户，需在宿主中手动恢复调度。</span>
           </div>
@@ -1191,6 +1309,114 @@ function save() {
       </details>
     </section>
 
+    <!-- 6b. WeCom webhook & scheduled notifications -->
+    <section v-if="currentSection === 'wecom' && cfg.wecom" ref="panel" class="panel wecom" tabindex="-1" :aria-labelledby="id('wecom')">
+      <div class="panel-head">
+        <div class="panel-title"><span class="panel-icon"><Send :size="17" /></span><div><h3 :id="id('wecom')">企业微信通知</h3><p>支持账号降智/复活实时告警，以及按每日时刻或固定间隔定时推送号池与额度汇总。</p></div></div>
+        <div class="panel-actions">
+          <ZButton size="small" :disabled="busy || !!wecomBusy" :loading="wecomBusy==='test'" @click="sendWeCom('test')"><template #icon><Send :size="14" /></template>发送测试</ZButton>
+          <ZButton size="small" type="primary" :disabled="busy || !!wecomBusy" :loading="wecomBusy==='digest'" @click="sendWeCom('digest')">立即发一次汇总</ZButton>
+        </div>
+      </div>
+
+      <dl v-if="wecomState" class="stats wecom-stats">
+        <div><dt>下次定时</dt><dd class="tabular">{{ cfg.wecom.enabled && cfg.wecom.digestEnabled ? date(wecomState.nextDigestDue) : '未开启' }}</dd></div>
+        <div><dt>上次汇总</dt><dd class="tabular">{{ date(wecomState.lastDigestAt) }}</dd></div>
+        <div><dt>上次告警</dt><dd class="tabular">{{ date(wecomState.lastEventAt) }}</dd></div>
+        <div><dt>累计推送</dt><dd class="tabular">{{ wecomState.sentTotal }} 次</dd></div>
+        <div v-if="wecomState.lastError" class="span-all"><dt>最近错误</dt><dd class="text-danger">{{ wecomState.lastError }}</dd></div>
+      </dl>
+
+      <div class="grid">
+        <div class="field span-all">
+          <ZSwitch v-model="cfg.wecom.enabled" label="启用企业微信机器人通知" />
+          <span class="help">通过 CPR 宿主受管 HTTPS 发送至群机器人 Webhook，自动沿用宿主代理设置。</span>
+        </div>
+        <div class="field span-all">
+          <label class="field-label" :for="id('wecom-url')">群机器人 Webhook 地址</label>
+          <div class="inline-control">
+            <input :id="id('wecom-url')" v-model="cfg.wecom.webhookUrl" class="control mono" :type="showWebhook ? 'text' : 'password'" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." autocomplete="off" spellcheck="false">
+            <ZButton size="small" @click="showWebhook = !showWebhook">{{ showWebhook ? '隐藏' : '显示' }}</ZButton>
+          </div>
+          <span class="help">支持企业微信官方 Webhook 或自建 HTTPS 反代地址。测试发送与立即汇总可直接用当前输入测试，保存后对后台任务生效。</span>
+        </div>
+      </div>
+
+      <div class="subhead">实时事件告警</div>
+      <div class="action-box">
+        <div class="action-row">
+          <ZSwitch v-model="cfg.wecom.notifyOnDegraded" label="账号确认降智时立即通知" />
+          <span class="help">首次确认降智或观察期内复发打回降智时推送。</span>
+        </div>
+        <div class="action-row">
+          <ZSwitch v-model="cfg.wecom.notifyOnRecovering" label="账号进入复活观察期时通知" />
+          <span class="help">降智号首次复测正常、开始观察期时推送。</span>
+        </div>
+        <div class="action-row">
+          <ZSwitch v-model="cfg.wecom.notifyOnRestored" label="账号满观察期正式回归正常时通知" />
+          <span class="help">通过观察期自动恢复正常状态时推送。</span>
+        </div>
+      </div>
+
+      <div class="subhead">定时汇总通知</div>
+      <div class="grid">
+        <div class="field span-all">
+          <ZSwitch v-model="cfg.wecom.digestEnabled" label="开启定时汇总播报" />
+          <span class="help">后台维护巡检到点自动发送当前号池正常/降智数、7 天额度容量、快到期提醒与累计产额。</span>
+        </div>
+        <div class="field">
+          <span class="field-label">推送周期</span>
+          <ZSelect v-model="cfg.wecom.digestKind" :options="kindOptions" aria-label="企微定时方式" />
+        </div>
+        <div v-if="cfg.wecom.digestKind === 'daily'" class="field">
+          <label class="field-label" :for="id('wecom-time')">每日推送时刻</label>
+          <input :id="id('wecom-time')" v-model="cfg.wecom.digestTime" class="control" type="time" required>
+        </div>
+        <div v-else class="field">
+          <label class="field-label" :for="id('wecom-interval')">推送间隔（分钟）</label>
+          <input :id="id('wecom-interval')" v-model.number="cfg.wecom.digestIntervalMinutes" class="control" type="number" min="15" max="43200" step="1">
+          <span class="help">范围 15–43200 分钟（如 360 = 每 6 小时）。</span>
+        </div>
+        <div class="field">
+          <span class="field-label">时区（IANA）</span>
+          <ZInput v-model="cfg.wecom.digestTimezone" placeholder="Asia/Shanghai" aria-label="企微定时时区" />
+        </div>
+        <div class="field">
+          <label class="field-label" :for="id('wecom-exp')">到期提醒天数</label>
+          <input :id="id('wecom-exp')" v-model.number="cfg.wecom.expiringDays" class="control" type="number" min="1" max="365" step="1">
+        </div>
+        <div class="field">
+          <label class="field-label" :for="id('wecom-upg')">可升级连续正常天数</label>
+          <input :id="id('wecom-upg')" v-model.number="cfg.wecom.upgradeStreakDays" class="control" type="number" min="1" max="365" step="1">
+        </div>
+        <div class="field span-all">
+          <span class="field-label">汇总模板风格</span>
+          <ZSegmented v-model="cfg.wecom.reportMode" :options="wecomReportModes" aria-label="企微汇总模板" />
+        </div>
+        <div v-if="cfg.wecom.reportMode === 'custom'" class="field span-all">
+          <div class="field-row">
+            <label class="field-label" :for="id('wecom-tpl')">自定义 Markdown 模板</label>
+            <ZButton size="small" @click="loadWeComPreset('brief')">载入精简预设</ZButton>
+            <ZButton size="small" @click="loadWeComPreset('standard')">载入标准预设</ZButton>
+          </div>
+          <div class="wecom-vars">
+            <button v-for="v in wecomTemplateVars" :key="v.key" type="button" class="wecom-var-chip" :title="`点击插入 {{${v.key}}}`" @click="insertWeComVar(v.key)">{{ v.label }}</button>
+          </div>
+          <textarea :id="id('wecom-tpl')" v-model="cfg.wecom.customTemplate" class="control mono" rows="7" placeholder="输入企业微信 Markdown 模板，点击上方标签插入变量" spellcheck="false" />
+        </div>
+      </div>
+
+      <div class="subhead">实时预览</div>
+      <div class="wecom-preview-box">
+        <div class="field-row">
+          <span class="help">按当前真实账号池与上方表单草稿实时渲染。</span>
+          <ZButton size="small" :loading="wecomBusy==='preview'" :disabled="!!wecomBusy" @click="loadWeComPreview"><template #icon><RefreshCw :size="13" /></template>刷新实时预览</ZButton>
+        </div>
+        <pre v-if="wecomPreviewText" class="wecom-preview-pre">{{ wecomPreviewText }}</pre>
+        <p v-else class="help">点击「刷新实时预览」查看将要发送给企业微信的 Markdown 内容。</p>
+      </div>
+    </section>
+
     <!-- 7. Backup -->
     <section v-if="currentSection === 'backup'" ref="panel" class="panel backup" tabindex="-1" :aria-labelledby="id('backup')">
       <div class="panel-head">
@@ -1295,6 +1521,7 @@ function save() {
 .rule-notes { margin-bottom:8px; }
 .trigger { --icon-color: #f08a12; }
 .schedule { --icon-color: #1f9d6d; }
+.wecom { --icon-color: #07c160; }
 .bank { --icon-color: #5b63d3; }
 .backup { --icon-color: #7c8692; }
 .panel-icon { background: var(--icon-color); color: white; border-radius: 8px; }
@@ -1416,8 +1643,8 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .action-section { min-width: 0; }
 @media (min-width: 1024px) {
   .panel.actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .action-section:not(.span-all) { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; }
-  .action-section:not(.span-all) .action-box { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; }
+  .action-section:not(.span-all) { display: flex; flex-direction: column; }
+  .action-section:not(.span-all) .action-box { flex: 1; display: flex; flex-direction: column; }
   .action-row { align-content: start; }
 }
 .action-section h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px 4px; font-weight: 600; }
@@ -1495,6 +1722,16 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .probe-card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .probe-id { font-size: 11.5px; color: var(--label-3); }
 .probe-card-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.wecom-stats { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
+.wecom-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.wecom-var-chip {
+  height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--separator-strong);
+  background: var(--surface); color: var(--label-2); font-size: 11.5px; cursor: pointer;
+}
+.wecom-var-chip:hover { border-color: var(--accent); color: var(--accent-text); background: var(--accent-tint); }
+.wecom-preview-box { padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-fill); display: flex; flex-direction: column; gap: 10px; }
+.wecom-preview-box .field-row { justify-content: space-between; }
+.wecom-preview-pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--separator); font-family: var(--font-mono); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--label); }
 
 /* ---------- Trigger status ---------- */
 .stats { display: grid; gap: 6px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface-fill); font-size: var(--text-footnote); }

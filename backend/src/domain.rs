@@ -185,6 +185,9 @@ pub struct Config {
     /// Header 7-day remaining quota estimation & expiry warning configuration.
     #[serde(default)]
     pub quota_estimate: crate::health::QuotaEstimateConfig,
+    /// Enterprise WeChat (WeCom) webhook notifications and scheduled digests.
+    #[serde(default)]
+    pub wecom: crate::wecom::WeComConfig,
 }
 // Retain the flat configuration wire format used by existing backups and reports.
 impl std::ops::Deref for Config {
@@ -263,6 +266,8 @@ pub struct DetectionConfig {
     pub restore_original: bool,
     pub auto_disable: bool,
     pub auto_move_group: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub only_move_from_normal_groups: bool,
     pub target_group_id: String,
     #[serde(default = "default_max_concurrency")]
     pub max_concurrency: u32,
@@ -318,6 +323,7 @@ impl Default for DetectionConfig {
             restore_original: false,
             auto_disable: false,
             auto_move_group: false,
+            only_move_from_normal_groups: false,
             target_group_id: String::new(),
             max_concurrency: 4,
             challenges_per_round: default_challenges_per_round(),
@@ -454,6 +460,7 @@ impl Default for Config {
             recovery: crate::health::RecoveryConfig::default(),
             naming: crate::naming::NamingConfig::default(),
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
+            wecom: crate::wecom::WeComConfig::default(),
         }
     }
 }
@@ -619,6 +626,14 @@ impl Config {
                 "自动移回需要选择待测试分组和正常分组，正常分组须与待测试、降智目标分组不同".into(),
             );
         }
+        if self.auto_move_group && self.only_move_from_normal_groups {
+            if normal.is_empty() {
+                return Err("开启「仅自动迁移正常分组内的账号」前请先选择正常分组".into());
+            }
+            if normal.contains(&self.target_group_id) {
+                return Err("正常分组须与降智隔离分组不同".into());
+            }
+        }
         if normal.len() > 100
             || normal.iter().any(|id| {
                 id.is_empty()
@@ -648,6 +663,7 @@ impl Config {
         self.recovery.validate()?;
         self.naming.validate()?;
         self.quota_estimate.validate()?;
+        self.wecom.validate()?;
         if self
             .temperature
             .is_some_and(|v| !v.is_finite() || !(0.0..=2.0).contains(&v))
@@ -1302,6 +1318,7 @@ impl Job {
             match state.as_str() {
                 "pending" | "attempting" => parts.push(pending.into()),
                 "disabled" | "moved" => parts.push(done.into()),
+                "skipped" => parts.push("未在正常分组，已保留原分组".into()),
                 "failed" => parts.push(format!(
                     "{failed}：{}",
                     error.as_deref().unwrap_or("请检查宿主状态后重试")
@@ -1726,5 +1743,65 @@ mod tests {
                 .unwrap()
                 .skip_detect_confirm
         );
+    }
+
+    #[test]
+    fn only_move_from_normal_groups_validation_and_skip_message() {
+        let mut cfg = Config {
+            detection: DetectionConfig {
+                auto_move_group: true,
+                target_group_id: "grp-deg".into(),
+                only_move_from_normal_groups: true,
+                ..DetectionConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(cfg.validate(&["gpt-5.6-luna".into()]).is_err());
+
+        cfg.normal_group_ids = vec!["grp-deg".into()];
+        assert!(cfg.validate(&["gpt-5.6-luna".into()]).is_err());
+
+        cfg.normal_group_ids = vec!["grp-normal".into()];
+        assert!(cfg.validate(&["gpt-5.6-luna".into()]).is_ok());
+
+        let mut job = Job {
+            id: "j-skip".into(),
+            active_top_p: false,
+            account_id: "a1".into(),
+            account_name: "a1".into(),
+            source: "manual".into(),
+            plan: None,
+            status: "completed".into(),
+            verdict: "degraded".into(),
+            message: String::new(),
+            created_at: 1,
+            finished_at: Some(2),
+            next_at: 0,
+            config: cfg,
+            bank_hash: None,
+            bank_commit: None,
+            engine_commit: String::new(),
+            identity: None,
+            rounds: vec![],
+            method_results: vec![],
+            samples: vec![],
+            probe_results: vec![],
+            challenges: vec![],
+            attempts: vec![],
+            round_attempts: 0,
+            consecutive: 1,
+            low_retries_used: 0,
+            pending_probe: false,
+            pending_outcome: None,
+            disable_state: "none".into(),
+            disable_error: None,
+            group_state: "skipped".into(),
+            group_error: None,
+            trigger_group_verified: false,
+            original_group_ids: None,
+            trigger: None,
+        };
+        job.action_message();
+        assert!(job.message.contains("未在正常分组"));
     }
 }
