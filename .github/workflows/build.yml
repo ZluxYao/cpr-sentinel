@@ -6,6 +6,15 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      run_full_rpc_regressions:
+        description: 'Run full 25-minute protocol_smoke.py RPC sleep regressions'
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,15 +31,15 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
     defaults:
       run:
         shell: bash
     env:
       CPR_TARGET: ${{ matrix.target }}
       CPR_NATIVE_BUILD: '1'
-      CARGO_BUILD_JOBS: '2'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/v') && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '16' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +53,11 @@ jobs:
         with:
           key: pnpm-v1-${{ matrix.target }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
           path: .cache/pnpm
+      - name: Cache packager tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: packager-v1-${{ matrix.target }}-${{ hashFiles('scripts/install_packager.py', 'backend/Cargo.toml') }}
+          path: .cache/tools
       - name: Install toolchains
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -81,11 +95,13 @@ jobs:
           CPR_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
         run: |
           rustup show
-          python3 scripts/install_packager.py
+          if [ ! -x .cache/tools/bin/cpr-plugin ]; then
+            python3 scripts/install_packager.py
+          fi
           export PATH="$PWD/.cache/tools/bin:$PATH"
           bash scripts/package.sh
       - name: Run packaged RPC regressions
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ github.event_name == 'pull_request' || inputs.run_full_rpc_regressions }}
         run: |
           python3 - <<'PY'
           import subprocess, sys, tarfile, tempfile
@@ -107,7 +123,7 @@ jobs:
             dist/*.tar.gz.sha256
 
   release:
-    name: Publish both architectures
+    name: Publish x86_64 release
     needs: build
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -134,13 +150,13 @@ jobs:
           manifest = json.loads(Path('plugin.json').read_text())
           directory = Path('dist/release')
           expected = set()
-          for target in ('x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'):
+          for target in ('x86_64-unknown-linux-gnu',):
               name = f"{manifest['publisher']}.{manifest['name']}-{manifest['version']}-{target}.tar.gz"
               package = directory / name
               checksum = package.with_name(name + '.sha256')
               assert checksum.read_text().split()[0] == hashlib.sha256(package.read_bytes()).hexdigest()
               expected.update((package, checksum))
-          assert set(directory.iterdir()) == expected, 'Release must contain both targets'
+          assert set(directory.iterdir()) == expected, 'Release must contain x86_64 target'
           PY
       - name: Publish release assets
         run: |

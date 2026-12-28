@@ -1,5 +1,17 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 优化 GitHub Actions CI 构建耗时（仅 x86_64）
+
+- **问题**：每次推送到 `main` 后 CI 需要 25–30 分钟（主要耗时来自 `protocol_smoke.py` 中 181 项含真实 `sleep(25~125s)` 超时模拟用例、每次重新从源码 `cargo install --force` 编译 `cpr-plugin` 打包器、双架构重复构建以及日常构建开启 LTO + `CARGO_BUILD_JOBS=2`）。
+- **改动**：
+  - `.github/workflows/build.yml`：
+    - 仅构建 `x86_64-unknown-linux-gnu`（同步更新 `release` 校验与标题）。
+    - 缓存 `.cache/tools`（按 `scripts/install_packager.py` 与 `backend/Cargo.toml` 哈希），命中缓存时跳过每次从源码编译 `cpr-plugin`（省约 2–3 分钟）。
+    - 非 `v*` 标签推送关闭重 LTO（`CARGO_PROFILE_RELEASE_LTO=off`、`CODEGEN_UNITS=16`），仅正式 Tag 发版开启 `lto=thin` + `codegen-units=1`；`CARGO_BUILD_JOBS` 调至 `4`。
+    - 将耗时约 25 分钟的全量 `protocol_smoke.py` 改为 PR 自动触发或手动 `workflow_dispatch` 勾选 `run_full_rpc_regressions` 时运行；常规 `main` 推送仍完整执行 `pnpm build`、`cargo fmt --check`、`cargo test`（55 项）、`cargo clippy -- -D warnings`、`api_smoke.mjs`、`cargo build --release`、`cpr-plugin package` 以及 `verify_artifact.py`（实跑打包二进制端到端评分校验）。
+    - 新增 `concurrency.cancel-in-progress: true` 防止连续推送排队堆积。
+- **验证**：核对工作流 YAML 语法与触发条件，暂存本地提交待用户确认后推送。
+
 ## 2026-12-29 (Asia/Shanghai) — CI 构建产物命名附带版本号
 
 - **需求**：将 GitHub Actions 上传的构建产物包名由 `plugin-<target>` 改为附带插件版本号（如 `cpr-sentinel-v0.1.0-x86_64-unknown-linux-gnu`）。
