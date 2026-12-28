@@ -1,4 +1,4 @@
-import type { HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -44,6 +44,8 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 export interface Bootstrap { config: Config; configRevision: number; healthRevision?: number; groups: Group[]; keys: { id: string; name: string }[]; jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }
 export const api = {
   health: () => request<HealthSnapshot>('GET', 'api/health'),
+  healthTimeline: (accountId: string) => request<AccountTimelineDetail>('GET', `api/health/timeline?accountId=${encodeURIComponent(accountId)}`),
+  setRenew: (accountId: string, willRenew: boolean | null) => request<{ ok: boolean; accountId: string; willRenew: boolean | null; revision: number }>('POST', 'api/health/renew', { accountId, willRenew }),
   passive: () => request<PassiveStatus>('GET', 'api/passive'),
   resetPassive: (accountId: string, requestId: string) => request<{ok:boolean}>('POST', 'api/passive/reset', {accountId, requestId}),
   bootstrap: () => request<Bootstrap>('GET', 'api/bootstrap'),

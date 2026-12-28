@@ -1,5 +1,28 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.1`：续订本地开关、单号已用/预估额度与完整健康生命线弹窗
+
+- **需求**：
+  1. 将账户行 `续订 / 不续` 改为可点击切换的本地标记开关，并支持按续订状态筛选整理。
+  2. 在每个账号行直接展示单号的「使用额度」「预估额度」与「预计剩余」。
+  3. 点击账户行「已降智 / 全部正常 / 状态时长」直接弹出完整健康生命线条与分段明细。
+- **改动**：
+  - 后端：
+    - `backend/src/health.rs`：`AccountHealthRecord` 新增持久化 `renew_override: Option<bool>`（优先于上游自动同步，不被 `sync_subscriptions` 覆盖）；新增 `AccountTimelineDetail`、`build_timeline_detail()`、`HealthStore::set_renew_override()`、`HealthStore::timeline_of()`，并将快照内 `recent_segments` 保留条数提升至 24。
+    - `backend/src/lifecycle.rs`：`sync_accounts` 优先同步 `renew_override`，新增 `set_subscription_renew()` 保持与生命周期档案同步。
+    - `backend/src/host.rs`：`extract_usage_usd` 同时兼容 `usage.costs` 与 `usage.billingAmountUsd`。
+    - `backend/src/manager.rs`、`backend/src/main.rs`：新增 `GET api/health/timeline?accountId=...` 与 `POST api/health/renew`。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补充 `renewOverride`、`AccountTimelineDetail`、`api.healthTimeline()` 与 `api.setRenew()`。
+    - `frontend/src/components/TimelineModal.vue`：新增「健康生命线」弹窗（3 张 KPI 卡、按真实时长比例渲染的绿/红完整生命线条及交互聚焦条、探针最近 30 轮色条、由近到远分段明细、直达完整生命周期档案按钮）。
+    - `frontend/src/components/HealthCell.vue`、`frontend/src/App.vue`、`frontend/src/style.css`：状态/时长区改为可点击按钮触发 `openTimeline`；`订阅 / 额度 / 到期` 列将续订升级为乐观更新开关（`续订 / 不续 / 未标`）并新增 `用 $X 预估 $Y 剩 $Z` 行；工具栏新增「全部续订」筛选下拉。
+  - 版本与发布：递增补丁版本至 `0.1.1`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.1.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（54 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 桌面端与 390×780 移动端）：验证了续订开关点击切换与「全部续订」筛选、单号 `用/预估/剩` 额度展示（1440px 表格零横向滚动、操作列单行对齐）、点击 `已降智 / 状态时长` 弹出 4 段比例生命线弹窗与点击绿段更新聚焦详情、移动端卡片与弹窗零溢出零重叠，零控制台报错与失败请求。
+- **未验证项 / 限制**：`v0.1.1` Linux `x86_64` 打包与线上 CPR 宿主机更新验证待推送 `v0.1.1` Tag 后由 GitHub Actions 完成发布。
+
 ## 2026-12-29 (Asia/Shanghai) — 发布 `v0.1.0` GitHub Release 支持 CPR 直接拉取更新
 
 - **需求**：用户在 CPR「插件管理 → 安装插件 → GitHub」填写 `https://github.com/ZluxYao/cpr-sentinel` 直接获取与更新插件，需要发布正式 GitHub Release（`v0.1.0`）。

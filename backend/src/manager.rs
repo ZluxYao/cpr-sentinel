@@ -203,6 +203,38 @@ impl Manager {
             "accounts": self.health.snapshot(&self.control.config.timeline),
         })
     }
+    pub fn health_timeline(&self, account_id: &str) -> Value {
+        serde_json::to_value(self.health.timeline_of(
+            account_id,
+            &self.control.config.timeline,
+            now(),
+        ))
+        .unwrap()
+    }
+    pub async fn set_account_renew(
+        &mut self,
+        host: &HostClient,
+        account_id: &str,
+        will_renew: Option<bool>,
+    ) -> Result<Value, PluginFault> {
+        if account_id.is_empty() || account_id.len() > 128 {
+            return Err(fault("账户ID无效"));
+        }
+        self.health
+            .set_renew_override(host, account_id, will_renew)
+            .await?;
+        let _ = self
+            .lifecycle
+            .set_subscription_renew(host, account_id, will_renew)
+            .await;
+        self.progress.set_health_revision(self.health.revision());
+        Ok(json!({
+            "ok": true,
+            "accountId": account_id,
+            "willRenew": will_renew,
+            "revision": self.health.revision(),
+        }))
+    }
     async fn save_job(&mut self, host: &HostClient, i: usize) -> Result<(), PluginFault> {
         let (j, v) = &mut self.jobs[i];
         match host::state_put(host, "jobs", &j.id, j, *v).await {

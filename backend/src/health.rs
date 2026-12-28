@@ -263,6 +263,9 @@ pub struct AccountHealthRecord {
     pub recovery: RecoveryState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<SubscriptionCache>,
+    /// 用户在 UI 中手动标记的续订开关（优先于上游 personal-info 自动同步值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_override: Option<bool>,
 }
 
 impl AccountHealthRecord {
@@ -348,6 +351,40 @@ pub struct AccountHealthView {
     pub recovery: RecoveryState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<SubscriptionCache>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_override: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountTimelineDetail {
+    pub account_id: String,
+    pub current_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak_since: Option<u64>,
+    pub blips: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<TimelinePending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_passed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_at: Option<u64>,
+    pub total_normal_ms: u64,
+    pub total_degraded_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_ratio: Option<f64>,
+    pub switch_count: u32,
+    pub segments: Vec<TimelineSegment>,
+    pub bars: Vec<ProbeBarSeries>,
+    pub recovery: RecoveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionCache>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_override: Option<bool>,
 }
 
 /// Computes blip-tolerant segments from raw RLE runs.
@@ -475,7 +512,7 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
             items: items.clone(),
         })
         .collect();
-    let keep = segments.len().saturating_sub(6);
+    let keep = segments.len().saturating_sub(24);
     AccountHealthView {
         current_state,
         state_since,
@@ -489,6 +526,52 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
         recent_segments: segments[keep..].to_vec(),
         recovery: record.recovery.clone(),
         subscription: record.subscription.clone(),
+        renew_override: record.renew_override,
+    }
+}
+
+pub fn build_timeline_detail(
+    account_id: &str,
+    record: Option<&AccountHealthRecord>,
+    cfg: &TimelineConfig,
+    now_ms: u64,
+) -> AccountTimelineDetail {
+    let empty = AccountHealthRecord::default();
+    let rec = record.unwrap_or(&empty);
+    let view = build_view(rec, cfg);
+    let (segments, _) = project_timeline(&rec.runs, cfg);
+    let mut total_normal_ms = 0u64;
+    let mut total_degraded_ms = 0u64;
+    for seg in &segments {
+        let end = seg.end.unwrap_or_else(|| now_ms.max(seg.last));
+        let dur = end.saturating_sub(seg.start);
+        match seg.state {
+            RunState::Normal => total_normal_ms = total_normal_ms.saturating_add(dur),
+            RunState::Degraded => total_degraded_ms = total_degraded_ms.saturating_add(dur),
+        }
+    }
+    let total_ms = total_normal_ms.saturating_add(total_degraded_ms);
+    let normal_ratio = (total_ms > 0).then(|| (total_normal_ms as f64) * 100.0 / (total_ms as f64));
+    let switch_count = segments.len().saturating_sub(1) as u32;
+    AccountTimelineDetail {
+        account_id: account_id.to_owned(),
+        current_state: view.current_state,
+        state_since: view.state_since,
+        streak_since: view.streak_since,
+        blips: view.blips,
+        pending: view.pending,
+        suite_passed: view.suite_passed,
+        suite_total: view.suite_total,
+        last_at: view.last_at,
+        total_normal_ms,
+        total_degraded_ms,
+        normal_ratio,
+        switch_count,
+        segments,
+        bars: view.bars,
+        recovery: view.recovery,
+        subscription: view.subscription,
+        renew_override: view.renew_override,
     }
 }
 
@@ -694,6 +777,35 @@ impl HealthStore {
         self.save_dirty(host).await?;
         self.revision = self.revision.saturating_add(1);
         Ok(())
+    }
+
+    pub async fn set_renew_override(
+        &mut self,
+        host: &HostClient,
+        account_id: &str,
+        will_renew: Option<bool>,
+    ) -> Result<(), PluginFault> {
+        self.load(host).await?;
+        let shard = shard_of(account_id);
+        let bucket = &mut self.shards[shard];
+        let record = bucket.entries.entry(account_id.to_owned()).or_default();
+        record.renew_override = will_renew;
+        bucket.dirty = true;
+        if self.index.shards.insert(shard) {
+            self.index_dirty = true;
+        }
+        self.save_dirty(host).await?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn timeline_of(
+        &self,
+        account_id: &str,
+        cfg: &TimelineConfig,
+        now_ms: u64,
+    ) -> AccountTimelineDetail {
+        build_timeline_detail(account_id, self.record_of(account_id), cfg, now_ms)
     }
 
     pub async fn set_manual_phase(

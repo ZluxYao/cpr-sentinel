@@ -460,11 +460,24 @@
 .probe-report-preview { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--label-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Plan / Quota / Expiry cell */
-.plan-cell { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+.plan-cell { display: flex; flex-direction: column; gap: 4px; min-width: 152px; }
 .plan-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.plan-renew { font-size: 10.5px; font-weight: 500; padding: 1px 5px; border-radius: 999px; }
-.plan-renew.is-on { color: #0f8a5f; background: rgba(16, 185, 129, 0.14); }
-.plan-renew.is-off { color: #b45309; background: rgba(245, 158, 11, 0.16); }
+.plan-renew-toggle {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px;
+  border-radius: 999px; border: 1px solid transparent; font-size: 11px; font-weight: 600;
+  cursor: pointer; user-select: none; transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.plan-renew-toggle:disabled { opacity: 0.55; cursor: wait; }
+.plan-renew-toggle .renew-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.plan-renew-toggle.is-on { color: #0f8a5f; background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.28); }
+.plan-renew-toggle.is-on .renew-dot { background: #10b981; }
+.plan-renew-toggle.is-on:hover { background: rgba(16, 185, 129, 0.22); }
+.plan-renew-toggle.is-off { color: #b45309; background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.30); }
+.plan-renew-toggle.is-off .renew-dot { background: #f59e0b; }
+.plan-renew-toggle.is-off:hover { background: rgba(245, 158, 11, 0.24); }
+.plan-renew-toggle.is-unset { color: var(--label-3); background: var(--fill-1); border-color: var(--separator); font-weight: 500; }
+.plan-renew-toggle.is-unset .renew-dot { background: var(--label-disabled); }
+.plan-renew-toggle.is-unset:hover { background: var(--fill-2); color: var(--label-2); }
 .quota-bars { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--label-2); }
 .q-row { display: grid; grid-template-columns: 18px minmax(48px, 1fr) 30px; align-items: center; gap: 6px; }
 .q-row b { text-align: right; font-weight: 600; color: var(--label); }
@@ -473,6 +486,9 @@
 .q-track i.tone-success { background: #10b981; }
 .q-track i.tone-warning { background: #f59e0b; }
 .q-track i.tone-danger { background: #ef4444; }
+.quota-usd-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; font-size: 11px; color: var(--label-3); line-height: 1.35; }
+.quota-usd-line b { font-weight: 600; color: var(--label-2); }
+.quota-usd-line .q-rem { color: #0f766e; font-weight: 500; }
 .expiry-line { font-size: 11px; color: var(--label-3); white-space: nowrap; }
 .expiry-line.tone-warning { color: #d97706; font-weight: 600; }
 .expiry-line.tone-danger { color: #dc2626; font-weight: 600; }

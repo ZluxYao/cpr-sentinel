@@ -12,6 +12,7 @@ import Observations from './components/Observations.vue'
 import HealthCell from './components/HealthCell.vue'
 import LifecycleView from './components/LifecycleView.vue'
 import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
+import TimelineModal from './components/TimelineModal.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import { planLabel, planStyle } from './plans'
 import { normalGroups } from './schedules'
@@ -22,7 +23,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -64,6 +65,127 @@ function expiryInfo(a: Account) {
   return { dateText, remain, days, tone, willRenew: sub.willRenew }
 }
 
+function effectiveRenew(a: Account): { value: boolean | null; manual: boolean } {
+  const h = healthOf(a)
+  if (h?.renewOverride != null) return { value: h.renewOverride, manual: true }
+  if (h?.subscription?.willRenew != null) return { value: h.subscription.willRenew, manual: false }
+  return { value: null, manual: false }
+}
+
+const renewSaving = ref<Record<string, boolean>>({})
+async function toggleRenew(a: Account) {
+  if (renewSaving.value[a.id]) return
+  const cur = effectiveRenew(a).value
+  const next = cur === true ? false : true
+  renewSaving.value = { ...renewSaving.value, [a.id]: true }
+  const prevHealth = healthAccounts.value[a.id]
+  healthAccounts.value = {
+    ...healthAccounts.value,
+    [a.id]: {
+      ...(prevHealth ?? { currentState: 'unknown', blips: 0, bars: [], recentSegments: [] }),
+      renewOverride: next,
+    },
+  }
+  try {
+    const res = await api.setRenew(a.id, next)
+    healthRevision.value = res.revision
+  } catch (e) {
+    if (prevHealth) healthAccounts.value = { ...healthAccounts.value, [a.id]: prevHealth }
+    error.value = (e as Error).message
+  } finally {
+    const { [a.id]: _, ...rest } = renewSaving.value
+    renewSaving.value = rest
+  }
+}
+
+function normalizeTierKey(planType: string | null | undefined): string {
+  const raw = (planType || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+  if (!raw) return ''
+  if (raw.includes('500') || raw.includes('promax')) return 'pro500'
+  if (raw.includes('200') || raw === 'chatgptpro') return 'pro200'
+  if (raw.includes('100') || raw === 'prolite') return 'pro100'
+  if (raw.includes('pro')) return 'pro'
+  if (raw.includes('plus')) return 'plus'
+  if (raw.includes('team') || raw.includes('business') || raw.includes('enterprise')) return 'team'
+  if (raw === 'go' || raw.includes('chatgptgo')) return 'go'
+  if (raw.includes('free') || raw === 'basic') return 'free'
+  return ''
+}
+
+function compactUsd(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return '$0'
+  if (v >= 1000) return `$${(v / 1000).toFixed(1)}K`
+  if (v >= 100) return `$${Math.round(v)}`
+  return `$${v.toFixed(1)}`
+}
+
+function accountQuotaInfo(a: Account) {
+  const qe = config.value?.quotaEstimate
+  const planQuota = qe?.planQuota ?? { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 }
+  const estimateFromUsage = qe?.estimateFromUsage ?? true
+  const tier = normalizeTierKey(a.planType)
+  let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
+  let source: 'plan' | 'estimate' = 'plan'
+  const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : null
+  const usedUsd = a.usageCostUsd ?? null
+  if (estimateFromUsage && share != null && share > 0.03 && usedUsd != null && usedUsd > 0) {
+    cap = usedUsd / share
+    source = 'estimate'
+  }
+  const remainingUsd = cap > 0 ? cap * Math.max(0, 1 - (share ?? 0)) : null
+  if (cap <= 0 && usedUsd == null) return null
+  const parts: string[] = []
+  if (usedUsd != null) parts.push(`已用费用 $${usedUsd.toFixed(2)}`)
+  if (cap > 0) parts.push(`7天预估总额 $${cap.toFixed(2)}（${source === 'estimate' ? '按消费÷7天比例反推' : '按套餐基准'}）`)
+  if (remainingUsd != null) parts.push(`预计7天剩余 $${remainingUsd.toFixed(2)}`)
+  return { usedUsd, capUsd: cap > 0 ? cap : null, remainingUsd, source, title: parts.join(' · ') }
+}
+
+const timelineOpen = ref(false)
+const timelineAccount = ref<Account | null>(null)
+const timelineDetail = ref<AccountTimelineDetail | null>(null)
+const timelineLoading = ref(false)
+async function openTimelineModal(a: Account) {
+  timelineAccount.value = a
+  const h = healthOf(a)
+  const segs = h?.recentSegments ?? []
+  let norm = 0, deg = 0
+  for (const s of segs) {
+    const dur = Math.max(0, (s.end ?? Math.max(clock.value, s.last)) - s.start)
+    if (s.state === 'normal') norm += dur
+    else deg += dur
+  }
+  timelineDetail.value = {
+    accountId: a.id,
+    currentState: h?.currentState ?? 'unknown',
+    stateSince: h?.stateSince,
+    streakSince: h?.streakSince,
+    blips: h?.blips ?? 0,
+    pending: h?.pending,
+    suitePassed: h?.suitePassed,
+    suiteTotal: h?.suiteTotal,
+    lastAt: h?.lastAt,
+    totalNormalMs: norm,
+    totalDegradedMs: deg,
+    normalRatio: norm + deg > 0 ? (norm * 100) / (norm + deg) : null,
+    switchCount: Math.max(0, segs.length - 1),
+    segments: segs,
+    bars: h?.bars ?? [],
+    recovery: h?.recovery,
+    subscription: h?.subscription,
+    renewOverride: h?.renewOverride,
+  }
+  timelineOpen.value = true
+  timelineLoading.value = true
+  try {
+    const full = await api.healthTimeline(a.id)
+    if (timelineAccount.value?.id === a.id) timelineDetail.value = full
+  } catch { /* Keep immediate snapshot */ }
+  finally {
+    if (timelineAccount.value?.id === a.id) timelineLoading.value = false
+  }
+}
+
 function quotaTone(used: number): string {
   return used >= 95 ? 'danger' : used >= 75 ? 'warning' : 'success'
 }
@@ -99,9 +221,10 @@ function showLastHit() {
   lastHit.value = { ...errorTrigger.value }
   hitOpen.value = true
 }
-const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), resultFilter = ref(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), resultFilter = ref(''), renewFilter = ref(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
 const queueOnly = ref(false)
 const resultOptions = [{value:'',label:'全部检测结果'},{value:'degraded',label:'降智'},{value:'no_match',label:'未降智'},{value:'other',label:'其他'}]
+const renewOptions = [{value:'',label:'全部续订'},{value:'on',label:'已标续订'},{value:'off',label:'已标不续'},{value:'unset',label:'未标记'}]
 const resultCategory = (job?: Job) => job?.status === 'completed' && ['degraded','no_match'].includes(job.verdict) ? job.verdict : 'other'
 function accountResultCategory(a: Account): 'degraded' | 'no_match' | 'other' {
   const j = jobOf(a)
@@ -137,12 +260,14 @@ const latest = computed(() => { const result = new Map<string, Job>(); for (cons
 const jobOf = (a: Account) => latest.value.get(a.id)
 const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
+  const ren = effectiveRenew(a).value
   return (!plan.value || (a.planType || 'unknown') === plan.value)
     && (!state.value || (state.value === 'disabled' ? !a.enabled : a.enabled && a.status === state.value))
     && (!group.value || (group.value === '__ungrouped__' ? !a.groups.length : a.groups.some(g => g.id === group.value)))
     && (!search.value.trim() || `${a.name} ${a.email || ''} ${a.id}`.toLowerCase().includes(search.value.trim().toLowerCase()))
     && (!queueOnly.value || jobs.value.some(j => j.accountId === a.id && active(j)))
     && (!resultFilter.value || (a.supported ? accountResultCategory(a) : 'other') === resultFilter.value)
+    && (!renewFilter.value || (renewFilter.value === 'on' ? ren === true : renewFilter.value === 'off' ? ren === false : ren === null))
 }))
 const accountSort = ref<TableSort>()
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -195,8 +320,8 @@ const degradedCount = computed(() => accounts.value.filter(a => a.supported && a
 const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
 const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a) && !hasHealthSignal(a)).length)
 const listMode = computed(() => queueOnly.value ? 'queue' : resultFilter.value === 'degraded' ? 'degraded' : resultFilter.value ? '' : 'all')
-const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || queueOnly.value))
-function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; queueOnly.value=false }
+const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || renewFilter.value || queueOnly.value))
+function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; renewFilter.value=''; queueOnly.value=false }
 const historyFiltersActive = computed(() => !!(historySearch.value.trim() || historyVerdict.value || historyPlan.value))
 function clearHistoryFilters() { historySearch.value=''; historyVerdict.value=''; historyPlan.value='' }
 const firstLoad = computed(() => accountsLoading.value && !accountsReady.value)
@@ -260,13 +385,13 @@ const selectedHistory = computed(() => jobs.value.filter(j => historySelected.va
 const allHistory = computed(() => historyCandidates.value.length > 0 && historyCandidates.value.every(j => historySelected.value.includes(j.id)))
 const visibleHistory = computed(() => history.value.slice((historyPage.value-1)*historySize.value,historyPage.value*historySize.value))
 const currentRound = computed(() => report.value?.rounds[roundIndex.value])
-watch([search,plan,state,group,resultFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
+watch([search,plan,state,group,resultFilter,renewFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
 watch([historySearch,historyVerdict,historyPlan,historySize], () => { historyPage.value=1 })
 watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.length/pageSize.value))) })
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:210},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:146},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:112},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:88},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:264},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:128},{key:'actions',label:'操作',kind:'actions',width:264}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:204},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:166},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:110},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:88},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:264},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:124},{key:'actions',label:'操作',kind:'actions',width:264}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -831,6 +956,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZSelect v-model="state" class="list-filter" :options="statuses" aria-label="账户状态筛选" />
             <ZSelect v-model="group" class="list-filter" :options="groups" aria-label="账户分组筛选" />
             <ZSelect v-model="resultFilter" class="list-filter" :options="resultOptions" aria-label="检测结果筛选" @change="queueOnly=false" />
+            <ZSelect v-model="renewFilter" class="list-filter" :options="renewOptions" aria-label="续订标记筛选" />
           </div>
           <div class="list-actions">
             <Transition name="ui-reveal"><div v-if="selectedAccounts.length > 1" class="move-actions" role="group" aria-label="批量移组">
@@ -862,8 +988,20 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <div class="plan-cell">
               <div class="plan-head">
                 <span class="pill plan-pill" :style="planStyle(row.planType)" :title="row.planType || undefined">{{ row.planType || '未知' }}</span>
-                <span v-if="expiryInfo(row)?.willRenew === true" class="plan-renew is-on" title="开启自动续订">续订</span>
-                <span v-else-if="expiryInfo(row)?.willRenew === false" class="plan-renew is-off" title="已关闭自动续订">不续</span>
+                <button
+                  v-if="row.supported"
+                  type="button"
+                  role="switch"
+                  class="plan-renew-toggle"
+                  :class="effectiveRenew(row).value === true ? 'is-on' : effectiveRenew(row).value === false ? 'is-off' : 'is-unset'"
+                  :aria-checked="effectiveRenew(row).value === true"
+                  :disabled="!!renewSaving[row.id]"
+                  :title="`${effectiveRenew(row).manual ? '手动标记' : '自动同步'}：${effectiveRenew(row).value === true ? '续订' : effectiveRenew(row).value === false ? '不续' : '未标记'}（点击切换，方便整理）`"
+                  @click.stop="toggleRenew(row)"
+                >
+                  <i class="renew-dot" aria-hidden="true" />
+                  <span>{{ effectiveRenew(row).value === true ? '续订' : effectiveRenew(row).value === false ? '不续' : '未标' }}</span>
+                </button>
               </div>
               <div v-if="row.quota5hUsed != null || row.quota7dUsed != null" class="quota-bars tabular">
                 <div v-if="row.quota5hUsed != null" class="q-row" :title="`5h 已用 ${row.quota5hUsed.toFixed(0)}%${row.quota5hResetAt ? ' · 重置 ' + date(row.quota5hResetAt) : ''}`">
@@ -872,6 +1010,11 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 <div v-if="row.quota7dUsed != null" class="q-row" :title="`7d 已用 ${row.quota7dUsed.toFixed(0)}%${row.quota7dResetAt ? ' · 重置 ' + date(row.quota7dResetAt) : ''}`">
                   <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b>
                 </div>
+              </div>
+              <div v-if="accountQuotaInfo(row)" class="quota-usd-line tabular" :title="accountQuotaInfo(row)!.title">
+                <span v-if="accountQuotaInfo(row)!.usedUsd != null">用 <b>{{ compactUsd(accountQuotaInfo(row)!.usedUsd!) }}</b></span>
+                <span v-if="accountQuotaInfo(row)!.capUsd != null">预估 <b>{{ compactUsd(accountQuotaInfo(row)!.capUsd!) }}</b></span>
+                <span v-if="accountQuotaInfo(row)!.remainingUsd != null" class="q-rem">剩 {{ compactUsd(accountQuotaInfo(row)!.remainingUsd!) }}</span>
               </div>
               <div v-if="expiryInfo(row)" class="expiry-line tabular" :class="`tone-${expiryInfo(row)!.tone}`" :title="`订阅到期：${expiryInfo(row)!.dateText}`">
                 {{ expiryInfo(row)!.dateText }} · {{ expiryInfo(row)!.remain }}
@@ -897,7 +1040,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </div>
                 <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
               </template>
-              <HealthCell v-if="hasHealthSignal(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" />
+              <HealthCell v-if="hasHealthSignal(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" @open-timeline="openTimelineModal(row)" />
               <span v-if="hasHealthSignal(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
             </div>
             <span v-else class="cell-empty">尚未检测</span>
@@ -1013,6 +1156,17 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
     </div>
 
     <Observations v-else-if="tab==='observations'" :accounts="accounts" :error-trigger="errorTrigger" @error="error=$event" />
+
+    <TimelineModal
+      v-model="timelineOpen"
+      :account="timelineAccount"
+      :detail="timelineDetail"
+      :loading="timelineLoading"
+      :now="clock"
+      :observe-hours="config?.recovery?.observeHours"
+      :min-pass-rounds="config?.recovery?.minPassRounds"
+      @open-lifecycle="openLifecycleFor"
+    />
 
     <ViewportDialog v-model="hitOpen" title="最近命中" width="25rem">
       <dl v-if="lastHit" class="rpt-kv">

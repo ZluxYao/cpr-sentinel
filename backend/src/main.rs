@@ -57,6 +57,8 @@ fn registration() -> ManagementRegistration {
     let routes = [
         ("GET", "api/bootstrap"),
         ("GET", "api/health"),
+        ("GET", "api/health/timeline"),
+        ("POST", "api/health/renew"),
         ("GET", "api/lifecycle"),
         ("POST", "api/lifecycle/sync"),
         ("POST", "api/lifecycle/update"),
@@ -172,6 +174,15 @@ async fn handle(
         let mut m = runtime.state.lock().await;
         m.load(h).await?;
         return Ok(m.health_status());
+    }
+    if route == ("GET", "api/health/timeline") {
+        let account_id = query(&call.request, "accountId");
+        if account_id.is_empty() || account_id.len() > 128 {
+            return Err(host::fault("缺少有效的账户ID"));
+        }
+        let mut m = runtime.state.lock().await;
+        m.load(h).await?;
+        return Ok(m.health_timeline(&account_id));
     }
     if route == ("GET", "api/bootstrap") {
         let keys = host::keys(h).await?;
@@ -336,6 +347,17 @@ async fn handle_locked(
                 .await?;
                 Ok(json!({"ok":true,"deleted":1,"skipped":0}))
             }
+        }
+        ("POST", "api/health/renew") => {
+            let account_id = body["accountId"]
+                .as_str()
+                .ok_or_else(|| host::fault("缺少账户 ID"))?;
+            let will_renew = match body.get("willRenew") {
+                Some(v) if v.is_boolean() => v.as_bool(),
+                Some(v) if v.is_null() => None,
+                _ => return Err(host::fault("willRenew 须为布尔值或 null")),
+            };
+            m.set_account_renew(h, account_id, will_renew).await
         }
         ("POST", "api/naming/apply") => {
             let ids: Option<Vec<String>> = body

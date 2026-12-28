@@ -65,6 +65,27 @@ export interface AccountHealthView {
   recentSegments: TimelineSegment[]
   recovery?: RecoveryState
   subscription?: SubscriptionCache | null
+  renewOverride?: boolean | null
+}
+export interface AccountTimelineDetail {
+  accountId: string
+  currentState: 'normal' | 'degraded' | 'unknown'
+  stateSince?: number | null
+  streakSince?: number | null
+  blips: number
+  pending?: TimelinePending | null
+  suitePassed?: number | null
+  suiteTotal?: number | null
+  lastAt?: number | null
+  totalNormalMs: number
+  totalDegradedMs: number
+  normalRatio?: number | null
+  switchCount: number
+  segments: TimelineSegment[]
+  bars: ProbeBarSeries[]
+  recovery?: RecoveryState
+  subscription?: SubscriptionCache | null
+  renewOverride?: boolean | null
 }
 export interface HealthSnapshot {
   revision: number

@@ -187,7 +187,7 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
             let (quota_5h_used, quota_5h_reset_at, quota_7d_used, quota_7d_reset_at) =
                 extract_quota_windows(&a["quota"]["windows"]);
             let quota_limit_reached = a["quota"]["limitReached"].as_bool().unwrap_or(false);
-            let usage_cost_usd = extract_usage_usd(&a["usage"]["costs"]);
+            let usage_cost_usd = extract_usage_usd(&a["usage"]);
             let usage_tokens = a["usage"]["totalTokens"].as_u64();
             let usage_requests = a["usage"]["requestCount"].as_u64();
             let upstream_account_id = a["accountId"]
@@ -650,22 +650,27 @@ fn extract_quota_windows(
     (u5, r5, u7, r7)
 }
 
-fn extract_usage_usd(costs: &Value) -> Option<f64> {
-    let list = costs.as_array()?;
-    for item in list {
-        if item["currency"]
-            .as_str()
-            .is_some_and(|c| c.eq_ignore_ascii_case("USD"))
-            && let Some(amount) = item["estimatedAmount"]
+fn extract_usage_usd(usage: &Value) -> Option<f64> {
+    if let Some(list) = usage["costs"].as_array() {
+        for item in list {
+            if item["currency"]
                 .as_str()
-                .and_then(|s| s.parse::<f64>().ok())
-                .or_else(|| item["estimatedAmount"].as_f64())
-            && amount.is_finite()
-        {
-            return Some(amount);
+                .is_some_and(|c| c.eq_ignore_ascii_case("USD"))
+                && let Some(amount) = item["estimatedAmount"]
+                    .as_str()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .or_else(|| item["estimatedAmount"].as_f64())
+                && amount.is_finite()
+            {
+                return Some(amount);
+            }
         }
     }
-    None
+    usage["billingAmountUsd"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| usage["billingAmountUsd"].as_f64())
+        .filter(|v| v.is_finite())
 }
 pub async fn keys(host: &HostClient) -> Result<Vec<ClientKey>, PluginFault> {
     let mut cursor = None;

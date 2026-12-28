@@ -37,6 +37,8 @@
 - [x] 本机安装与 CI 一致的 Rust `1.99.1`（`rustfmt` + `clippy`），通过 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`（重构 `host::execute` 消除 `too_many_arguments`）、54 项 Rust 单元测试 + 1 项宿主兼容测试，以及 `protocol_smoke.py` 180/181 项 RPC 回归（唯一 1 项仅因 macOS 无 Linux `/proc`）
 - [x] 绑定远程仓库 `https://github.com/ZluxYao/cpr-sentinel.git` 并推送至 `main` 触发 GitHub Actions 双架构打包
 
+- [x] `v0.1.1`：账户行「续订 / 不续」持久化切换开关 + 工具栏续订筛选；单账号「已用 / 预估 / 剩余额度」展示；点击降智/状态时长弹出「完整健康生命线」比例条与分段明细弹窗
+
 ## 待办
 
-- [ ] 待 GitHub Actions 绿灯产出 `x86_64` / `aarch64` `.tar.gz` 后，在 CPR 宿主机安装并实测线上账号检测与旧数据迁移流程
+- [ ] 在 CPR 宿主机安装/更新至 `v0.1.1` 并验证真实账号检测与旧数据迁移流程

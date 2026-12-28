@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { ChevronRight } from '@lucide/vue'
 import { date } from '../api'
 import type { AccountHealthView, ProbeBar } from '../types'
 
@@ -10,6 +11,7 @@ const props = defineProps<{
   observeHours?: number
   minPassRounds?: number
 }>()
+const emit = defineEmits<{ openTimeline: [] }>()
 
 function formatDuration(since: number | null | undefined, now: number): string {
   if (!since || now <= since) return '刚刚'
@@ -95,24 +97,27 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 
 <template>
   <div class="health-cell">
-    <div class="hc-head">
-      <strong class="hc-title" :class="headline.cls">{{ headline.text }}</strong>
-      <span v-if="subline" class="hc-sub">{{ subline }}</span>
-    </div>
-    <div v-if="recoveryProgress" class="hc-recovery tabular">{{ recoveryProgress }}</div>
-    <dl v-if="health.currentState !== 'unknown'" class="hc-metrics">
-      <div>
-        <dt>状态时长</dt>
-        <dd class="tabular" :class="health.currentState === 'degraded' ? 'tone-danger' : 'tone-success'">{{ stateDurationText }}</dd>
+    <button type="button" class="hc-trigger" title="点击展开完整健康生命线" @click="emit('openTimeline')">
+      <div class="hc-head">
+        <strong class="hc-title" :class="headline.cls">{{ headline.text }}</strong>
+        <span v-if="subline" class="hc-sub">{{ subline }}</span>
+        <ChevronRight :size="13" class="hc-chevron" aria-hidden="true" />
       </div>
-      <div v-if="health.currentState === 'normal'">
-        <dt>连续正常</dt>
-        <dd class="tabular tone-success" :title="streakTitle">
-          {{ streakText }}
-          <span v-if="health.blips > 0" class="hc-blip" :title="streakTitle">容错{{ health.blips }}</span>
-        </dd>
-      </div>
-    </dl>
+      <div v-if="recoveryProgress" class="hc-recovery tabular">{{ recoveryProgress }}</div>
+      <dl v-if="health.currentState !== 'unknown'" class="hc-metrics">
+        <div>
+          <dt>状态时长</dt>
+          <dd class="tabular" :class="health.currentState === 'degraded' ? 'tone-danger' : 'tone-success'">{{ stateDurationText }}</dd>
+        </div>
+        <div v-if="health.currentState === 'normal'">
+          <dt>连续正常</dt>
+          <dd class="tabular tone-success" :title="streakTitle">
+            {{ streakText }}
+            <span v-if="health.blips > 0" class="hc-blip" :title="streakTitle">容错{{ health.blips }}</span>
+          </dd>
+        </div>
+      </dl>
+    </button>
     <div v-if="health.bars.length" class="hc-bars">
       <div v-for="series in health.bars" :key="series.key" class="hc-bar-row">
         <span class="hc-bar-label" :title="series.name">{{ series.name }}</span>
@@ -138,6 +143,35 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   min-width: 0;
   max-width: 100%;
   line-height: 1.3;
+}
+.hc-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.hc-trigger:hover {
+  background: var(--fill-1, rgba(120, 120, 128, 0.08));
+}
+.hc-chevron {
+  margin-left: auto;
+  color: var(--label-3, #94a3b8);
+  opacity: 0.65;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.hc-trigger:hover .hc-chevron {
+  opacity: 1;
+  transform: translateX(2px);
 }
 .hc-head {
   display: flex;

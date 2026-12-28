@@ -626,17 +626,19 @@ impl LifecycleStore {
                     profile.set_segments(segs);
                     changed = true;
                 }
-                if let Some(sub) = &hrec.subscription {
-                    if sub.expires_at.is_some() && profile.subscription_expires_at != sub.expires_at
-                    {
-                        profile.subscription_expires_at = sub.expires_at.clone();
-                        changed = true;
-                    }
-                    if sub.will_renew.is_some() && profile.subscription_will_renew != sub.will_renew
-                    {
-                        profile.subscription_will_renew = sub.will_renew;
-                        changed = true;
-                    }
+                if let Some(sub) = &hrec.subscription
+                    && sub.expires_at.is_some()
+                    && profile.subscription_expires_at != sub.expires_at
+                {
+                    profile.subscription_expires_at = sub.expires_at.clone();
+                    changed = true;
+                }
+                let effective_renew = hrec
+                    .renew_override
+                    .or_else(|| hrec.subscription.as_ref().and_then(|s| s.will_renew));
+                if effective_renew.is_some() && profile.subscription_will_renew != effective_renew {
+                    profile.subscription_will_renew = effective_renew;
+                    changed = true;
                 }
             }
             if changed {
@@ -671,6 +673,28 @@ impl LifecycleStore {
             }
         }
         self.save_dirty(host).await
+    }
+
+    pub async fn set_subscription_renew(
+        &mut self,
+        host: &HostClient,
+        cpr_account_id: &str,
+        will_renew: Option<bool>,
+    ) -> Result<(), PluginFault> {
+        self.load(host).await?;
+        let Some(key) = self.find_key_by_identity(Some(cpr_account_id), None, None) else {
+            return Ok(());
+        };
+        let shard = shard_of(&key);
+        let bucket = &mut self.shards[shard];
+        if let Some(profile) = bucket.entries.get_mut(&key)
+            && profile.subscription_will_renew != will_renew
+        {
+            profile.subscription_will_renew = will_renew;
+            bucket.dirty = true;
+            self.save_dirty(host).await?;
+        }
+        Ok(())
     }
 
     pub async fn record_manual_event(
