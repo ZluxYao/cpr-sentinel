@@ -27,6 +27,7 @@ struct Snapshot {
     schedule_error: Option<String>,
     trigger: Value,
     schedule_states: Value,
+    health_revision: u64,
 }
 
 impl Progress {
@@ -104,6 +105,14 @@ impl Progress {
         }
     }
 
+    pub fn set_health_revision(&self, health_revision: u64) {
+        let mut s = self.state.write().unwrap();
+        if s.health_revision != health_revision {
+            s.health_revision = health_revision;
+            s.revision += 1;
+        }
+    }
+
     pub fn phase(&self, id: &str, stage: &str, detail: Value) {
         let mut s = self.state.write().unwrap();
         let started = s
@@ -139,7 +148,7 @@ impl Progress {
         }
         let revision = format!("{}:{}", s.epoch, s.revision);
         let changed = since != Some(revision.as_str());
-        let mut v = json!({"revision":revision,"changed":changed,"jobs":if changed {Some(Self::jobs(&s))}else{None},"nextDue":s.next_due,"scheduleStates":s.schedule_states,"scheduleError":s.schedule_error,"errorTrigger":s.trigger});
+        let mut v = json!({"revision":revision,"changed":changed,"healthRevision":s.health_revision,"jobs":if changed {Some(Self::jobs(&s))}else{None},"nextDue":s.next_due,"scheduleStates":s.schedule_states,"scheduleError":s.schedule_error,"errorTrigger":s.trigger});
         if !lightweight {
             v["banks"] = s.banks.clone();
         }

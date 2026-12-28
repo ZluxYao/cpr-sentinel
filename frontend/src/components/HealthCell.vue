@@ -1,0 +1,214 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { date } from '../api'
+import type { AccountHealthView, ProbeBar } from '../types'
+
+const props = defineProps<{
+  health: AccountHealthView
+  provider: string
+  now: number
+}>()
+
+function formatDuration(since: number | null | undefined, now: number): string {
+  if (!since || now <= since) return '刚刚'
+  const minutes = Math.floor((now - since) / 60000)
+  if (minutes < 60) return `${Math.max(1, minutes)}分钟`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `${hours}小时`
+  const days = Math.floor(hours / 24)
+  const remHours = hours % 24
+  return remHours ? `${days}天${remHours}小时` : `${days}天`
+}
+
+const headline = computed(() => {
+  const h = props.health
+  if (h.currentState === 'degraded') return { text: '已降智', cls: 'tone-danger' }
+  if (h.pending?.state === 'degraded') {
+    return { text: `偶发观察 (${h.pending.count}/${h.pending.need})`, cls: 'tone-warning' }
+  }
+  if (h.suiteTotal && h.suitePassed != null && h.suitePassed < h.suiteTotal) {
+    return { text: '部分异常', cls: 'tone-warning' }
+  }
+  return { text: '全部正常', cls: 'tone-success' }
+})
+
+const subline = computed(() => {
+  const h = props.health
+  const parts: string[] = []
+  if (h.suiteTotal) {
+    parts.push(`正常 ${h.suitePassed ?? 0}/${h.suiteTotal} 套`)
+  }
+  if (props.provider) {
+    parts.push(props.provider === 'openai' ? 'OpenAI' : props.provider)
+  }
+  return parts.join(' · ')
+})
+
+const stateDurationText = computed(() => {
+  const h = props.health
+  if (!h.stateSince) return '—'
+  const label = h.currentState === 'degraded' ? '降智' : '正常'
+  return `${label} ${formatDuration(h.stateSince, props.now)}`
+})
+
+const streakText = computed(() => {
+  const h = props.health
+  if (h.currentState !== 'normal' || !h.streakSince) return '—'
+  return `${formatDuration(h.streakSince, props.now)}+`
+})
+
+const streakTitle = computed(() => {
+  const h = props.health
+  if (!h.streakSince) return undefined
+  const base = `起始于 ${date(h.streakSince)}`
+  return h.blips > 0 ? `${base}（已容错忽略 ${h.blips} 次偶发异常）` : base
+})
+
+function barTitle(seriesName: string, bar: ProbeBar): string {
+  const state = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求失败'
+  const meta = [
+    `${seriesName} · ${state}`,
+    date(bar.at),
+    bar.model ? `模型 ${bar.model}` : '',
+    bar.elapsedMs ? `${(bar.elapsedMs / 1000).toFixed(1)}s` : '',
+    bar.preview ? `回复：${bar.preview}` : '',
+  ].filter(Boolean)
+  return meta.join('\n')
+}
+</script>
+
+<template>
+  <div class="health-cell">
+    <div class="hc-head">
+      <strong class="hc-title" :class="headline.cls">{{ headline.text }}</strong>
+      <span v-if="subline" class="hc-sub">{{ subline }}</span>
+    </div>
+    <dl class="hc-metrics">
+      <div>
+        <dt>状态时长</dt>
+        <dd class="tabular" :class="health.currentState === 'degraded' ? 'tone-danger' : 'tone-success'">{{ stateDurationText }}</dd>
+      </div>
+      <div v-if="health.currentState === 'normal'">
+        <dt>连续正常</dt>
+        <dd class="tabular tone-success" :title="streakTitle">
+          {{ streakText }}
+          <span v-if="health.blips > 0" class="hc-blip" :title="streakTitle">容错{{ health.blips }}</span>
+        </dd>
+      </div>
+    </dl>
+    <div v-if="health.bars.length" class="hc-bars">
+      <div v-for="series in health.bars" :key="series.key" class="hc-bar-row">
+        <span class="hc-bar-label" :title="series.name">{{ series.name }}</span>
+        <span class="hc-strip" :aria-label="`${series.name} 最近 ${series.items.length} 次结果`">
+          <i
+            v-for="(bar, idx) in series.items"
+            :key="`${series.key}-${idx}-${bar.at}`"
+            class="hc-pill"
+            :class="`is-${bar.outcome}`"
+            :title="barTitle(series.name, bar)"
+          />
+        </span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.health-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  line-height: 1.3;
+}
+.hc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hc-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.hc-title.tone-success, .hc-metrics dd.tone-success { color: #0f8a5f; }
+.hc-title.tone-danger, .hc-metrics dd.tone-danger { color: #dc2626; }
+.hc-title.tone-warning { color: #d97706; }
+.hc-sub {
+  font-size: 11.5px;
+  color: var(--c-muted, #64748b);
+}
+.hc-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 12px;
+}
+.hc-metrics > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hc-metrics dt {
+  width: 56px;
+  flex-shrink: 0;
+  color: var(--c-muted, #64748b);
+  font-weight: 400;
+}
+.hc-metrics dd {
+  margin: 0;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hc-blip {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--c-muted, #64748b);
+  background: rgba(148, 163, 184, 0.16);
+  padding: 0 5px;
+  border-radius: 999px;
+}
+.hc-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+.hc-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hc-bar-label {
+  width: 56px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--c-muted, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hc-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+.hc-pill {
+  display: inline-block;
+  width: 3.5px;
+  height: 13px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+.hc-pill:hover {
+  transform: scaleY(1.22);
+}
+.hc-pill.is-pass { background: #10b981; }
+.hc-pill.is-fail { background: #ef4444; }
+.hc-pill.is-error { background: #f59e0b; }
+</style>

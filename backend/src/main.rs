@@ -1,11 +1,13 @@
 mod banks;
 mod domain;
 mod engine;
+mod health;
 mod host;
 mod lmfpd;
 mod management;
 mod manager;
 mod passive;
+mod probe;
 mod progress;
 use gateway_plugin_sdk::{
     CallBudgets, Manifest, PluginFault, Stage,
@@ -52,6 +54,7 @@ fn cancel_source(body: &Value) -> Result<Option<&str>, PluginFault> {
 fn registration() -> ManagementRegistration {
     let routes = [
         ("GET", "api/bootstrap"),
+        ("GET", "api/health"),
         ("GET", "api/passive"),
         ("POST", "api/passive/reset"),
         ("GET", "api/accounts"),
@@ -154,13 +157,18 @@ async fn handle(
             json!({"accounts":accounts,"nextOffset":if end<rows.len(){Some(end)}else{None}}),
         );
     }
+    if route == ("GET", "api/health") {
+        let mut m = runtime.state.lock().await;
+        m.load(h).await?;
+        return Ok(m.health_status());
+    }
     if route == ("GET", "api/bootstrap") {
         let keys = host::keys(h).await?;
         let groups = host::groups(h).await?;
         let mut m = runtime.state.lock().await;
         m.load(h).await?;
         return Ok(
-            json!({"config":m.control.config,"configRevision":m.control.config_revision,"banks":m.bank_status(),"keys":keys,"groups":groups,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
+            json!({"config":m.control.config,"configRevision":m.control.config_revision,"healthRevision":m.health.revision(),"banks":m.bank_status(),"keys":keys,"groups":groups,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
         );
     }
 

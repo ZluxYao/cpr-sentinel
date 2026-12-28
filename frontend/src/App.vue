@@ -9,6 +9,7 @@ import { ZTable, type TableColumn, type TableSort } from '@codex-proxy/ui/table'
 import { ZPagination } from '@codex-proxy/ui/pagination'
 import ViewportDialog from './components/ViewportDialog.vue'
 import Observations from './components/Observations.vue'
+import HealthCell from './components/HealthCell.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import { planLabel, planStyle } from './plans'
 import { normalGroups } from './schedules'
@@ -19,7 +20,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode } from './types'
+import type { Account, AccountHealthView, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -33,6 +34,9 @@ const pending = ref(''), scrolled = ref(false)
 const tabs = [{ key:'accounts', label:'账户检测', icon:Users }, { key:'settings', label:'参数配置', icon:Settings2 }, { key:'history', label:'检测历史', icon:History }, { key:'observations', label:'请求观测', icon:Radio }]
 const tabIndex = computed(() => Math.max(0, tabs.findIndex(t => t.key === tab.value)))
 const accounts = ref<Account[]>([]), jobs = ref<Job[]>([]), config = ref<Config>(), banks = ref<Banks>()
+const healthAccounts = ref<Record<string, AccountHealthView>>({})
+const healthRevision = ref(-1)
+const healthOf = (a: Account) => healthAccounts.value[a.id]
 const allGroups = ref<Group[]>([])
 const settingsSection = ref('request')
 // Saving remounts the settings form. Keep the user's disclosure state.
@@ -211,7 +215,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:48},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:280},{key:'plan',label:'订阅',sortable:true,kind:'custom',width:84},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:170},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:112},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:240},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:196},{key:'actions',label:'操作',kind:'actions',width:276}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:48},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:260},{key:'plan',label:'订阅',sortable:true,kind:'custom',width:84},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:160},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:296},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:186},{key:'actions',label:'操作',kind:'actions',width:276}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -373,6 +377,7 @@ async function refreshProgress(epoch: number) {
   const r=await api.progress(progressRevision)
   if (disposed || epoch !== progressEpoch) return
   progressRevision=r.revision; scheduleStates.value=r.scheduleStates??{}; nextDue.value=r.nextDue; scheduleError.value=r.scheduleError; errorTrigger.value=r.errorTrigger ?? errorTrigger.value
+  if (r.healthRevision != null && r.healthRevision !== healthRevision.value) void loadHealth()
   if (r.dispatchReady) void dispatchQueue()
   if (!r.changed || !r.jobs) return
   const previousActions=new Map(jobs.value.map(j=>[j.id,j]))
@@ -446,6 +451,15 @@ async function loadAccounts(mode: 'refresh' | 'verify' = 'refresh') {
   }
 }
 async function action(fn: () => Promise<void>, key = '') { if(busy.value) return; busy.value=true; pending.value=key; error.value=''; notice.value=''; try { await fn() } catch(e) { error.value=(e as Error).message } finally { busy.value=false; pending.value=''; schedulePoll(0) } }
+async function loadHealth() {
+  try {
+    const h = await api.health()
+    if (!disposed) {
+      healthAccounts.value = h.accounts ?? {}
+      healthRevision.value = h.revision ?? 0
+    }
+  } catch { /* Non-fatal: keep previous snapshot */ }
+}
 async function loadConfig() {
   if (configLoading.value) return
   configLoading.value = true
@@ -465,6 +479,7 @@ async function loadConfig() {
     scheduleError.value = b.scheduleError
     errorTrigger.value = b.errorTrigger
     settingsKey.value++
+    void loadHealth()
     schedulePoll(0)
   } catch (e) { configError.value = (e as Error).message }
   finally { configLoading.value = false }
@@ -503,6 +518,7 @@ async function save(c: Config) {
     settingsKey.value++
     // action 结束即触发全量进度刷新，保存成功不依赖历史列表的分页结果。
     invalidateProgress()
+    void loadHealth()
     notice.value = '参数已保存。'
   }, 'save')
 }
@@ -775,13 +791,17 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #status="{row}"><span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span></template>
           <template #result="{row}">
             <span v-if="!row.supported" class="cell-empty">暂不支持此提供方</span>
-            <div v-else-if="jobOf(row)" class="cell-stack">
-              <div class="cell-line">
-                <span class="pill dot" :class="[`tone-${verdictTone(shownVerdict(jobOf(row)!))}`, { pulse: active(jobOf(row)) }]">{{ verdict(shownVerdict(jobOf(row)!)) }}</span>
-                <span v-if="(jobOf(row)!.detectionMethod ?? 'fingerprint') !== 'fingerprint' || (jobOf(row)!.detectionMethods?.length ?? 0) > 1" class="cell-method">{{ (jobOf(row)!.detectionMethods ?? [jobOf(row)!.detectionMethod ?? 'fingerprint']).map(m => detectionMethodLabels[m]).join(' → ') }}</span>
-                <span v-if="jobOf(row)!.prediction" class="cand-inline" :class="{ 'is-degraded': degradedModels.has(jobOf(row)!.prediction!) }" :title="`最高候选 ${jobOf(row)!.prediction} · ${jobOf(row)!.probability == null ? '仅排名' : percent(jobOf(row)!.probability)}`"><span class="mono">{{ jobOf(row)!.prediction }}</span><b class="tabular">{{ jobOf(row)!.probability == null ? '仅排名' : percent(jobOf(row)!.probability) }}</b></span>
-              </div>
-              <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
+            <div v-else-if="jobOf(row) || healthOf(row)" class="cell-stack">
+              <template v-if="jobOf(row) && (active(jobOf(row)) || !healthOf(row))">
+                <div class="cell-line">
+                  <span class="pill dot" :class="[`tone-${verdictTone(shownVerdict(jobOf(row)!))}`, { pulse: active(jobOf(row)) }]">{{ verdict(shownVerdict(jobOf(row)!)) }}</span>
+                  <span v-if="(jobOf(row)!.detectionMethod ?? 'fingerprint') !== 'fingerprint' || (jobOf(row)!.detectionMethods?.length ?? 0) > 1" class="cell-method">{{ (jobOf(row)!.detectionMethods ?? [jobOf(row)!.detectionMethod ?? 'fingerprint']).map(m => detectionMethodLabels[m]).join(' → ') }}</span>
+                  <span v-if="jobOf(row)!.prediction" class="cand-inline" :class="{ 'is-degraded': degradedModels.has(jobOf(row)!.prediction!) }" :title="`最高候选 ${jobOf(row)!.prediction} · ${jobOf(row)!.probability == null ? '仅排名' : percent(jobOf(row)!.probability)}`"><span class="mono">{{ jobOf(row)!.prediction }}</span><b class="tabular">{{ jobOf(row)!.probability == null ? '仅排名' : percent(jobOf(row)!.probability) }}</b></span>
+                </div>
+                <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
+              </template>
+              <HealthCell v-if="healthOf(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" />
+              <span v-if="healthOf(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
             </div>
             <span v-else class="cell-empty">尚未检测</span>
           </template>
@@ -1006,7 +1026,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             </div>
           </dl>
           <div class="rpt-section-head">
-            <h3>{{ roundMethod === 'audio' ? '音频检测依据' : roundMethod === 'top_p' ? '上游 top_p' : currentRound && !currentRound.score ? '旧版检测记录' : rankingOnly ? '模型排名' : '模型概率' }}</h3>
+            <h3>{{ roundMethod === 'probe' ? '题库逐题判定' : roundMethod === 'audio' ? '音频检测依据' : roundMethod === 'top_p' ? '上游 top_p' : currentRound && !currentRound.score ? '旧版检测记录' : rankingOnly ? '模型排名' : '模型概率' }}</h3>
             <span v-if="currentRound?.score" class="rpt-families"><span v-for="f in currentRound.score.families" :key="f.family" class="pill tone-neutral">{{ f.display_name }} <b class="tabular">{{ percent(f.probability) }}</b></span></span>
             <ZSelect v-if="report.rounds.length" v-model="roundIndex" class="rpt-round" :options="report.rounds.map((r,i)=>({value:i,label:`第${r.number}轮 · ${r.confirmation ? '复检 ' : ''}${r.method ? detectionMethodLabels[r.method] + ' · ' : ''}${r.verdict === 'degraded' ? '命中降智信号' : verdict(r.verdict)} · ${date(r.finishedAt)}`}))" aria-label="报告轮次" />
           </div>
@@ -1023,6 +1043,17 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <button v-if="hiddenModels > 0" type="button" class="link-button" :aria-expanded="showAllModels" @click="showAllModels=!showAllModels">{{ showAllModels ? '收起' : `显示全部 ${sortedResults.length} 个模型` }}</button>
             </div>
           </template>
+          <div v-else-if="currentRound?.probeResults?.length" class="probe-report-list">
+            <div v-for="(item, idx) in currentRound.probeResults" :key="`${item.caseId}-${idx}`" class="probe-report-row">
+              <div class="probe-report-head">
+                <strong>{{ item.caseName }}</strong>
+                <span class="pill sm" :class="item.role === 'verdict' ? 'tone-primary' : 'tone-neutral'">{{ item.role === 'verdict' ? '判定题' : '观察题' }}</span>
+                <span class="pill sm dot" :class="item.error ? 'tone-warning' : item.passed ? 'tone-success' : 'tone-danger'">{{ item.error ? '请求失败' : item.passed ? '通过' : '答错' }}</span>
+                <span class="probe-report-meta mono">{{ item.model }} · {{ (item.elapsedMs / 1000).toFixed(1) }}s</span>
+              </div>
+              <p class="probe-report-preview">{{ item.error || item.answerPreview || '（无正文输出）' }}</p>
+            </div>
+          </div>
           <div v-else-if="currentRound?.audio" class="rpt-empty">{{ audioLabels[currentRound.audio] }}</div>
           <div v-else-if="roundMethod === 'top_p' && currentRound" class="rpt-empty">{{ currentRound.topP == null ? '上游未返回有效的 top_p 数值' : `top_p = ${currentRound.topP === 1 ? '1.0' : currentRound.topP}` }}</div>
           <div v-else-if="currentRound" class="rpt-empty">此轮没有模型指纹评分，请重新检测以获取当前结果。</div>

@@ -5,8 +5,27 @@
 - [x] 从 `Victor-Tau/cpr-jzjc` `v3.7.2`（`ff08985`）克隆并建立独立仓库 `cpr-sentinel`（`v0.1.0`）
 - [x] 切换插件标识为 `personal.cpr-sentinel` / `CPR 哨兵` / `bin/cpr-sentinel`，保持与原版共存并兼容导入原版 `modeltrace-health-config` 备份
 - [x] 重新初始化干净的 Git 历史（`main` 分支）
+- [x] 核实 CPR 3.70.0 宿主源码接口（`/api/admin/accounts/update`、`/api/admin/accounts/personal-info`、`quota.windows`、`usage.costs`、`host.usage.statistics.query`、`plugin_state_records` 备份与配额上限）
 
-## 待定与规划方向
+## 已完成 · Phase 1：题库探针 + 容错时间线 + 账户表升级
 
+- [x] 解除 `gpt-6.3-astra` 硬编码：支持配置 `probeModel`（音频 / `top_p` / 题库默认模型）
+- [x] 新增第 4 种检测方法「题库检测（`probe`）」：内置糖果推理题，支持自定义增删改查/排序（如 `tibo 探针`）、判定题/观察题、数字/包含/精确/正则匹配及单题模型与推理覆盖
+- [x] 新增容错时间线与 30 轮色条存储（`plugin.json` 新增 `health` 命名空间，32 分片存各账户时间线 + 各探针最近 30 轮色条）：正常段容忍 1–2 次（可配）偶发概率错，后续正常自动忽略为 blip，不断「连续正常」
+- [x] 升级账户主表检测结果单元格（`全部正常 · X/Y 套 · 状态时长 · 连续正常 · 探针 30 格色条`）与参数配置（题库管理 + 时间线容错设置）+ 检测报告逐题详情
+- [x] 前端 TypeScript/Vite 构建、API 冒烟与浏览器桌面/窄屏实测（Rust 单测与打包待在含 Rust 工具链环境或 GitHub Actions 验证）
+
+## 规划中 · Phase 2：复活观察期 + 三态自动改名 + 额度预估与到期
+
+- [ ] 复活观察期状态机：`正常 ↔ 降智隔离 → 复活观察中（持续检测满 N 小时如 24h 且达最少轮数）→ 自动回归正常`
+- [ ] 三态自动改名（`正常 / 复活观察中 / 降智` 模板 + 套餐变更自动改名，通过 `/api/admin/accounts/detail` 全量回读 + `/api/admin/accounts/update` 安全更新 `name`）
+- [ ] 到期时间同步与快到期提醒（对接 CPR `/api/admin/accounts/personal-info` 的 `active_until` / `will_renew`）
+- [ ] 顶部全池 7 天剩余额度预估与账户行 5h/7d 进度展示（解析 CPR `quota.windows`）
+
+## 规划中 · Phase 3：独立「生命周期」页 + 终身产出 + 旧数据迁移
+
+- [ ] 顶部新增第 5 个 Tab「生命周期」（全量账号含已删号永久归档、套餐演进 `Free→Plus→Pro`、全过程比例时间条、备注/批次、手工补录）
+- [ ] 单账号终身总产出累计（`迁入前基线 + CPR 累计产出 USD / Token / 请求数`），删号永久留存
+- [ ] `sub2api-z` / `account-monitor` 一键导出脚本 + 插件内可视化迁移导入（按 `upstream_account_id` / `email` 匹配，已删老账号自动落归档）
+- [ ] 全量快照导出/导入（配合 CPR 官方 `.sql.gz` 备份实现双保险服务器迁移）
 - [ ] 绑定新的远程 Git 仓库地址（待用户提供仓库 URL）
-- [ ] 确定首轮二开功能优先级（候选：雪崩熔断保护、告警通知推送、解除模型硬编码、降智号自动复活闭环、策略档位、自定义探针、配置自检与瘦身）

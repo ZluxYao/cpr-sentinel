@@ -631,17 +631,28 @@ pub async fn execute(
     host: &HostClient,
     job: &crate::domain::Job,
     prompt: &str,
+    model_override: Option<&str>,
+    reasoning_override: Option<&str>,
     parent_deadline: Option<tokio::time::Instant>,
     target_window: std::time::Duration,
     progress: std::sync::Arc<crate::progress::Progress>,
 ) -> Result<ExecutionResult, Box<ExecutionError>> {
     let cfg = &job.config;
     let method = job.current_method();
-    let model = if method == DetectionMethod::Fingerprint {
-        &cfg.request_model
-    } else {
-        crate::domain::ASTRA_MODEL
-    };
+    let model = model_override
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| {
+            if method == DetectionMethod::Fingerprint {
+                &cfg.request_model
+            } else {
+                cfg.effective_probe_model()
+            }
+        });
+    let reasoning = reasoning_override
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or(cfg.reasoning_effort.as_str());
     let mut stream = None;
     let mut request_id = None;
     let started = tokio::time::Instant::now();
@@ -689,8 +700,8 @@ pub async fn execute(
             if let Some(t) = cfg.temperature {
                 body["temperature"] = json!(t);
             }
-            if !cfg.reasoning_effort.is_empty() {
-                body["reasoning"] = json!({"effort":cfg.reasoning_effort});
+            if !reasoning.is_empty() {
+                body["reasoning"] = json!({"effort":reasoning});
             }
             body
         };
@@ -842,6 +853,18 @@ pub async fn execute(
         return Ok(ExecutionResult {
             request_id,
             text: None,
+            diagnostics,
+        });
+    }
+    if method == DetectionMethod::Probe
+        && kind == "completed"
+        && !matches!(&result, Ok(Err(_)))
+        && !progress.is_cancelled(&job.id)
+        && let Some(text) = response.text()
+    {
+        return Ok(ExecutionResult {
+            request_id,
+            text: Some(text),
             diagnostics,
         });
     }

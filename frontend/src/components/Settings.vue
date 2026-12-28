@@ -7,14 +7,14 @@ import { ZSegmented } from '@codex-proxy/ui/segmented'
 import { ZSwitch } from '@codex-proxy/ui/switch'
 import {
   Activity, ArchiveRestore, ArrowDown, ArrowUp, BellRing, CalendarClock, Check, ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, DatabaseBackup, Download, Fingerprint, FolderOpen,
-  Info, MousePointerClick, RefreshCw, RotateCcw, Save, ShieldAlert, SlidersHorizontal, TriangleAlert, Undo2, Upload, UserX,
+  Info, ListChecks, MousePointerClick, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload, UserX,
 } from '@lucide/vue'
 import PassiveHelp from './PassiveHelp.vue'
 import { createRequestId } from '../request-id'
 import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGroupList } from '../schedules'
 import { api, date, statusLabels } from '../api'
-import { detectionMethodLabels, detectionMethodsOf, detectionModel } from '../types'
-import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode } from '../types'
+import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
+import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode } from '../types'
 
 const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; pending?: string }>()
 const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; error: [message: string] }>()
@@ -26,6 +26,7 @@ const sectionGroups = [
   { label: '检测进程', items: [
     { key: 'request', label: '检测请求', icon: SlidersHorizontal },
     { key: 'rules', label: '降智检测', icon: ShieldAlert },
+    { key: 'probes', label: '题库与时间线', icon: ListChecks },
     { key: 'actions', label: '降智处理', icon: UserX },
   ] },
   { label: '触发方式', items: [
@@ -69,6 +70,9 @@ function normalizeFilters(config: Config) {
     return {model,safety:'auto',httpTopP:target,wsTopP:target}
   })}
   config.detectionMethod ??= 'fingerprint'
+  config.probeModel = (config.probeModel ?? 'gpt-6.3-astra').trim() || 'gpt-6.3-astra'
+  config.probeCases ??= []
+  config.timeline ??= { tolerantErrors: 2, recoverRuns: 1, streakIgnoreHours: 2 }
   config.triggerPlans ??= []
   config.triggerGroups ??= []
   config.skipDetectConfirm ??= false
@@ -140,7 +144,70 @@ const methodHelp: Record<DetectionMethod, string> = {
   fingerprint: '发送数字挑战，按指纹库匹配结果判定。可在下方单独指定模型。',
   audio: '发送 10 ms 的 demo.wav。完整回复 NONE 或明确拒绝音频计为命中，AUDIO 或 audio_too_short 计为未命中。',
   top_p: '发送文本请求，不指定 top_p。上游返回 0.98 计为命中，1.0 计为未命中，其他值或缺失时证据不足。',
+  probe: '按自定义题库（如糖果推理、tibo 探针）发问并校验回答，支持判定题与观察题。',
 }
+const matchModeOptions: { value: ProbeMatchMode; label: string }[] = [
+  { value: 'number', label: '数字匹配（整数）' },
+  { value: 'contains', label: '包含匹配' },
+  { value: 'exact', label: '精确匹配' },
+  { value: 'regex', label: '正则匹配' },
+]
+const probeRoleOptions: { value: ProbeRole; label: string }[] = [
+  { value: 'verdict', label: '判定题（答错计降智）' },
+  { value: 'observe', label: '观察题（仅记色条）' },
+]
+function addProbeCase() {
+  const list = cfg.value.probeCases ??= []
+  const idx = list.length + 1
+  list.push({
+    id: `probe-${Date.now().toString(36)}-${idx}`,
+    name: `探针题目 ${idx}`,
+    enabled: true,
+    role: 'verdict',
+    prompt: '',
+    expected: '',
+    matchMode: 'contains',
+    model: '',
+    reasoningEffort: '',
+  })
+}
+function moveProbeCase(index: number, shift: number) {
+  const list = cfg.value.probeCases
+  if (!list) return
+  const target = index + shift
+  if (target < 0 || target >= list.length) return
+  const [item] = list.splice(index, 1)
+  list.splice(target, 0, item)
+}
+function removeProbeCase(index: number) {
+  cfg.value.probeCases?.splice(index, 1)
+}
+const probeCasesError = computed(() => {
+  const list = cfg.value.probeCases ?? []
+  if (list.length > 32) return '题库最多配置 32 道题目。'
+  const seen = new Set<string>()
+  let enabledVerdict = 0
+  for (const c of list) {
+    if (!c.id || !/^[A-Za-z0-9._-]{1,64}$/.test(c.id) || seen.has(c.id)) return `题目 ID 无效或重复：${c.id || '空'}`
+    seen.add(c.id)
+    if (!c.name.trim() || c.name.trim().length > 64) return '题目名称须为 1–64 个字符。'
+    if (!c.prompt.trim()) return `题目「${c.name}」的提示词不能为空。`
+    if (!c.expected.trim()) return `题目「${c.name}」的期望答案不能为空。`
+    if (c.matchMode === 'number' && !/^\d+$/.test(c.expected.trim())) return `题目「${c.name}」选择数字匹配时，期望答案须为纯整数。`
+    if (c.matchMode === 'regex') {
+      try { new RegExp(c.expected) } catch { return `题目「${c.name}」的正则表达式无效。` }
+    }
+    if (c.enabled && c.role === 'verdict') enabledVerdict++
+  }
+  if (usesDetectionMethod(cfg.value, 'probe') && enabledVerdict === 0) return '启用题库检测时，请至少启用一道「判定题」。'
+  const tl = cfg.value.timeline
+  if (tl) {
+    if (!Number.isInteger(tl.tolerantErrors) || tl.tolerantErrors < 0 || tl.tolerantErrors > 10) return '偶发错误容忍次数须为 0–10 的整数。'
+    if (!Number.isInteger(tl.recoverRuns) || tl.recoverRuns < 1 || tl.recoverRuns > 10) return '恢复正常所需连续轮数须为 1–10 的整数。'
+    if (!Number.isInteger(tl.streakIgnoreHours) || tl.streakIgnoreHours < 0 || tl.streakIgnoreHours > 168) return '短降智忽略时长须为 0–168 小时。'
+  }
+  return ''
+})
 const confirmationMethod = computed({
   get: () => cfg.value.confirmationMethod ?? '',
   set: (value: DetectionMethod | '') => { cfg.value.confirmationMethod = value || undefined },
@@ -412,8 +479,15 @@ function save() {
     return
   }
   if (restoreError.value) { showSection('actions'); emit('error', restoreError.value); return }
+  if (probeCasesError.value) { showSection('probes'); emit('error', probeCasesError.value); return }
   if (invalidCodes.value.length) { showSection('trigger'); emit('error', `无效触发错误码 · ${invalidCodes.value.join('、')}`); return }
   cfg.value.requestModel = cfg.value.requestModel.trim()
+  cfg.value.probeModel = (cfg.value.probeModel ?? '').trim()
+  if (!cfg.value.probeModel || /\s/.test(cfg.value.probeModel) || new TextEncoder().encode(cfg.value.probeModel).length > 128) {
+    showSection('request')
+    emit('error', '请填写有效的探针默认模型（不含空格，最长 128 字节）。')
+    return
+  }
   if (!cfg.value.requestModel || new TextEncoder().encode(cfg.value.requestModel).length > 128) {
     showFingerprintModel()
     emit('error', '请填写指纹检测模型，最长 128 字节。')
@@ -578,11 +652,16 @@ function save() {
     <!-- 1. Request -->
     <section v-if="currentSection === 'request'" ref="panel" class="panel request" tabindex="-1" :aria-labelledby="id('request')">
       <div class="panel-head">
-        <div class="panel-title"><span class="panel-icon"><SlidersHorizontal :size="17" /></span><div><h3 :id="id('request')">检测请求</h3><p>三种方法共用以下设置。指纹模型和采样参数可在「降智检测」中单独设置。</p></div></div>
+        <div class="panel-title"><span class="panel-icon"><SlidersHorizontal :size="17" /></span><div><h3 :id="id('request')">检测请求</h3><p>四种方法共用以下设置。指纹模型和采样参数可在「降智检测」中单独设置。</p></div></div>
         <ZButton size="small" @click="showFingerprintModel()">设置指纹模型</ZButton>
       </div>
       <div class="grid">
         <div class="field"><span class="field-label">计量 Key</span><ZSelect v-model="cfg.keyId" :options="keyOptions" placeholder="选择已有 Key" aria-label="计量Key" /></div>
+        <div class="field">
+          <label class="field-label" :for="id('probe-model')">探针默认模型</label>
+          <ZInput :id="id('probe-model')" v-model="cfg.probeModel" placeholder="gpt-6.3-astra" aria-label="探针默认模型" />
+          <span class="help">音频、主动 top_p 与未单独指定模型的题库题目默认使用此模型。</span>
+        </div>
         <div v-for="f in requestNumbers" :key="f.key" class="field">
           <label class="field-label" :for="id(f.key)">{{ f.label }}</label>
           <input :id="id(f.key)" class="control" type="number" :min="f.min" :max="f.max" :step="f.step" :value="cfg[f.key]" :aria-describedby="id(`${f.key}-help`)" @input="number($event, f.key)">
@@ -610,7 +689,7 @@ function save() {
               {{ option.label }}
               <span v-if="cfg.confirmationMethod === option.value" class="pill sm tone-primary">复检</span>
             </span>
-            <span class="method-model">{{ option.value === 'fingerprint' ? '指定模型' : '固定模型' }} <b class="mono">{{ detectionModel(cfg, option.value) || '待填写' }}</b></span>
+            <span class="method-model">{{ option.value === 'fingerprint' ? '指纹模型' : '默认模型' }} <b class="mono">{{ detectionModel(cfg, option.value) || '待填写' }}</b></span>
             <span :id="id(option.value + '-help')" class="help">{{ methodHelp[option.value] }}</span>
           </label>
         </div>
@@ -711,6 +790,64 @@ function save() {
           </div>
         </div>
       </details>
+    </section>
+
+    <!-- 2b. Question bank & tolerant timeline -->
+    <section v-if="currentSection === 'probes'" ref="panel" class="panel probes" tabindex="-1" :aria-labelledby="id('probes')">
+      <div class="panel-head">
+        <div class="panel-title"><span class="panel-icon"><ListChecks :size="17" /></span><div><h3 :id="id('probes')">题库与时间线</h3><p>维护自定义探针题目（如糖果推理、tibo 探针）和容错时间线规则。</p></div></div>
+        <ZButton size="small" type="primary" :disabled="(cfg.probeCases?.length ?? 0) >= 32" @click="addProbeCase"><template #icon><Plus :size="14" /></template>新增题目</ZButton>
+      </div>
+
+      <div v-if="cfg.timeline" class="timeline-box">
+        <div class="subhead">时间线容错规则（状态时长与连续正常）</div>
+        <div class="grid">
+          <div class="field">
+            <label class="field-label" :for="id('tl-tol')">容忍偶发异常次数</label>
+            <input :id="id('tl-tol')" v-model.number="cfg.timeline.tolerantErrors" class="control" type="number" min="0" max="10" step="1">
+            <span class="help">默认 2。正常期间偶发 1–2 次异常但后续答对，自动忽略为概率错误，不打断「连续正常」。</span>
+          </div>
+          <div class="field">
+            <label class="field-label" :for="id('tl-rec')">恢复正常连续轮数</label>
+            <input :id="id('tl-rec')" v-model.number="cfg.timeline.recoverRuns" class="control" type="number" min="1" max="10" step="1">
+            <span class="help">默认 1。切入降智段后，连续几轮正常切回正常段。</span>
+          </div>
+          <div class="field">
+            <label class="field-label" :for="id('tl-ign')">短降智忽略时长（小时）</label>
+            <input :id="id('tl-ign')" v-model.number="cfg.timeline.streakIgnoreHours" class="control" type="number" min="0" max="168" step="1">
+            <span class="help">默认 2。短于该时长的降智段不打断「连续正常」，设为 0 表示不忽略。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="subhead">自定义题库（{{ cfg.probeCases?.length ?? 0 }} / 32）</div>
+      <div v-if="!(cfg.probeCases?.length)" class="help">暂无题目，点击右上角「新增题目」添加。</div>
+      <div v-else class="probe-list">
+        <article v-for="(item, index) in cfg.probeCases" :key="item.id" class="probe-card" :class="{ disabled: !item.enabled }">
+          <div class="probe-card-head">
+            <ZSwitch v-model="item.enabled" :label="item.enabled ? '已启用' : '已停用'" />
+            <span class="pill sm" :class="item.role === 'verdict' ? 'tone-primary' : 'tone-neutral'">{{ item.role === 'verdict' ? '判定题' : '观察题' }}</span>
+            <span class="mono probe-id">{{ item.id }}</span>
+            <div class="probe-card-actions">
+              <ZButton size="small" :disabled="index === 0" aria-label="上移题目" @click="moveProbeCase(index, -1)"><ArrowUp :size="14" /></ZButton>
+              <ZButton size="small" :disabled="index === (cfg.probeCases?.length ?? 0) - 1" aria-label="下移题目" @click="moveProbeCase(index, 1)"><ArrowDown :size="14" /></ZButton>
+              <ZButton size="small" variant="text" class="row-delete" aria-label="删除题目" @click="removeProbeCase(index)"><Trash2 :size="14" /></ZButton>
+            </div>
+          </div>
+          <div class="grid">
+            <div class="field"><span class="field-label">题目名称</span><ZInput v-model="item.name" placeholder="例如：tibo探针 / 糖果推理" /></div>
+            <div class="field"><span class="field-label">题目角色</span><ZSelect v-model="item.role" :options="probeRoleOptions" /></div>
+            <div class="field"><span class="field-label">匹配模式</span><ZSelect v-model="item.matchMode" :options="matchModeOptions" /></div>
+            <div class="field"><span class="field-label">期望答案</span><ZInput v-model="item.expected" placeholder="例如：21 或关键词/正则" /></div>
+            <div class="field"><span class="field-label">覆盖模型（可选）</span><ZInput v-model="item.model" :placeholder="`留空用默认 ${cfg.probeModel || 'gpt-6.3-astra'}`" /></div>
+            <div class="field"><span class="field-label">推理强度（可选）</span><ZSelect v-model="item.reasoningEffort" :options="effortOptions" /></div>
+            <div class="field span-all">
+              <span class="field-label">提问内容（Prompt）</span>
+              <textarea v-model="item.prompt" class="control" rows="3" placeholder="输入发送给模型的题目文本" />
+            </div>
+          </div>
+        </article>
+      </div>
     </section>
 
     <!-- Shared account actions -->
@@ -975,7 +1112,8 @@ function save() {
 .section-nav .panel-icon { width: 24px; height: 24px; border-radius: 7px; box-shadow: inset 0 0 0 .5px rgb(0 0 0 / 10%); }
 .section-nav button:hover { background: var(--fill-1); }
 .section-nav button:active { background: var(--fill-2); transform: scale(var(--press-scale)); }
-.section-nav button[aria-current] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.section-nav button[aria-current],
+.section-nav button[aria-current]:hover { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .section-nav button[aria-current] .panel-icon { box-shadow: 0 0 0 1.5px rgb(255 255 255 / 75%); }
 .section-nav button:focus-visible { outline-offset: 0; }
 .section-list { min-width: 0; }
@@ -987,6 +1125,7 @@ function save() {
 /* Squircle icons give each section its own colour, as in a settings window. */
 .request { --icon-color: #0a7cf0; }
 .rules { --icon-color: #8e5bd8; }
+.probes { --icon-color: #0e9f6e; }
 .actions { --icon-color: #e5484d; }
 .passive { --icon-color: #087f8c; }
 .passive-actions { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
@@ -1023,6 +1162,8 @@ function save() {
   .nav-group { gap: 4px; }
   .section-nav button { padding: 6px 12px 6px 8px; gap: 8px; font-size: 13px; background: var(--surface); box-shadow: var(--shadow-card); }
   .section-nav button:hover { background: color-mix(in srgb, var(--label) 4%, var(--surface)); }
+  .section-nav button[aria-current],
+  .section-nav button[aria-current]:hover { background: var(--accent); color: var(--on-accent); }
 }
 @media(max-width: 600px) {
   .section-nav { gap: 6px; }
@@ -1169,7 +1310,7 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 }
 .rule-field { margin-bottom: 16px; }
 .detection-method-field { gap: 8px; margin-bottom: 20px; }
-.method-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.method-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .method-option {
   display: flex; flex-direction: column; gap: 8px; padding: 14px; min-width: 0;
   border-radius: var(--radius-md); border: 1px solid var(--separator-strong); overflow-wrap: anywhere;
@@ -1193,6 +1334,19 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 @media (max-width: 799px) { .method-options { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
 .method-order { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; width: min(100%, 360px); }
 .method-order li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 6px; }
+
+/* ---------- Probe bank & timeline ---------- */
+.timeline-box { padding: 14px 16px; margin-bottom: 18px; border-radius: var(--radius-md); background: var(--surface-fill); }
+.timeline-box .subhead { margin-top: 0; }
+.probe-list { display: flex; flex-direction: column; gap: 12px; }
+.probe-card {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 16px;
+  border-radius: var(--radius-md); border: 1px solid var(--separator-strong); background: var(--surface);
+}
+.probe-card.disabled { opacity: 0.72; }
+.probe-card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.probe-id { font-size: 11.5px; color: var(--label-3); }
+.probe-card-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 
 /* ---------- Trigger status ---------- */
 .stats { display: grid; gap: 6px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface-fill); font-size: var(--text-footnote); }

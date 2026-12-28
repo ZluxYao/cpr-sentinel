@@ -1,13 +1,55 @@
 export interface Filter { plan: string; plans: string[]; status: string; group: string; groups: string[]; keyword: string }
 export type TriggerCode = number | string
 export type AudioSignal = 'too_short' | 'accepted' | 'unsupported' | 'not_detected'
-export type DetectionMethod = 'fingerprint' | 'audio' | 'top_p'
+export type DetectionMethod = 'fingerprint' | 'audio' | 'top_p' | 'probe'
 export const detectionMethodLabels: Record<DetectionMethod, string> = {
-  fingerprint: '指纹检测', audio: '音频检测', top_p: 'top_p 检测'
+  fingerprint: '指纹检测', audio: '音频检测', top_p: 'top_p 检测', probe: '题库检测'
 }
-// requestModel is the fingerprint model in existing settings and backups.
+export type ProbeMatchMode = 'number' | 'contains' | 'exact' | 'regex'
+export type ProbeRole = 'verdict' | 'observe'
+export interface ProbeCase {
+  id: string; name: string; enabled: boolean; role: ProbeRole
+  prompt: string; expected: string; matchMode: ProbeMatchMode
+  model?: string; reasoningEffort?: string
+}
+export interface ProbeCaseResult {
+  caseId: string; caseName: string; role: ProbeRole; model: string
+  passed: boolean; error?: string | null; answerPreview: string; elapsedMs: number; at: number
+}
+export interface TimelineConfig {
+  tolerantErrors: number; recoverRuns: number; streakIgnoreHours: number
+}
+export interface ProbeBar {
+  at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string
+}
+export interface ProbeBarSeries {
+  key: string; name: string; items: ProbeBar[]
+}
+export interface TimelineSegment {
+  state: 'normal' | 'degraded'; start: number; end?: number | null; last: number; rounds: number; blips: number
+}
+export interface TimelinePending {
+  state: 'normal' | 'degraded'; count: number; need: number
+}
+export interface AccountHealthView {
+  currentState: 'normal' | 'degraded' | 'unknown'
+  stateSince?: number | null
+  streakSince?: number | null
+  blips: number
+  pending?: TimelinePending | null
+  suitePassed?: number | null
+  suiteTotal?: number | null
+  lastAt?: number | null
+  bars: ProbeBarSeries[]
+  recentSegments: TimelineSegment[]
+}
+export interface HealthSnapshot {
+  revision: number
+  accounts: Record<string, AccountHealthView>
+}
+// requestModel is the fingerprint model; probeModel is used by audio, top_p, and question-bank defaults.
 export const detectionModel = (config: DetectionConfig, method: DetectionMethod) =>
-  method === 'fingerprint' ? config.requestModel : 'gpt-6.3-astra'
+  method === 'fingerprint' ? config.requestModel : (config.probeModel?.trim() || 'gpt-6.3-astra')
 export const detectionMethodsOf = (config: DetectionConfig | null | undefined): DetectionMethod[] =>
   config?.detectionMethods?.length ? config.detectionMethods : [config?.detectionMethod ?? 'fingerprint']
 export const usesDetectionMethod = (config: DetectionConfig, method: DetectionMethod) =>
@@ -28,7 +70,8 @@ export interface PassiveStatus { accounts: PassiveAccount[]; dropped: number; sc
 export interface Config {
   triggerPaused?: boolean;
   passive?: { enabled: boolean; plans: string[]; groups: string[]; rules: PassiveRule[] };
-  requestModel: string; keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
+  requestModel: string; probeModel?: string; probeCases?: ProbeCase[]; timeline?: TimelineConfig;
+  keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
   degradedModels: string[]; detectionMethod: DetectionMethod; detectionMethods?: DetectionMethod[]; confirmationMethod?: DetectionMethod | null; degradeRule: 'degraded_model' | 'target_mismatch'; normalGroupId: string; normalGroupIds?: string[]; aliases: Record<string, string>; lowConfidencePercent: number; degradedPercent: number; confirmationRounds: number;
   triggerErrorCodes: TriggerCode[]; triggerCooldownMinutes: number; triggerPlans: string[]; triggerGroups: string[]; pendingGroupId: string; moveBeforeDetection: boolean; autoRestore: boolean; restoreOriginal?: boolean; reviewTestGroup?: boolean;
   lowConfidenceRetries: number; failureRetries: number; requestRejectedAction: 'continue' | 'disable'; retryDelaySeconds: number; autoDisable: boolean; autoMoveGroup: boolean; targetGroupId: string; retentionDays: number; retentionPerAccount: number;
@@ -36,7 +79,7 @@ export interface Config {
   schedule: { enabled: boolean; kind: string; intervalMinutes: number; time: string; timezone: string; scope: string; accountIds: string[]; filter: Filter };
   autoCheckUpdates: boolean; updateIntervalHours: number; mirrorPrefix: string; maxConcurrency: number; challengesPerRound: number;
 }
-export type DetectionConfig = Pick<Config, 'requestModel' | 'detectionMethod' | 'detectionMethods' | 'confirmationMethod'>
+export type DetectionConfig = Pick<Config, 'requestModel' | 'probeModel' | 'detectionMethod' | 'detectionMethods' | 'confirmationMethod'>
 export interface SchedulePlan {
   id: string; name: string; priority: number; schedule: Config['schedule']
 }
@@ -56,6 +99,6 @@ export interface Job { plan?: {id:string;name:string}; detectionMethod?: Detecti
 export interface TriggerSource { code: TriggerCode; requestId: string | null; message: string | null; observedAt: number }
 export interface ErrorTrigger { passive?: boolean; enabled: boolean; codes: TriggerCode[]; since: number | null; checkedAt: number | null; error: string | null; matchedAt: number | null; matchedAccount: string | null; matchedCode: TriggerCode | null; matchedTotal: number }
 export interface MethodResult { method: DetectionMethod; verdict: string; confirmation: boolean; message: string }
-export interface Report { originalGroupIds?: string[]; methodResults?: MethodResult[]; plan?: {id:string;name:string;autoRestore?:boolean}; trigger?: TriggerSource; source?: string; createdAt?: number; finishedAt?: number | null; roundAttempts?: number; progress?: Progress; id: string; accountId: string; accountName: string; status: string; verdict: string; message: string; config: Config; bankHash: string | null; bankCommit: string | null; engineCommit: string; disableState: string; disableError: string | null; groupState: string; triggerGroupVerified?: boolean; groupError: string | null; attempts: { requestId: string | null; at: number; error: string | null; diagnostics?: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; kind: string; elapsedMs: number; receivedBytes: number; outputBytes?: number; reasoningBytes?: number; partial?: boolean; budgetMs: number | null; failure?: ProbeFailure } | null }[]; rounds: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; confirmation?: boolean; number: number; verdict: string; finishedAt: number; score: null | { prediction: string; probability: number | null; decision?: string; rankingScore?: number | null; usedOutputs?: number; reason?: string; results: { model: string; label: string; family: string; probability: number | null; score?: number }[]; families: { family: string; display_name: string; probability: number }[] } }[] }
+export interface Report { originalGroupIds?: string[]; methodResults?: MethodResult[]; plan?: {id:string;name:string;autoRestore?:boolean}; trigger?: TriggerSource; source?: string; createdAt?: number; finishedAt?: number | null; roundAttempts?: number; progress?: Progress; id: string; accountId: string; accountName: string; status: string; verdict: string; message: string; config: Config; bankHash: string | null; bankCommit: string | null; engineCommit: string; disableState: string; disableError: string | null; groupState: string; triggerGroupVerified?: boolean; groupError: string | null; attempts: { requestId: string | null; at: number; error: string | null; diagnostics?: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; kind: string; elapsedMs: number; receivedBytes: number; outputBytes?: number; reasoningBytes?: number; partial?: boolean; budgetMs: number | null; failure?: ProbeFailure } | null }[]; rounds: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; probeResults?: ProbeCaseResult[]; confirmation?: boolean; number: number; verdict: string; finishedAt: number; score: null | { prediction: string; probability: number | null; decision?: string; rankingScore?: number | null; usedOutputs?: number; reason?: string; results: { model: string; label: string; family: string; probability: number | null; score?: number }[]; families: { family: string; display_name: string; probability: number }[] } }[] }
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }

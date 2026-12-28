@@ -109,10 +109,12 @@ pub enum DetectionMethod {
     /// Use lm-detector challenge responses and the active fingerprint bank.
     #[default]
     Fingerprint,
-    /// Check audio support on the fixed Astra model.
+    /// Check audio support on the configured probe model.
     Audio,
-    /// Read the upstream sampling value from a dedicated Astra text request.
+    /// Read the upstream sampling value from a dedicated text request.
     TopP,
+    /// Run custom question-bank probes (e.g. candy / tibo) and evaluate answers.
+    Probe,
 }
 
 pub const ASTRA_MODEL: &str = "gpt-6.3-astra";
@@ -123,6 +125,7 @@ impl DetectionMethod {
             Self::Fingerprint => "指纹检测",
             Self::Audio => "音频检测",
             Self::TopP => "top_p 检测",
+            Self::Probe => "题库检测",
         }
     }
 }
@@ -170,6 +173,9 @@ pub struct Config {
     /// Manual return destination is independent of a detection job's policy.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub manual_restore_original: bool,
+    /// Blip-tolerant timeline configuration.
+    #[serde(default)]
+    pub timeline: crate::health::TimelineConfig,
 }
 // Retain the flat configuration wire format used by existing backups and reports.
 impl std::ops::Deref for Config {
@@ -202,6 +208,12 @@ pub struct Plan {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct DetectionConfig {
     pub request_model: String,
+    /// Default model for audio, active top_p, and question-bank probes (replaces hardcoded Astra).
+    #[serde(default = "default_probe_model")]
+    pub probe_model: String,
+    /// Custom question-bank cases (e.g. candy reasoning / tibo probe).
+    #[serde(default = "crate::probe::default_probe_cases")]
+    pub probe_cases: Vec<crate::probe::ProbeCase>,
     pub key_id: String,
     pub temperature: Option<f64>,
     pub reasoning_effort: String,
@@ -250,6 +262,9 @@ pub struct DetectionConfig {
     #[serde(default = "default_challenges_per_round")]
     pub challenges_per_round: u32,
 }
+fn default_probe_model() -> String {
+    ASTRA_MODEL.into()
+}
 fn default_challenges_per_round() -> u32 {
     1
 }
@@ -266,6 +281,8 @@ impl Default for DetectionConfig {
     fn default() -> Self {
         Self {
             request_model: "gpt-6.1-sol".into(),
+            probe_model: default_probe_model(),
+            probe_cases: crate::probe::default_probe_cases(),
             key_id: String::new(),
             temperature: None,
             reasoning_effort: "low".into(),
@@ -315,6 +332,20 @@ impl DetectionConfig {
     pub fn uses_top_p(&self) -> bool {
         self.methods().contains(&DetectionMethod::TopP)
             || self.confirmation_method == Some(DetectionMethod::TopP)
+    }
+
+    pub fn uses_probe(&self) -> bool {
+        self.methods().contains(&DetectionMethod::Probe)
+            || self.confirmation_method == Some(DetectionMethod::Probe)
+    }
+
+    pub fn effective_probe_model(&self) -> &str {
+        let m = self.probe_model.trim();
+        if m.is_empty() { ASTRA_MODEL } else { m }
+    }
+
+    pub fn enabled_probe_cases(&self) -> Vec<&crate::probe::ProbeCase> {
+        self.probe_cases.iter().filter(|c| c.enabled).collect()
     }
 
     fn retire_legacy_top_p(&mut self) -> bool {
@@ -410,6 +441,7 @@ impl Default for Config {
             mirror_prefix: String::new(),
             skip_detect_confirm: false,
             manual_restore_original: false,
+            timeline: crate::health::TimelineConfig::default(),
         }
     }
 }
@@ -590,6 +622,17 @@ impl Config {
         {
             return Err("请求模型或Key无效".into());
         }
+        if self.probe_model.trim().is_empty()
+            || self.probe_model.len() > 128
+            || self
+                .probe_model
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("探针默认模型无效".into());
+        }
+        crate::probe::validate_cases(&self.probe_cases, self.uses_probe())?;
+        self.timeline.validate()?;
         if self
             .temperature
             .is_some_and(|v| !v.is_finite() || !(0.0..=2.0).contains(&v))
@@ -637,14 +680,14 @@ impl Config {
             }
             validate_scope("被动检测", &p.plans, &p.groups)?;
         }
-        if self.methods().len() > 3
+        if self.methods().len() > 4
             || self
                 .methods()
                 .iter()
                 .enumerate()
                 .any(|(i, method)| self.methods()[..i].contains(method))
         {
-            return Err("检测方法最多三种，且不可重复".into());
+            return Err("检测方法最多四种，且不可重复".into());
         }
         if (self.uses_fingerprint()
             && self.degrade_rule == DegradeRule::DegradedModel
@@ -889,6 +932,8 @@ pub struct Round {
     pub method: Option<DetectionMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_results: Vec<crate::probe::ProbeCaseResult>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmation: bool,
     pub score: Option<Score>,
@@ -992,6 +1037,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub method_results: Vec<MethodResult>,
     pub samples: Vec<Sample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_results: Vec<crate::probe::ProbeCaseResult>,
     pub challenges: Vec<Challenge>,
     pub attempts: Vec<Attempt>,
     pub round_attempts: u32,
@@ -1249,6 +1296,7 @@ impl Job {
         self.pending_probe = false;
         self.pending_outcome = None;
         self.samples.clear();
+        self.probe_results.clear();
         self.challenges.clear();
     }
     pub fn finish_detection(&mut self, verdict: &str, message: impl Into<String>, now: u64) {
@@ -1266,9 +1314,19 @@ impl Job {
             self.action_message();
         }
     }
+    /// Index of the active challenge within the current round.
+    pub fn challenge_index(&self) -> usize {
+        if self.current_method() == DetectionMethod::Probe {
+            self.probe_results.len()
+        } else {
+            self.samples.len()
+        }
+    }
     /// Whether every challenge of the current round has a validated sample.
     pub fn round_ready(&self) -> bool {
-        !self.challenges.is_empty() && self.samples.len() >= self.challenges.len()
+        self.current_method() == DetectionMethod::Fingerprint
+            && !self.challenges.is_empty()
+            && self.samples.len() >= self.challenges.len()
     }
     pub fn confirm_hit(&mut self, hit: bool) -> &'static str {
         if !hit {

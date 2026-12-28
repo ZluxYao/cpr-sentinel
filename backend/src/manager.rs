@@ -115,6 +115,7 @@ impl Default for Control {
 pub struct Manager {
     pub control: Control,
     pub passive: Arc<crate::passive::Monitor>,
+    pub health: crate::health::HealthStore,
     version: Option<u64>,
     pub jobs: Vec<(Job, Option<u64>)>,
     pub loaded: bool,
@@ -135,6 +136,7 @@ impl Manager {
         Self {
             control: Control::default(),
             passive: Arc::default(),
+            health: crate::health::HealthStore::default(),
             version: None,
             jobs: vec![],
             loaded: false,
@@ -189,6 +191,13 @@ impl Manager {
             reports,
         );
         self.progress.set_trigger(self.trigger_status());
+        self.progress.set_health_revision(self.health.revision());
+    }
+    pub fn health_status(&self) -> Value {
+        json!({
+            "revision": self.health.revision(),
+            "accounts": self.health.snapshot(&self.control.config.timeline),
+        })
     }
     async fn save_job(&mut self, host: &HostClient, i: usize) -> Result<(), PluginFault> {
         let (j, v) = &mut self.jobs[i];
@@ -224,6 +233,8 @@ impl Manager {
         self.loaded = false;
         self.jobs.clear();
         self.passive.load(host).await?;
+        self.health.invalidate();
+        self.health.load(host).await?;
         if let Some(mut r) = host::state_get(host, "control", "main").await? {
             if let Some(config) = r.value.get_mut("config") {
                 Config::strip_legacy_mode(config);
@@ -510,7 +521,11 @@ impl Manager {
         if state.control.config.trigger_paused && !config.trigger_paused {
             state.control.error_trigger.since = Some(now() + TRIGGER_OVERLAP_MS);
         }
+        let timeline_changed = state.control.config.timeline != config.timeline;
         state.control.config = config;
+        if timeline_changed {
+            state.health.bump_revision();
+        }
         state.refresh_schedule_summary();
         if serde_json::to_vec(&state.control).unwrap().len() > host::STATE_LIMIT {
             return Err(fault(
@@ -685,6 +700,7 @@ impl Manager {
                 rounds: vec![],
                 method_results: vec![],
                 samples: vec![],
+                probe_results: vec![],
                 challenges: vec![],
                 attempts: vec![],
                 round_attempts: 0,
@@ -2160,7 +2176,7 @@ impl Manager {
                 (
                     i,
                     (
-                        u8::from(j.samples.is_empty() && j.pending_outcome.is_none()),
+                        u8::from(j.challenge_index() == 0 && j.pending_outcome.is_none()),
                         u8::from(self.last_job_source.as_deref() == Some(j.source.as_str())),
                         u8::from(j.status != "running"),
                     ),
@@ -2216,6 +2232,7 @@ impl Manager {
         let score_unranked = score.as_ref().is_some_and(|s| s.results.is_empty());
         let method = j.current_method();
         let confirmation = j.confirming_method();
+        let probe_results = std::mem::take(&mut j.probe_results);
         j.rounds.push(Round {
             number: j.rounds.len() as u32 + 1,
             verdict: verdict.into(),
@@ -2228,6 +2245,7 @@ impl Manager {
                 .last()
                 .and_then(|a| a.diagnostics.as_ref())
                 .and_then(|d| d.top_p),
+            probe_results,
             finished_at: now(),
         });
         j.samples.clear();
@@ -2298,7 +2316,13 @@ impl Manager {
             self.progress
                 .phase(&j.id, "waiting_retest", json!({"nextAt":j.next_at}));
         }
-        self.save_probe_job(host, i).await
+        let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
+        self.save_probe_job(host, i).await?;
+        if let Some(done) = completed_job {
+            self.health.record_job(host, &done, now()).await?;
+            self.progress.set_health_revision(self.health.revision());
+        }
+        Ok(())
     }
 
     async fn finish_method(
@@ -2317,6 +2341,7 @@ impl Manager {
             message,
         });
         j.samples.clear();
+        j.probe_results.clear();
         j.challenges.clear();
         j.round_attempts = 0;
         j.consecutive = 0;
@@ -2357,7 +2382,13 @@ impl Manager {
             };
             j.finish_detection(verdict, message, now());
         }
-        self.save_probe_job(host, i).await
+        let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
+        self.save_probe_job(host, i).await?;
+        if let Some(done) = completed_job {
+            self.health.record_job(host, &done, now()).await?;
+            self.progress.set_health_revision(self.health.revision());
+        }
+        Ok(())
     }
     /// Prepares one account for a model probe and returns the request task.
     /// `Ok(None)` means nothing will be sent this callback: the request was
@@ -2405,6 +2436,21 @@ impl Manager {
             if method == DetectionMethod::Fingerprint {
                 job.challenges = crate::engine::challenges(job.config.challenges_per_round)?;
                 self.prepare_score(host, i).await?;
+            } else if method == DetectionMethod::Probe {
+                job.challenges = job
+                    .config
+                    .enabled_probe_cases()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, case)| Challenge {
+                        id: format!("case:{}", case.id),
+                        prompt: case.prompt.clone(),
+                        expected_count: idx as u32,
+                    })
+                    .collect();
+                if job.challenges.is_empty() {
+                    return Err(fault("题库中没有已启用的题目"));
+                }
             } else {
                 let prompt = if method == DetectionMethod::TopP {
                     "Reply with only OK."
@@ -2436,16 +2482,35 @@ impl Manager {
             self.save_probe_job(host, i).await?;
             return Ok(None);
         }
-        let challenge = self.jobs[i].0.challenges[self.jobs[i].0.samples.len()].clone();
+        let idx = self.jobs[i].0.challenge_index();
+        let challenge = self.jobs[i].0.challenges[idx].clone();
+        let (model_override, reasoning_override) =
+            if self.jobs[i].0.current_method() == DetectionMethod::Probe {
+                challenge
+                    .id
+                    .strip_prefix("case:")
+                    .and_then(|cid| self.jobs[i].0.config.probe_cases.iter().find(|c| c.id == cid))
+                    .map(|c| {
+                        (
+                            (!c.model.is_empty()).then(|| c.model.clone()),
+                            (!c.reasoning_effort.is_empty()).then(|| c.reasoning_effort.clone()),
+                        )
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
         self.check_identity(host, i).await?;
         self.jobs[i].0.pending_probe = true;
         self.jobs[i].0.round_attempts += 1;
         self.jobs[i].0.message = format!("第{}轮，正在检测", self.jobs[i].0.rounds.len() + 1);
         self.save_job(host, i).await?;
-        self.progress.phase(&self.jobs[i].0.id,"requesting",json!({"round":self.jobs[i].0.rounds.len()+1,"attempt":self.jobs[i].0.round_attempts,"challenge":self.jobs[i].0.samples.len()+1,"challengeCount":self.jobs[i].0.challenges.len(),"expectedCount":challenge.expected_count}));
+        self.progress.phase(&self.jobs[i].0.id,"requesting",json!({"round":self.jobs[i].0.rounds.len()+1,"attempt":self.jobs[i].0.round_attempts,"challenge":idx+1,"challengeCount":self.jobs[i].0.challenges.len(),"expectedCount":challenge.expected_count}));
         Ok(Some(ProbeTask {
             job: self.jobs[i].0.clone(),
             prompt: challenge.prompt,
+            model_override,
+            reasoning_override,
             host: host.clone(),
             deadline: self.deadline.map(|d| d.checked_sub(reserve).unwrap_or(d)),
             target_window: desired,
@@ -2460,7 +2525,7 @@ impl Manager {
         result: Result<ExecutionResult, Box<ExecutionError>>,
     ) -> Result<(), PluginFault> {
         let j = &mut self.jobs[i].0;
-        let challenge = &j.challenges[j.samples.len()];
+        let challenge = &j.challenges[j.challenge_index()];
         let (request_id, text, error, permanent, diagnostics) = match result {
             Ok(result) => (
                 result.request_id,
@@ -2530,7 +2595,7 @@ impl Manager {
         }
         let j = &self.jobs[i].0;
         if outcome.attempt != j.round_attempts
-            || j.challenges.get(j.samples.len()).is_none_or(|c| {
+            || j.challenges.get(j.challenge_index()).is_none_or(|c| {
                 c.id != outcome.challenge_id || c.expected_count != outcome.expected_count
             })
         {
@@ -2567,12 +2632,92 @@ impl Manager {
         let permanent = outcome.permanent && outcome.diagnostics.kind != "request_rejected";
         j.pending_probe = false;
         j.pending_outcome = None;
+        let elapsed_ms = outcome.diagnostics.elapsed_ms;
+        let outcome_at = outcome.at;
+        let outcome_text = outcome.text.clone();
+        let outcome_challenge_id = outcome.challenge_id.clone();
         j.attempts.push(Attempt {
             request_id: outcome.request_id,
             at: outcome.at,
             error: error.clone(),
             diagnostics: Some(outcome.diagnostics),
         });
+        if method == DetectionMethod::Probe {
+            let case = outcome_challenge_id
+                .strip_prefix("case:")
+                .and_then(|cid| j.config.probe_cases.iter().find(|c| c.id == cid))
+                .cloned();
+            let Some(case) = case else {
+                return Err(fault("题库题目配置不存在"));
+            };
+            let used_model = if !case.model.trim().is_empty() {
+                case.model.trim().to_owned()
+            } else {
+                j.config.effective_probe_model().to_owned()
+            };
+            let exhausted_retries = permanent || j.round_attempts > j.config.failure_retries;
+            let case_done = if let Some(text) = outcome_text.filter(|_| error.is_none()) {
+                let passed = crate::probe::evaluate_answer(&case, &text);
+                j.probe_results.push(crate::probe::ProbeCaseResult {
+                    case_id: case.id,
+                    case_name: case.name,
+                    role: case.role,
+                    model: used_model,
+                    passed,
+                    error: None,
+                    answer_preview: crate::probe::preview_text(&text, 240),
+                    elapsed_ms,
+                    at: outcome_at,
+                });
+                true
+            } else if exhausted_retries && case.role == crate::probe::ProbeRole::Observe && !permanent
+            {
+                j.probe_results.push(crate::probe::ProbeCaseResult {
+                    case_id: case.id,
+                    case_name: case.name,
+                    role: case.role,
+                    model: used_model,
+                    passed: false,
+                    error: Some(error.clone().unwrap_or_else(|| "观察题请求失败".into())),
+                    answer_preview: String::new(),
+                    elapsed_ms,
+                    at: outcome_at,
+                });
+                true
+            } else {
+                false
+            };
+            if case_done {
+                j.round_attempts = 0;
+                if j.probe_results.len() < j.challenges.len() {
+                    j.message = format!(
+                        "第{}轮已完成 {}/{} 道题，继续检测",
+                        j.rounds.len() + 1,
+                        j.probe_results.len(),
+                        j.challenges.len()
+                    );
+                    j.next_at = now();
+                    self.progress.phase(&j.id, "next_challenge", json!({}));
+                    self.save_probe_job(host, i).await?;
+                    return Ok(false);
+                }
+                let verdict_failed = j.probe_results.iter().any(|r| {
+                    r.role == crate::probe::ProbeRole::Verdict && r.error.is_none() && !r.passed
+                });
+                let verdict_passed_any = j.probe_results.iter().any(|r| {
+                    r.role == crate::probe::ProbeRole::Verdict && r.error.is_none() && r.passed
+                });
+                let verdict = if verdict_failed {
+                    j.confirm_hit(true)
+                } else if verdict_passed_any {
+                    j.confirm_hit(false)
+                } else {
+                    "inconclusive"
+                };
+                self.finish_round(host, i, verdict, None, None).await?;
+                return Ok(false);
+            }
+        }
         if method == DetectionMethod::Audio
             && let Some(signal) = audio
         {
@@ -2677,6 +2822,8 @@ impl Manager {
 struct ProbeTask {
     job: crate::domain::Job,
     prompt: String,
+    model_override: Option<String>,
+    reasoning_override: Option<String>,
     host: HostClient,
     deadline: Option<tokio::time::Instant>,
     target_window: std::time::Duration,
@@ -2688,6 +2835,8 @@ impl ProbeTask {
             &self.host,
             &self.job,
             &self.prompt,
+            self.model_override.as_deref(),
+            self.reasoning_override.as_deref(),
             self.deadline,
             self.target_window,
             self.progress,
