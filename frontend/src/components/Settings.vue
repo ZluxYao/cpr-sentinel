@@ -17,7 +17,7 @@ import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectio
 import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode } from '../types'
 
 const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; pending?: string }>()
-const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; error: [message: string] }>()
+const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; error: [message: string] }>()
 
 const uid = useId()
 const id = (name: string) => `${uid}-${name}`
@@ -73,6 +73,19 @@ function normalizeFilters(config: Config) {
   config.probeModel = (config.probeModel ?? 'gpt-6.3-astra').trim() || 'gpt-6.3-astra'
   config.probeCases ??= []
   config.timeline ??= { tolerantErrors: 2, recoverRuns: 1, streakIgnoreHours: 2 }
+  config.recovery ??= { enabled: false, observeHours: 24, minPassRounds: 3, observeTolerantErrors: 1, autoEnableOnRestore: true, autoRestoreGroup: true }
+  config.naming ??= {
+    enabled: false, format: '{状态码}-{档位码}-{套餐}-{邮箱}', normalCode: '0', recoveringCode: '1', degradedCode: '2',
+    tiers: {
+      pro500: { code: '1', label: 'pro500' }, pro200: { code: '2', label: 'pro200' }, pro100: { code: '3', label: 'pro100' },
+      pro: { code: '2', label: 'pro' }, plus: { code: '4', label: 'plus' }, team: { code: '5', label: 'team' },
+      go: { code: '6', label: 'go' }, free: { code: '9', label: 'free' }, unknown: { code: '0', label: 'unknown' },
+    },
+  }
+  config.quotaEstimate ??= {
+    enabled: true, expiryWarnDays: 7, estimateFromUsage: true,
+    planQuota: { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 },
+  }
   config.triggerPlans ??= []
   config.triggerGroups ??= []
   config.skipDetectConfirm ??= false
@@ -206,8 +219,45 @@ const probeCasesError = computed(() => {
     if (!Number.isInteger(tl.recoverRuns) || tl.recoverRuns < 1 || tl.recoverRuns > 10) return '恢复正常所需连续轮数须为 1–10 的整数。'
     if (!Number.isInteger(tl.streakIgnoreHours) || tl.streakIgnoreHours < 0 || tl.streakIgnoreHours > 168) return '短降智忽略时长须为 0–168 小时。'
   }
+  const qe = cfg.value.quotaEstimate
+  if (qe) {
+    if (!Number.isInteger(qe.expiryWarnDays) || qe.expiryWarnDays < 1 || qe.expiryWarnDays > 365) return '快到期提醒天数须为 1–365 天。'
+    for (const [k, v] of Object.entries(qe.planQuota)) {
+      if (!Number.isFinite(v) || v <= 0 || v > 1_000_000) return `套餐 ${k} 的 7 天额度须在 0–1000000 美元之间。`
+    }
+  }
   return ''
 })
+const recoveryNamingError = computed(() => {
+  const rec = cfg.value.recovery
+  if (rec) {
+    if (!Number.isInteger(rec.observeHours) || rec.observeHours < 1 || rec.observeHours > 720) return '复活观察时长须为 1–720 小时。'
+    if (!Number.isInteger(rec.minPassRounds) || rec.minPassRounds < 1 || rec.minPassRounds > 100) return '观察期最少通过轮数须为 1–100。'
+    if (!Number.isInteger(rec.observeTolerantErrors) || rec.observeTolerantErrors < 0 || rec.observeTolerantErrors > 5) return '观察期偶发容错次数须为 0–5。'
+  }
+  const n = cfg.value.naming
+  if (n) {
+    if (n.enabled && !n.format.trim()) return '启用自动改名时，命名模板不能为空。'
+    if (!n.normalCode.trim() || !n.recoveringCode.trim() || !n.degradedCode.trim()) return '正常 / 观察 / 降智三个状态码均不能为空。'
+  }
+  return ''
+})
+const planQuotaKeys = ['plus', 'team', 'pro', 'pro100', 'pro200', 'pro500', 'go'] as const
+function previewNaming(state: 'normal' | 'recovering' | 'degraded'): string {
+  const n = cfg.value.naming
+  if (!n) return ''
+  const code = state === 'normal' ? n.normalCode : state === 'recovering' ? n.recoveringCode : n.degradedCode
+  const label = state === 'normal' ? '正常' : state === 'recovering' ? '观察' : '降智'
+  const tier = n.tiers.plus ?? { code: '4', label: 'plus' }
+  return (n.format || '')
+    .replaceAll('{状态码}', code.trim())
+    .replaceAll('{通道码}', code.trim())
+    .replaceAll('{状态}', label)
+    .replaceAll('{档位码}', tier.code)
+    .replaceAll('{套餐}', tier.label)
+    .replaceAll('{邮箱}', 'alice@example.com')
+    .replaceAll('{邮箱前缀}', 'alice')
+}
 const confirmationMethod = computed({
   get: () => cfg.value.confirmationMethod ?? '',
   set: (value: DetectionMethod | '') => { cfg.value.confirmationMethod = value || undefined },
@@ -479,6 +529,7 @@ function save() {
     return
   }
   if (restoreError.value) { showSection('actions'); emit('error', restoreError.value); return }
+  if (recoveryNamingError.value) { showSection('actions'); emit('error', recoveryNamingError.value); return }
   if (probeCasesError.value) { showSection('probes'); emit('error', probeCasesError.value); return }
   if (invalidCodes.value.length) { showSection('trigger'); emit('error', `无效触发错误码 · ${invalidCodes.value.join('、')}`); return }
   cfg.value.requestModel = cfg.value.requestModel.trim()
@@ -848,6 +899,32 @@ function save() {
           </div>
         </article>
       </div>
+
+      <div v-if="cfg.quotaEstimate" class="timeline-box quota-box">
+        <div class="subhead">额度预估与到期提醒</div>
+        <div class="grid">
+          <div class="field">
+            <span class="field-label">顶部 7 天剩余额度预估</span>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.enabled" label="在账户页顶部显示汇总预估" /></div>
+          </div>
+          <div class="field">
+            <span class="field-label">按实际消费反推总额</span>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.estimateFromUsage" label="已用 > 3% 时按费用 ÷ 比例估算" /></div>
+          </div>
+          <div class="field">
+            <label class="field-label" :for="id('exp-warn')">快到期提醒天数</label>
+            <input :id="id('exp-warn')" v-model.number="cfg.quotaEstimate.expiryWarnDays" class="control" type="number" min="1" max="365" step="1">
+            <span class="help">距离订阅到期不足该天数时高亮提醒（默认 7 天）。</span>
+          </div>
+        </div>
+        <div class="subhead">各套餐默认 7 天上限（USD）</div>
+        <div class="quota-tier-grid">
+          <div v-for="tier in planQuotaKeys" :key="tier" class="field">
+            <label class="field-label mono" :for="id(`pq-${tier}`)">{{ tier }}</label>
+            <input :id="id(`pq-${tier}`)" v-model.number="cfg.quotaEstimate.planQuota[tier]" class="control" type="number" min="1" max="1000000" step="1">
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Shared account actions -->
@@ -922,6 +999,62 @@ function save() {
         </div>
         <p v-if="cfg.manualRestoreOriginal || (cfg.autoRestore && cfg.restoreOriginal)" class="help">按账户恢复原分组，包括未分组。无历史原分组信息时会报错，账户分组保持不变。</p>
         <p v-if="!cfg.manualRestoreOriginal && !normalSelection.length" class="help">尚未选择正常分组，单个账户的「移回正常」按钮将隐藏。</p>
+      </div>
+
+      <div v-if="cfg.recovery" class="action-section span-all" role="group" :aria-labelledby="id('recovery')">
+        <h4 :id="id('recovery')"><Clock :size="16" />复活观察期（降智自动回归正常）</h4>
+        <div class="action-box">
+          <div class="action-row">
+            <ZSwitch v-model="cfg.recovery.enabled" label="启用复活观察期" />
+            <span class="help">降智号首次测出正常后先进入「复活观察中」，继续复测满观察时长和轮数后才正式回归正常。</span>
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label class="field-label" :for="id('rec-hours')">观察时长（小时）</label>
+              <input :id="id('rec-hours')" v-model.number="cfg.recovery.observeHours" class="control" type="number" min="1" max="720" step="1">
+              <span class="help">默认 24 小时（1 天）。</span>
+            </div>
+            <div class="field">
+              <label class="field-label" :for="id('rec-rounds')">最少通过轮数</label>
+              <input :id="id('rec-rounds')" v-model.number="cfg.recovery.minPassRounds" class="control" type="number" min="1" max="100" step="1">
+              <span class="help">观察期内至少通过几轮检测（默认 3 轮）。</span>
+            </div>
+            <div class="field">
+              <label class="field-label" :for="id('rec-blips')">观察期偶发容错</label>
+              <input :id="id('rec-blips')" v-model.number="cfg.recovery.observeTolerantErrors" class="control" type="number" min="0" max="5" step="1">
+              <span class="help">允许的概率误判次数（默认 1），超出则打回降智隔离。</span>
+            </div>
+          </div>
+          <div class="action-row">
+            <ZSwitch v-model="cfg.recovery.autoEnableOnRestore" label="正式回归正常时自动重新启用调度" />
+            <ZSwitch v-model="cfg.recovery.autoRestoreGroup" label="正式回归正常时自动移回原分组 / 正常分组" />
+          </div>
+        </div>
+      </div>
+
+      <div v-if="cfg.naming" class="action-section span-all" role="group" :aria-labelledby="id('naming')">
+        <h4 :id="id('naming')"><SlidersHorizontal :size="16" />三态自动改名</h4>
+        <div class="action-box">
+          <div class="action-row">
+            <ZSwitch v-model="cfg.naming.enabled" label="状态切换时自动更新 CPR 账户名称" />
+            <ZButton size="small" :disabled="busy || dirty" :loading="pending==='apply-naming'" :title="dirty ? '请先保存全部参数后再执行批量改名' : '按当前已保存的命名规则批量更新全部 OpenAI 账户名称'" @click="emit('applyNaming')">立即按规则批量改名</ZButton>
+          </div>
+          <div class="grid">
+            <div class="field span-all">
+              <label class="field-label" :for="id('naming-fmt')">命名模板</label>
+              <ZInput :id="id('naming-fmt')" v-model="cfg.naming.format" placeholder="{状态码}-{档位码}-{套餐}-{邮箱}" />
+              <span class="help">可用占位符：<code>{状态码}</code> <code>{状态}</code> <code>{档位码}</code> <code>{套餐}</code> <code>{邮箱}</code> <code>{邮箱前缀}</code></span>
+            </div>
+            <div class="field"><label class="field-label" :for="id('code-n')">正常状态码</label><ZInput :id="id('code-n')" v-model="cfg.naming.normalCode" placeholder="0" /></div>
+            <div class="field"><label class="field-label" :for="id('code-r')">观察状态码</label><ZInput :id="id('code-r')" v-model="cfg.naming.recoveringCode" placeholder="1" /></div>
+            <div class="field"><label class="field-label" :for="id('code-d')">降智状态码</label><ZInput :id="id('code-d')" v-model="cfg.naming.degradedCode" placeholder="2" /></div>
+          </div>
+          <div class="naming-preview mono">
+            <span>正常：<b>{{ previewNaming('normal') }}</b></span>
+            <span>观察：<b>{{ previewNaming('recovering') }}</b></span>
+            <span>降智：<b>{{ previewNaming('degraded') }}</b></span>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1338,6 +1471,10 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 /* ---------- Probe bank & timeline ---------- */
 .timeline-box { padding: 14px 16px; margin-bottom: 18px; border-radius: var(--radius-md); background: var(--surface-fill); }
 .timeline-box .subhead { margin-top: 0; }
+.quota-box { margin-top: 20px; margin-bottom: 0; }
+.quota-tier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.naming-preview { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--label-2); padding-top: 4px; }
+.naming-preview b { color: var(--label); font-weight: 600; }
 .probe-list { display: flex; flex-direction: column; gap: 12px; }
 .probe-card {
   display: flex; flex-direction: column; gap: 12px; padding: 14px 16px;

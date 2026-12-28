@@ -37,6 +37,71 @@ const accounts = ref<Account[]>([]), jobs = ref<Job[]>([]), config = ref<Config>
 const healthAccounts = ref<Record<string, AccountHealthView>>({})
 const healthRevision = ref(-1)
 const healthOf = (a: Account) => healthAccounts.value[a.id]
+
+function normalizePlanKey(planType: string | null | undefined): string {
+  const raw = (planType || '').trim().toLowerCase()
+  if (!raw) return 'unknown'
+  if (raw.includes('500') || raw.includes('promax')) return 'pro500'
+  if (raw.includes('200')) return 'pro200'
+  if (raw.includes('100')) return 'pro100'
+  if (raw.includes('pro')) return 'pro'
+  if (raw.includes('plus')) return 'plus'
+  if (raw.includes('team') || raw.includes('business')) return 'team'
+  if (raw === 'go' || raw.includes('chatgpt_go')) return 'go'
+  if (raw.includes('free')) return 'free'
+  return raw
+}
+
+function expiryInfo(a: Account) {
+  const sub = healthOf(a)?.subscription
+  if (!sub?.expiresAt) return null
+  const ts = Date.parse(sub.expiresAt)
+  if (!Number.isFinite(ts)) return null
+  const days = Math.ceil((ts - clock.value) / 86_400_000)
+  const warnDays = config.value?.quotaEstimate?.expiryWarnDays ?? 7
+  const d = new Date(ts)
+  const dateText = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const tone = days <= 0 ? 'danger' : days <= warnDays ? 'warning' : 'neutral'
+  const remain = days <= 0 ? '已到期' : `剩${days}天`
+  return { dateText, remain, days, tone, willRenew: sub.willRenew }
+}
+
+function quotaTone(used: number): string {
+  return used >= 95 ? 'danger' : used >= 75 ? 'warning' : 'success'
+}
+
+const quotaSummary = computed(() => {
+  const qe = config.value?.quotaEstimate
+  if (qe && !qe.enabled) return null
+  const planQuota = qe?.planQuota ?? { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 }
+  const estimateFromUsage = qe?.estimateFromUsage ?? true
+  const warnDays = qe?.expiryWarnDays ?? 7
+  let remainingUsd = 0
+  let counted = 0
+  let expiringSoon = 0
+  let recoveringCount = 0
+  for (const a of accounts.value) {
+    if (!a.supported) continue
+    const h = healthOf(a)
+    if (h?.recovery?.phase === 'recovering') recoveringCount++
+    const exp = expiryInfo(a)
+    if (exp && exp.days <= warnDays) expiringSoon++
+    if (!a.enabled) continue
+    const isDegraded = h ? h.currentState === 'degraded' || h.recovery?.phase === 'degraded' : resultCategory(latest.value.get(a.id)) === 'degraded'
+    if (isDegraded) continue
+    const key = normalizePlanKey(a.planType)
+    let maxUsd = planQuota[key] ?? 0
+    const used7d = a.quota7dUsed
+    if (estimateFromUsage && used7d != null && used7d > 3 && a.usageCostUsd != null && a.usageCostUsd > 0) {
+      maxUsd = a.usageCostUsd / (used7d / 100)
+    }
+    if (maxUsd <= 0) continue
+    const remShare = used7d == null ? 1 : Math.max(0, 1 - used7d / 100)
+    remainingUsd += maxUsd * remShare
+    counted++
+  }
+  return { remainingUsd, counted, expiringSoon, recoveringCount }
+})
 const allGroups = ref<Group[]>([])
 const settingsSection = ref('request')
 // Saving remounts the settings form. Keep the user's disclosure state.
@@ -215,7 +280,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:48},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:260},{key:'plan',label:'订阅',sortable:true,kind:'custom',width:84},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:160},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:296},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:186},{key:'actions',label:'操作',kind:'actions',width:276}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:215},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:152},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:120},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:92},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:274},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:148},{key:'actions',label:'操作',kind:'actions',width:248}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -522,6 +587,21 @@ async function save(c: Config) {
     notice.value = '参数已保存。'
   }, 'save')
 }
+async function syncSubscriptions() {
+  await action(async () => {
+    const r = await api.syncSubscriptions()
+    await loadHealth()
+    notice.value = `订阅到期时间已同步：成功 ${r.synced} 个${r.missing ? `，无订阅信息 ${r.missing} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}。`
+  }, 'sync-subs')
+}
+async function applyNamingAll() {
+  await action(async () => {
+    const r = await api.applyNaming()
+    await loadAccounts()
+    notice.value = `批量改名完成：更新 ${r.updated} 个，跳过 ${r.skipped} 个${r.failed ? `，失败 ${r.failed} 个` : ''}。`
+    if (r.errors?.length) error.value = r.errors.join('；')
+  }, 'apply-naming')
+}
 async function runPlan(id:string) {
   await action(async () => {
     const key='plan:'+id
@@ -715,6 +795,11 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <span class="ov-value tabular"><span v-if="firstLoad" class="skeleton" aria-hidden="true" /><template v-else>{{ degradedCount }}</template></span>
           <span id="ov-degraded-foot" class="ov-foot">未降智 {{ noMatchCount }} · 未检测 {{ untestedCount }}</span>
         </button>
+        <div v-if="quotaSummary" class="ov-tile ov-status quota-tile" :class="quotaSummary.expiringSoon ? 'tone-warning' : 'tone-success'">
+          <span class="ov-head"><span class="ov-icon"><Activity :size="15" /></span><span class="ov-label">7天剩余额度预估</span><span v-if="quotaSummary.recoveringCount" class="pill sm tone-info">观察中 {{ quotaSummary.recoveringCount }}</span></span>
+          <span class="ov-value tabular">${{ quotaSummary.remainingUsd.toFixed(1) }}</span>
+          <span class="ov-foot">统计 {{ quotaSummary.counted }} 个正常号<template v-if="quotaSummary.expiringSoon"> · <b class="text-warning">快到期 {{ quotaSummary.expiringSoon }}</b></template></span>
+        </div>
         <div class="ov-tile ov-status schedule-tile" :class="autoEnabled ? 'tone-success' : ''">
           <span class="ov-head"><span class="ov-icon"><CalendarClock :size="15" /></span><span class="ov-label">定时检测</span><span v-if="autoEnabled" class="pill dot tone-success">已开启</span></span>
           <span class="ov-value ov-text" :class="{ off: !autoEnabled }" :title="autoTitle"><span v-if="firstLoad" class="skeleton wide" aria-hidden="true" /><template v-else>{{ autoPeriod }}</template></span>
@@ -761,6 +846,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 :title="option.hint" :disabled="busy || !option.rows.length"
                 @click="openMove(option.group, option.target, option.rows)">{{ option.label }}</ZButton>
             </div></Transition>
+            <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
           </div>
@@ -780,7 +866,26 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </template>
           <template #select="{row}"><ZCheckbox :model-value="selected.includes(row.id)" :disabled="busy || (!selected.includes(row.id) && !canSelect(row))" :aria-label="`选择 ${row.email || row.name}`" @change="checked=>selectOne(row.id,checked)" /></template>
           <template #identity="{row}"><div class="identity"><span class="avatar" aria-hidden="true">{{ (row.email || row.name || '?').slice(0,1).toUpperCase() }}</span><div><b :title="row.email || row.name">{{ row.email || row.name }}</b><small :title="row.id">{{ row.email && row.name && row.name !== row.email ? `${row.name} · ${row.provider}` : row.provider }}</small></div></div></template>
-          <template #plan="{row}"><span class="pill plan-pill" :style="planStyle(row.planType)" :title="row.planType || undefined">{{ row.planType || '未知' }}</span></template>
+          <template #plan="{row}">
+            <div class="plan-cell">
+              <div class="plan-head">
+                <span class="pill plan-pill" :style="planStyle(row.planType)" :title="row.planType || undefined">{{ row.planType || '未知' }}</span>
+                <span v-if="expiryInfo(row)?.willRenew === true" class="plan-renew is-on" title="开启自动续订">续订</span>
+                <span v-else-if="expiryInfo(row)?.willRenew === false" class="plan-renew is-off" title="已关闭自动续订">不续</span>
+              </div>
+              <div v-if="row.quota5hUsed != null || row.quota7dUsed != null" class="quota-bars tabular">
+                <div v-if="row.quota5hUsed != null" class="q-row" :title="`5h 已用 ${row.quota5hUsed.toFixed(0)}%${row.quota5hResetAt ? ' · 重置 ' + date(row.quota5hResetAt) : ''}`">
+                  <span>5h</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota5hUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota5hUsed))}%` }" /></span><b>{{ Math.round(row.quota5hUsed) }}%</b>
+                </div>
+                <div v-if="row.quota7dUsed != null" class="q-row" :title="`7d 已用 ${row.quota7dUsed.toFixed(0)}%${row.quota7dResetAt ? ' · 重置 ' + date(row.quota7dResetAt) : ''}`">
+                  <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b>
+                </div>
+              </div>
+              <div v-if="expiryInfo(row)" class="expiry-line tabular" :class="`tone-${expiryInfo(row)!.tone}`" :title="`订阅到期：${expiryInfo(row)!.dateText}`">
+                {{ expiryInfo(row)!.dateText }} · {{ expiryInfo(row)!.remain }}
+              </div>
+            </div>
+          </template>
           <template #groups="{row}">
             <div class="tag-list">
               <span v-for="g in row.groups" :key="g.id" class="pill group-pill" :title="g.name"
@@ -800,7 +905,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </div>
                 <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
               </template>
-              <HealthCell v-if="healthOf(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" />
+              <HealthCell v-if="healthOf(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" />
               <span v-if="healthOf(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
             </div>
             <span v-else class="cell-empty">尚未检测</span>
@@ -837,7 +942,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
-      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @error="error=$event" />
+      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @error="error=$event" />
     </div>
 
     <div v-else-if="tab==='history'" key="history" class="view">

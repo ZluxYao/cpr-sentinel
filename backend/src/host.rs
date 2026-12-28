@@ -184,6 +184,10 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
             if !seen.insert(id.clone()) {
                 return Err(fault("宿主账户分页重复"));
             }
+            let (quota_5h_used, quota_5h_reset_at, quota_7d_used, quota_7d_reset_at) =
+                extract_quota_windows(&a["quota"]["windows"]);
+            let quota_limit_reached = a["quota"]["limitReached"].as_bool().unwrap_or(false);
+            let usage_cost_usd = extract_usage_usd(&a["usage"]["costs"]);
             result.push(Account {
                 id,
                 name: a["name"].as_str().unwrap_or_default().into(),
@@ -196,6 +200,12 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 groups: serde_json::from_value(a["groups"].clone())
                     .map_err(|_| fault("账户分组信息缺失或格式错误"))?,
                 supported: a["provider"] == "openai",
+                quota_5h_used,
+                quota_5h_reset_at,
+                quota_7d_used,
+                quota_7d_reset_at,
+                quota_limit_reached,
+                usage_cost_usd,
             });
         }
         if items.len() < 100
@@ -497,6 +507,152 @@ pub async fn account_groups(
                 .ok_or_else(|| fault("账户分组ID无效"))
         })
         .collect()
+}
+
+/// Safely renames a CPR account by reading its full settings first and updating only `name`.
+pub async fn rename_account(
+    host: &HostClient,
+    account_id: &str,
+    new_name: &str,
+) -> Result<bool, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("accountId", account_id)
+        .finish();
+    let data = admin(
+        host,
+        "GET",
+        &format!("/api/admin/accounts/detail?{query}"),
+        None,
+    )
+    .await?;
+    let acct = &data["account"];
+    if acct["id"].as_str() != Some(account_id) {
+        return Err(fault("宿主返回了不同账户，改名已终止"));
+    }
+    if acct["name"].as_str().map(str::trim) == Some(new_name.trim()) {
+        return Ok(false);
+    }
+    let group_ids: Vec<String> = acct["groups"]
+        .as_array()
+        .ok_or_else(|| fault("账户分组信息缺失"))?
+        .iter()
+        .filter_map(|g| g["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut payload = json!({
+        "accountId": account_id,
+        "name": new_name.trim(),
+        "notes": acct.get("notes").cloned().unwrap_or(Value::Null),
+        "enabled": acct["enabled"].as_bool().unwrap_or(true),
+        "concurrencyLimit": acct.get("concurrencyLimit").cloned().unwrap_or(Value::Null),
+        "weight": acct["weight"].as_u64().unwrap_or(100),
+        "groupIds": group_ids,
+    });
+    if let Some(rpm) = acct.get("rpmLimit") {
+        payload["rpmLimit"] = rpm.clone();
+    }
+    if let Some(ma) = acct.get("modelAccess").filter(|v| !v.is_null()) {
+        payload["modelAccess"] = ma.clone();
+    }
+    admin(host, "POST", "/api/admin/accounts/update", Some(payload)).await?;
+    Ok(true)
+}
+
+pub async fn set_account_enabled(
+    host: &HostClient,
+    account_id: &str,
+    enabled: bool,
+) -> Result<(), PluginFault> {
+    admin(
+        host,
+        "POST",
+        "/api/admin/accounts/batch-update",
+        Some(json!({"accountIds": [account_id], "enabled": enabled})),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Reads subscription expiry and renewal info from CPR `/api/admin/accounts/personal-info`.
+pub async fn personal_info(
+    host: &HostClient,
+    account_id: &str,
+) -> Result<Option<crate::health::SubscriptionCache>, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("accountId", account_id)
+        .finish();
+    let data = admin(
+        host,
+        "GET",
+        &format!("/api/admin/accounts/personal-info?{query}"),
+        None,
+    )
+    .await?;
+    let sub = &data["subscription"];
+    if sub.is_null() {
+        return Ok(None);
+    }
+    let expires_at = sub["expiresAt"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let will_renew = sub["willRenew"].as_bool();
+    let billing_period = sub["billingPeriod"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(Some(crate::health::SubscriptionCache {
+        expires_at,
+        will_renew,
+        billing_period,
+        checked_at: now(),
+    }))
+}
+
+fn extract_quota_windows(windows: &Value) -> (Option<f64>, Option<String>, Option<f64>, Option<String>) {
+    let Some(list) = windows.as_array() else {
+        return (None, None, None, None);
+    };
+    let mut u5 = None;
+    let mut r5 = None;
+    let mut u7 = None;
+    let mut r7 = None;
+    for w in list {
+        let used = w["usedPercent"].as_f64();
+        let reset = w["resetAt"].as_str().map(str::to_owned);
+        let secs = w["windowSeconds"].as_u64().unwrap_or(0);
+        let key = w["key"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let role = w["role"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let is_5h = (14_400..=21_600).contains(&secs) || key.contains("5h") || role == "primary";
+        let is_7d = (518_400..=691_200).contains(&secs) || key.contains("7d") || role == "secondary";
+        if is_5h && u5.is_none() {
+            u5 = used;
+            r5 = reset;
+        } else if is_7d && u7.is_none() {
+            u7 = used;
+            r7 = reset;
+        }
+    }
+    (u5, r5, u7, r7)
+}
+
+fn extract_usage_usd(costs: &Value) -> Option<f64> {
+    let list = costs.as_array()?;
+    for item in list {
+        if item["currency"]
+            .as_str()
+            .is_some_and(|c| c.eq_ignore_ascii_case("USD"))
+            && let Some(amount) = item["estimatedAmount"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| item["estimatedAmount"].as_f64())
+            && amount.is_finite()
+        {
+            return Some(amount);
+        }
+    }
+    None
 }
 pub async fn keys(host: &HostClient) -> Result<Vec<ClientKey>, PluginFault> {
     let mut cursor = None;

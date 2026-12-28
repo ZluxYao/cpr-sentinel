@@ -55,6 +55,152 @@ impl TimelineConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct RecoveryConfig {
+    /// 启用降智号复活观察期（检测到恢复正常后继续观察满指定小时数才回归正常）。
+    pub enabled: bool,
+    /// 复活观察持续时长（小时，默认 24）。
+    pub observe_hours: u32,
+    /// 观察期内至少通过几轮检测才能正式回归正常（默认 3）。
+    pub min_pass_rounds: u32,
+    /// 观察期内允许的偶发概率错误次数（默认 1；超过则打回降智隔离）。
+    pub observe_tolerant_errors: u32,
+    /// 正式回归正常时自动重新启用账户调度。
+    pub auto_enable_on_restore: bool,
+    /// 正式回归正常时自动移回原分组或正常分组。
+    pub auto_restore_group: bool,
+}
+
+impl Default for RecoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            observe_hours: 24,
+            min_pass_rounds: 3,
+            observe_tolerant_errors: 1,
+            auto_enable_on_restore: true,
+            auto_restore_group: true,
+        }
+    }
+}
+
+impl RecoveryConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=720).contains(&self.observe_hours) {
+            return Err("复活观察时长须为 1 至 720 小时".into());
+        }
+        if !(1..=100).contains(&self.min_pass_rounds) {
+            return Err("观察期最少通过轮数须为 1 至 100".into());
+        }
+        if self.observe_tolerant_errors > 5 {
+            return Err("观察期偶发容错次数须为 0 至 5".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct QuotaEstimateConfig {
+    pub enabled: bool,
+    /// 快到期提醒天数（1–365，默认 7 天）。
+    pub expiry_warn_days: u32,
+    /// 当 7 天已用比例超过 3% 且有实际费用时，按「费用 ÷ 已用比例」反推总额度。
+    pub estimate_from_usage: bool,
+    /// 各套餐默认 7 天总额度假设值（美元）。
+    pub plan_quota: BTreeMap<String, f64>,
+}
+
+pub fn default_plan_quota() -> BTreeMap<String, f64> {
+    [
+        ("plus", 45.0),
+        ("team", 50.0),
+        ("pro", 250.0),
+        ("pro100", 150.0),
+        ("pro200", 250.0),
+        ("pro500", 500.0),
+        ("go", 20.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+impl Default for QuotaEstimateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            expiry_warn_days: 7,
+            estimate_from_usage: true,
+            plan_quota: default_plan_quota(),
+        }
+    }
+}
+
+impl QuotaEstimateConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=365).contains(&self.expiry_warn_days) {
+            return Err("快到期提醒天数须为 1 至 365 天".into());
+        }
+        if self.plan_quota.len() > 32 {
+            return Err("套餐 7 天额度配置最多 32 项".into());
+        }
+        for (plan, value) in &self.plan_quota {
+            if plan.trim().is_empty() || !value.is_finite() || *value <= 0.0 || *value > 1_000_000.0
+            {
+                return Err(format!("套餐「{plan}」的 7 天额度须在 0–1000000 美元之间"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecyclePhase {
+    #[default]
+    Normal,
+    Degraded,
+    Recovering,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecoveryState {
+    pub phase: LifecyclePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered_at: Option<u64>,
+    #[serde(default)]
+    pub pass_rounds: u32,
+    #[serde(default)]
+    pub error_blips: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_restored_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryOutcome {
+    Unchanged,
+    EnteredDegraded,
+    EnteredRecovering,
+    ProgressedRecovering,
+    GraduatedToNormal,
+    RelapsedToDegraded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionCache {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub will_renew: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_period: Option<String>,
+    pub checked_at: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
@@ -104,6 +250,10 @@ pub struct AccountHealthRecord {
     pub last_suite_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_at: Option<u64>,
+    #[serde(default)]
+    pub recovery: RecoveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionCache>,
 }
 
 impl AccountHealthRecord {
@@ -186,6 +336,9 @@ pub struct AccountHealthView {
     pub last_at: Option<u64>,
     pub bars: Vec<ProbeBarSeries>,
     pub recent_segments: Vec<TimelineSegment>,
+    pub recovery: RecoveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionCache>,
 }
 
 /// Computes blip-tolerant segments from raw RLE runs.
@@ -323,6 +476,94 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
         last_at: record.last_at,
         bars,
         recent_segments: segments[keep..].to_vec(),
+        recovery: record.recovery.clone(),
+        subscription: record.subscription.clone(),
+    }
+}
+
+/// Advances the recovery observation state machine after a completed detection verdict.
+pub fn advance_recovery(
+    state: &mut RecoveryState,
+    verdict: &str,
+    cfg: &RecoveryConfig,
+    at: u64,
+) -> RecoveryOutcome {
+    let is_degraded = verdict == "degraded";
+    let is_normal = verdict == "no_match";
+    if !is_degraded && !is_normal {
+        return RecoveryOutcome::Unchanged;
+    }
+    if !cfg.enabled {
+        let next = if is_degraded {
+            LifecyclePhase::Degraded
+        } else {
+            LifecyclePhase::Normal
+        };
+        if state.phase != next {
+            state.phase = next;
+            state.entered_at = Some(at);
+            state.pass_rounds = u32::from(is_normal);
+            state.error_blips = 0;
+            return if is_degraded {
+                RecoveryOutcome::EnteredDegraded
+            } else {
+                RecoveryOutcome::GraduatedToNormal
+            };
+        }
+        return RecoveryOutcome::Unchanged;
+    }
+    let observe_ms = u64::from(cfg.observe_hours) * 3_600_000;
+    let min_rounds = cfg.min_pass_rounds.max(1);
+    match state.phase {
+        LifecyclePhase::Normal => {
+            if is_degraded {
+                state.phase = LifecyclePhase::Degraded;
+                state.entered_at = Some(at);
+                state.pass_rounds = 0;
+                state.error_blips = 0;
+                RecoveryOutcome::EnteredDegraded
+            } else {
+                RecoveryOutcome::Unchanged
+            }
+        }
+        LifecyclePhase::Degraded => {
+            if is_normal {
+                state.phase = LifecyclePhase::Recovering;
+                state.entered_at = Some(at);
+                state.pass_rounds = 1;
+                state.error_blips = 0;
+                RecoveryOutcome::EnteredRecovering
+            } else {
+                RecoveryOutcome::Unchanged
+            }
+        }
+        LifecyclePhase::Recovering => {
+            if is_normal {
+                state.pass_rounds = state.pass_rounds.saturating_add(1);
+                let elapsed = at.saturating_sub(state.entered_at.unwrap_or(at));
+                if elapsed >= observe_ms && state.pass_rounds >= min_rounds {
+                    state.phase = LifecyclePhase::Normal;
+                    state.entered_at = Some(at);
+                    state.pass_rounds = 0;
+                    state.error_blips = 0;
+                    state.last_restored_at = Some(at);
+                    RecoveryOutcome::GraduatedToNormal
+                } else {
+                    RecoveryOutcome::ProgressedRecovering
+                }
+            } else {
+                state.error_blips = state.error_blips.saturating_add(1);
+                if state.error_blips > cfg.observe_tolerant_errors {
+                    state.phase = LifecyclePhase::Degraded;
+                    state.entered_at = Some(at);
+                    state.pass_rounds = 0;
+                    state.error_blips = 0;
+                    RecoveryOutcome::RelapsedToDegraded
+                } else {
+                    RecoveryOutcome::ProgressedRecovering
+                }
+            }
+        }
     }
 }
 
@@ -406,14 +647,53 @@ impl HealthStore {
         Ok(())
     }
 
+    pub fn phase_of(&self, account_id: &str) -> LifecyclePhase {
+        let shard = shard_of(account_id);
+        self.shards[shard]
+            .entries
+            .get(account_id)
+            .map(|r| r.recovery.phase)
+            .unwrap_or(LifecyclePhase::Normal)
+    }
+
+    pub fn subscription_stale(&self, account_id: &str, now_ms: u64, ttl_ms: u64) -> bool {
+        let shard = shard_of(account_id);
+        self.shards[shard]
+            .entries
+            .get(account_id)
+            .and_then(|r| r.subscription.as_ref())
+            .is_none_or(|sub| now_ms.saturating_sub(sub.checked_at) >= ttl_ms)
+    }
+
+    pub async fn save_subscription(
+        &mut self,
+        host: &HostClient,
+        account_id: &str,
+        sub: SubscriptionCache,
+    ) -> Result<(), PluginFault> {
+        self.load(host).await?;
+        let shard = shard_of(account_id);
+        let bucket = &mut self.shards[shard];
+        let record = bucket.entries.entry(account_id.to_owned()).or_default();
+        record.subscription = Some(sub);
+        bucket.dirty = true;
+        if self.index.shards.insert(shard) {
+            self.index_dirty = true;
+        }
+        self.save_dirty(host).await?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
     pub async fn record_job(
         &mut self,
         host: &HostClient,
         job: &Job,
+        recovery_cfg: &RecoveryConfig,
         at: u64,
-    ) -> Result<(), PluginFault> {
+    ) -> Result<RecoveryOutcome, PluginFault> {
         if job.status != "completed" || !matches!(job.verdict.as_str(), "no_match" | "degraded") {
-            return Ok(());
+            return Ok(RecoveryOutcome::Unchanged);
         }
         self.load(host).await?;
         let shard = shard_of(&job.account_id);
@@ -426,6 +706,7 @@ impl HealthStore {
         };
         record.push_run(run_state, at);
         record.last_at = Some(at);
+        let outcome = advance_recovery(&mut record.recovery, &job.verdict, recovery_cfg, at);
 
         let mut recorded_probe_cases = false;
         if let Some(round) = job
@@ -531,7 +812,7 @@ impl HealthStore {
         }
         self.save_dirty(host).await?;
         self.revision = self.revision.saturating_add(1);
-        Ok(())
+        Ok(outcome)
     }
 
     async fn save_dirty(&mut self, host: &HostClient) -> Result<(), PluginFault> {
@@ -684,6 +965,44 @@ mod tests {
         assert_eq!(view.current_state, "normal");
         assert_eq!(view.state_since, Some(5 * 3_600_000));
         assert_eq!(view.streak_since, Some(3_600_000));
+    }
+
+    #[test]
+    fn recovery_observation_requires_duration_and_rounds_and_tolerates_blip() {
+        let cfg = RecoveryConfig {
+            enabled: true,
+            observe_hours: 24,
+            min_pass_rounds: 3,
+            observe_tolerant_errors: 1,
+            auto_enable_on_restore: true,
+            auto_restore_group: true,
+        };
+        let mut s = RecoveryState::default();
+        let h = |n: u64| n * 3_600_000;
+        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, h(1)), RecoveryOutcome::EnteredDegraded);
+        assert_eq!(s.phase, LifecyclePhase::Degraded);
+        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(10)), RecoveryOutcome::EnteredRecovering);
+        assert_eq!(s.phase, LifecyclePhase::Recovering);
+        assert_eq!(s.pass_rounds, 1);
+        // 1 probabilistic error in observation is tolerated
+        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, h(15)), RecoveryOutcome::ProgressedRecovering);
+        assert_eq!(s.phase, LifecyclePhase::Recovering);
+        assert_eq!(s.error_blips, 1);
+        // Pass 2 at +12h: not yet 24h
+        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(22)), RecoveryOutcome::ProgressedRecovering);
+        assert_eq!(s.phase, LifecyclePhase::Recovering);
+        // Pass 3 at +24h (h(34) - h(10) = 24h) and 3 pass rounds -> graduates!
+        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(34)), RecoveryOutcome::GraduatedToNormal);
+        assert_eq!(s.phase, LifecyclePhase::Normal);
+        assert_eq!(s.last_restored_at, Some(h(34)));
+    }
+
+    #[test]
+    fn recovery_relapses_when_errors_exceed_tolerance() {
+        let cfg = RecoveryConfig { enabled: true, observe_hours: 24, min_pass_rounds: 2, observe_tolerant_errors: 1, ..Default::default() };
+        let mut s = RecoveryState { phase: LifecyclePhase::Recovering, entered_at: Some(0), pass_rounds: 1, error_blips: 1, last_restored_at: None };
+        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, 3_600_000), RecoveryOutcome::RelapsedToDegraded);
+        assert_eq!(s.phase, LifecyclePhase::Degraded);
     }
 
     #[test]

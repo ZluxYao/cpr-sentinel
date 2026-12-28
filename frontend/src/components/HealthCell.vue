@@ -7,6 +7,8 @@ const props = defineProps<{
   health: AccountHealthView
   provider: string
   now: number
+  observeHours?: number
+  minPassRounds?: number
 }>()
 
 function formatDuration(since: number | null | undefined, now: number): string {
@@ -20,8 +22,20 @@ function formatDuration(since: number | null | undefined, now: number): string {
   return remHours ? `${days}天${remHours}小时` : `${days}天`
 }
 
+const recovering = computed(() => props.health.recovery?.phase === 'recovering')
+const recoveryProgress = computed(() => {
+  const rec = props.health.recovery
+  if (!rec || rec.phase !== 'recovering') return ''
+  const targetH = props.observeHours ?? 24
+  const minRounds = props.minPassRounds ?? 3
+  const elapsed = formatDuration(rec.enteredAt, props.now)
+  const blips = rec.errorBlips > 0 ? ` · 容错${rec.errorBlips}` : ''
+  return `已观察 ${elapsed}/${targetH}小时 · 通过 ${rec.passRounds}/${minRounds} 轮${blips}`
+})
+
 const headline = computed(() => {
   const h = props.health
+  if (recovering.value) return { text: '复活观察中', cls: 'tone-info' }
   if (h.currentState === 'degraded') return { text: '已降智', cls: 'tone-danger' }
   if (h.pending?.state === 'degraded') {
     return { text: `偶发观察 (${h.pending.count}/${h.pending.need})`, cls: 'tone-warning' }
@@ -83,6 +97,7 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <strong class="hc-title" :class="headline.cls">{{ headline.text }}</strong>
       <span v-if="subline" class="hc-sub">{{ subline }}</span>
     </div>
+    <div v-if="recoveryProgress" class="hc-recovery tabular">{{ recoveryProgress }}</div>
     <dl class="hc-metrics">
       <div>
         <dt>状态时长</dt>
@@ -134,6 +149,16 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 .hc-title.tone-success, .hc-metrics dd.tone-success { color: #0f8a5f; }
 .hc-title.tone-danger, .hc-metrics dd.tone-danger { color: #dc2626; }
 .hc-title.tone-warning { color: #d97706; }
+.hc-title.tone-info { color: #0284c7; }
+.hc-recovery {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.12);
+  padding: 2px 7px;
+  border-radius: 6px;
+  width: fit-content;
+}
 .hc-sub {
   font-size: 11.5px;
   color: var(--c-muted, #64748b);

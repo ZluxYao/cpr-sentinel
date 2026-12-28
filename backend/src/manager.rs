@@ -1755,6 +1755,9 @@ impl Manager {
                 self.check_update(host).await?;
             } else {
                 self.gc_banks(host).await?;
+                if self.remaining() >= Duration::from_secs(15) {
+                    let _ = self.sync_stale_subscriptions(host, 3).await;
+                }
             }
         }
         Ok(None)
@@ -2312,6 +2315,19 @@ impl Manager {
                 now(),
             ),
         }
+        let was_isolated_phase = self.control.config.recovery.enabled
+            && matches!(
+                self.health.phase_of(&j.account_id),
+                crate::health::LifecyclePhase::Degraded | crate::health::LifecyclePhase::Recovering
+            );
+        if j.status == "completed"
+            && j.verdict == "no_match"
+            && was_isolated_phase
+            && j.group_state == "pending"
+        {
+            j.group_state = "none".into();
+            j.message = "未降智（复活观察中，满观察期后自动回归正常）".into();
+        }
         if j.active() {
             self.progress
                 .phase(&j.id, "waiting_retest", json!({"nextAt":j.next_at}));
@@ -2319,8 +2335,7 @@ impl Manager {
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
-            self.health.record_job(host, &done, now()).await?;
-            self.progress.set_health_revision(self.health.revision());
+            self.on_job_completed(host, &done).await?;
         }
         Ok(())
     }
@@ -2382,10 +2397,223 @@ impl Manager {
             };
             j.finish_detection(verdict, message, now());
         }
+        let was_isolated_phase = self.control.config.recovery.enabled
+            && matches!(
+                self.health.phase_of(&j.account_id),
+                crate::health::LifecyclePhase::Degraded | crate::health::LifecyclePhase::Recovering
+            );
+        if j.status == "completed"
+            && j.verdict == "no_match"
+            && was_isolated_phase
+            && j.group_state == "pending"
+        {
+            j.group_state = "none".into();
+            j.message = "未降智（复活观察中，满观察期后自动回归正常）".into();
+        }
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
-            self.health.record_job(host, &done, now()).await?;
+            self.on_job_completed(host, &done).await?;
+        }
+        Ok(())
+    }
+
+    async fn on_job_completed(&mut self, host: &HostClient, done: &Job) -> Result<(), PluginFault> {
+        let outcome = self
+            .health
+            .record_job(host, done, &self.control.config.recovery, now())
+            .await?;
+        self.progress.set_health_revision(self.health.revision());
+        let recovery = self.control.config.recovery.clone();
+        if recovery.enabled && outcome == crate::health::RecoveryOutcome::GraduatedToNormal {
+            if recovery.auto_enable_on_restore {
+                let _ = host::set_account_enabled(host, &done.account_id, true).await;
+            }
+            if recovery.auto_restore_group {
+                let _ = self.restore_graduated_group(host, &done.account_id).await;
+            }
+        }
+        if self.control.config.naming.enabled
+            && !matches!(outcome, crate::health::RecoveryOutcome::Unchanged)
+        {
+            let _ = self.rename_single_account(host, &done.account_id).await;
+        }
+        Ok(())
+    }
+
+    async fn restore_graduated_group(
+        &self,
+        host: &HostClient,
+        account_id: &str,
+    ) -> Result<(), PluginFault> {
+        let cfg = &self.control.config;
+        let current = host::account_groups(host, account_id).await?;
+        if cfg.restore_original {
+            let mut origins = Origins::load(host, std::iter::once(account_id)).await?;
+            if let Some(orig) = origins.get(account_id, &current).map(|g| g.to_vec()) {
+                host::admin(
+                    host,
+                    "POST",
+                    "/api/admin/accounts/batch-update",
+                    Some(json!({"accountIds": [account_id], "groupIds": orig})),
+                )
+                .await?;
+                origins.finish(account_id, true);
+                origins.save(host).await?;
+                return Ok(());
+            }
+        }
+        let normal = cfg.normal_groups();
+        if !normal.is_empty() {
+            host::admin(
+                host,
+                "POST",
+                "/api/admin/accounts/batch-update",
+                Some(json!({"accountIds": [account_id], "groupIds": normal})),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn rename_single_account(
+        &self,
+        host: &HostClient,
+        account_id: &str,
+    ) -> Result<bool, PluginFault> {
+        let accounts = self.passive.accounts(host).await?;
+        let Some(acct) = accounts.iter().find(|a| a.id == account_id && a.supported) else {
+            return Ok(false);
+        };
+        let phase = self.health.phase_of(account_id);
+        let Some(next) = crate::naming::render_name(
+            &self.control.config.naming,
+            phase,
+            acct.plan_type.as_deref(),
+            acct.email.as_deref(),
+            &acct.name,
+        ) else {
+            return Ok(false);
+        };
+        host::rename_account(host, account_id, &next).await
+    }
+
+    pub async fn apply_naming(
+        &mut self,
+        host: &HostClient,
+        account_ids: Option<&[String]>,
+    ) -> Result<Value, PluginFault> {
+        let cfg = self.control.config.naming.clone();
+        cfg.validate().map_err(fault)?;
+        let accounts = self.passive.accounts(host).await?;
+        let filter: Option<BTreeSet<&str>> =
+            account_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let mut updated = 0u32;
+        let mut skipped = 0u32;
+        let mut failed = 0u32;
+        let mut errors = Vec::<String>::new();
+        for acct in accounts.iter().filter(|a| {
+            a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str()))
+        }) {
+            let phase = self.health.phase_of(&acct.id);
+            let Some(next) = crate::naming::render_name(
+                &cfg,
+                phase,
+                acct.plan_type.as_deref(),
+                acct.email.as_deref(),
+                &acct.name,
+            ) else {
+                skipped += 1;
+                continue;
+            };
+            if acct.name.trim() == next.trim() {
+                skipped += 1;
+                continue;
+            }
+            match host::rename_account(host, &acct.id, &next).await {
+                Ok(true) => updated += 1,
+                Ok(false) => skipped += 1,
+                Err(e) => {
+                    failed += 1;
+                    if errors.len() < 10 {
+                        errors.push(format!("{}: {}", acct.email.as_deref().unwrap_or(&acct.name), e.message));
+                    }
+                }
+            }
+        }
+        Ok(json!({ "updated": updated, "skipped": skipped, "failed": failed, "errors": errors }))
+    }
+
+    pub async fn sync_subscriptions(
+        &mut self,
+        host: &HostClient,
+        account_ids: Option<&[String]>,
+    ) -> Result<Value, PluginFault> {
+        let accounts = self.passive.accounts(host).await?;
+        let filter: Option<BTreeSet<&str>> =
+            account_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let mut synced = 0u32;
+        let mut missing = 0u32;
+        let mut failed = 0u32;
+        for acct in accounts.iter().filter(|a| {
+            a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str()))
+        }) {
+            match host::personal_info(host, &acct.id).await {
+                Ok(Some(sub)) => {
+                    self.health.save_subscription(host, &acct.id, sub).await?;
+                    synced += 1;
+                }
+                Ok(None) => {
+                    self.health
+                        .save_subscription(
+                            host,
+                            &acct.id,
+                            crate::health::SubscriptionCache {
+                                expires_at: None,
+                                will_renew: None,
+                                billing_period: None,
+                                checked_at: now(),
+                            },
+                        )
+                        .await?;
+                    missing += 1;
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        self.progress.set_health_revision(self.health.revision());
+        Ok(json!({ "synced": synced, "missing": missing, "failed": failed }))
+    }
+
+    async fn sync_stale_subscriptions(
+        &mut self,
+        host: &HostClient,
+        limit: usize,
+    ) -> Result<(), PluginFault> {
+        const TTL_MS: u64 = 12 * 3_600_000;
+        let accounts = self.passive.accounts(host).await?;
+        let current = now();
+        let mut count = 0usize;
+        for acct in accounts.iter().filter(|a| a.supported && a.enabled) {
+            if count >= limit || self.remaining() < Duration::from_secs(10) {
+                break;
+            }
+            if !self.health.subscription_stale(&acct.id, current, TTL_MS) {
+                continue;
+            }
+            count += 1;
+            let cache = match host::personal_info(host, &acct.id).await {
+                Ok(Some(sub)) => sub,
+                Ok(None) | Err(_) => crate::health::SubscriptionCache {
+                    expires_at: None,
+                    will_renew: None,
+                    billing_period: None,
+                    checked_at: current,
+                },
+            };
+            let _ = self.health.save_subscription(host, &acct.id, cache).await;
+        }
+        if count > 0 {
             self.progress.set_health_revision(self.health.revision());
         }
         Ok(())

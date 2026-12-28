@@ -6,6 +6,7 @@ mod host;
 mod lmfpd;
 mod management;
 mod manager;
+mod naming;
 mod passive;
 mod probe;
 mod progress;
@@ -75,6 +76,8 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/move-normal"),
         ("POST", "api/move-original"),
         ("POST", "api/move-degraded"),
+        ("POST", "api/naming/apply"),
+        ("POST", "api/subscriptions/sync"),
         ("POST", "api/banks/check"),
         ("POST", "api/banks/apply"),
         ("POST", "api/banks/rollback"),
@@ -325,6 +328,24 @@ async fn handle_locked(
                 .await?;
                 Ok(json!({"ok":true,"deleted":1,"skipped":0}))
             }
+        }
+        ("POST", "api/naming/apply") => {
+            let ids: Option<Vec<String>> = body
+                .get("accountIds")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| host::fault("账户列表格式错误"))?;
+            m.apply_naming(h, ids.as_deref()).await
+        }
+        ("POST", "api/subscriptions/sync") => {
+            let ids: Option<Vec<String>> = body
+                .get("accountIds")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| host::fault("账户列表格式错误"))?;
+            m.sync_subscriptions(h, ids.as_deref()).await
         }
         ("POST", "api/retry-disable") => {
             let id = body["id"].as_str().unwrap_or("");

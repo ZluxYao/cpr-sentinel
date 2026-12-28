@@ -176,6 +176,15 @@ pub struct Config {
     /// Blip-tolerant timeline configuration.
     #[serde(default)]
     pub timeline: crate::health::TimelineConfig,
+    /// Recovery observation window before graduating degraded accounts back to normal.
+    #[serde(default)]
+    pub recovery: crate::health::RecoveryConfig,
+    /// Three-state automatic account naming configuration.
+    #[serde(default)]
+    pub naming: crate::naming::NamingConfig,
+    /// Header 7-day remaining quota estimation & expiry warning configuration.
+    #[serde(default)]
+    pub quota_estimate: crate::health::QuotaEstimateConfig,
 }
 // Retain the flat configuration wire format used by existing backups and reports.
 impl std::ops::Deref for Config {
@@ -442,6 +451,9 @@ impl Default for Config {
             skip_detect_confirm: false,
             manual_restore_original: false,
             timeline: crate::health::TimelineConfig::default(),
+            recovery: crate::health::RecoveryConfig::default(),
+            naming: crate::naming::NamingConfig::default(),
+            quota_estimate: crate::health::QuotaEstimateConfig::default(),
         }
     }
 }
@@ -633,6 +645,9 @@ impl Config {
         }
         crate::probe::validate_cases(&self.probe_cases, self.uses_probe())?;
         self.timeline.validate()?;
+        self.recovery.validate()?;
+        self.naming.validate()?;
+        self.quota_estimate.validate()?;
         if self
             .temperature
             .is_some_and(|v| !v.is_finite() || !(0.0..=2.0).contains(&v))
@@ -797,7 +812,7 @@ pub fn next_due(s: &Schedule, after_ms: u64) -> u64 {
     after_ms + 86400000
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
@@ -809,6 +824,18 @@ pub struct Account {
     pub plan_type: Option<String>,
     pub groups: Vec<Group>,
     pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_5h_used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_5h_reset_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_7d_used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_7d_reset_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_limit_reached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_cost_usd: Option<f64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {
@@ -1615,6 +1642,7 @@ mod tests {
             plan_type: Some("pro".into()),
             groups: vec![],
             supported: true,
+            ..Account::default()
         };
         let mut f = Filter::default();
         assert!(account.matches(&f));

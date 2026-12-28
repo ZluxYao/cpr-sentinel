@@ -19,6 +19,25 @@ export interface ProbeCaseResult {
 export interface TimelineConfig {
   tolerantErrors: number; recoverRuns: number; streakIgnoreHours: number
 }
+export type LifecyclePhase = 'normal' | 'degraded' | 'recovering'
+export interface RecoveryConfig {
+  enabled: boolean; observeHours: number; minPassRounds: number; observeTolerantErrors: number
+  autoEnableOnRestore: boolean; autoRestoreGroup: boolean
+}
+export interface RecoveryState {
+  phase: LifecyclePhase; enteredAt?: number | null; passRounds: number; errorBlips: number; lastRestoredAt?: number | null
+}
+export interface SubscriptionCache {
+  expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; checkedAt: number
+}
+export interface NamingTier { code: string; label: string }
+export interface NamingConfig {
+  enabled: boolean; format: string; normalCode: string; recoveringCode: string; degradedCode: string
+  tiers: Record<string, NamingTier>
+}
+export interface QuotaEstimateConfig {
+  enabled: boolean; expiryWarnDays: number; estimateFromUsage: boolean; planQuota: Record<string, number>
+}
 export interface ProbeBar {
   at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string
 }
@@ -42,6 +61,8 @@ export interface AccountHealthView {
   lastAt?: number | null
   bars: ProbeBarSeries[]
   recentSegments: TimelineSegment[]
+  recovery?: RecoveryState
+  subscription?: SubscriptionCache | null
 }
 export interface HealthSnapshot {
   revision: number
@@ -71,6 +92,7 @@ export interface Config {
   triggerPaused?: boolean;
   passive?: { enabled: boolean; plans: string[]; groups: string[]; rules: PassiveRule[] };
   requestModel: string; probeModel?: string; probeCases?: ProbeCase[]; timeline?: TimelineConfig;
+  recovery?: RecoveryConfig; naming?: NamingConfig; quotaEstimate?: QuotaEstimateConfig;
   keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
   degradedModels: string[]; detectionMethod: DetectionMethod; detectionMethods?: DetectionMethod[]; confirmationMethod?: DetectionMethod | null; degradeRule: 'degraded_model' | 'target_mismatch'; normalGroupId: string; normalGroupIds?: string[]; aliases: Record<string, string>; lowConfidencePercent: number; degradedPercent: number; confirmationRounds: number;
   triggerErrorCodes: TriggerCode[]; triggerCooldownMinutes: number; triggerPlans: string[]; triggerGroups: string[]; pendingGroupId: string; moveBeforeDetection: boolean; autoRestore: boolean; restoreOriginal?: boolean; reviewTestGroup?: boolean;
@@ -89,7 +111,12 @@ export interface ScheduleState {
 }
 export type ScheduleStates = Record<string, ScheduleState>
 export interface Group { id: string; name: string }
-export interface Account { originalGroupIds?: string[]; id: string; name: string; email: string | null; provider: string; enabled: boolean; status: string; planType: string | null; groups: { id: string; name: string }[]; supported: boolean }
+export interface Account {
+  originalGroupIds?: string[]; id: string; name: string; email: string | null; provider: string; enabled: boolean; status: string; planType: string | null; groups: { id: string; name: string }[]; supported: boolean
+  quota5hUsed?: number | null; quota5hResetAt?: string | null
+  quota7dUsed?: number | null; quota7dResetAt?: string | null
+  quotaLimitReached?: boolean; usageCostUsd?: number | null
+}
 export interface Model { id: string; label: string; family: string }
 export interface Bank { chunks?: number; rawBytes?: number; storedBytes?: number; hash: string; commit: string; builtAt: string; models: Model[]; calibrated?: boolean }
 export interface Banks { capacityBytes?: number; active: Bank; previous: Bank | null; builtin: Bank; engineCommit: string; update: { checkedAt: number | null; lastAttemptAt: number | null; error: string | null; available: Bank | null; added: string[]; removed: string[] } }

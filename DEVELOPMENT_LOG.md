@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — Phase 2：复活观察期、三态自动改名、到期提醒与 7 天额度预估
+
+- **需求**：实现降智账号检测到恢复正常后进入「复活观察期」持续观测满 N 小时（默认 24h）及最少轮数再正式回归正常；新增三态自动改名（正常/观察/降智）；接入 CPR 宿主 `personal-info` 订阅到期时间与 `quota.windows` / `usage.costs`，展示账户行 5h/7d 额度条、到期倒计时与顶部 7 天剩余额度预估。
+- **改动**：
+  - 后端：
+    - `backend/src/naming.rs`：新增 `NamingConfig`、`NamingTier`、`render_name`（支持 `{状态码}/{状态}/{档位码}/{套餐}/{邮箱}/{邮箱前缀}` 与 9 档套餐映射）及单元测试。
+    - `backend/src/health.rs`：新增 `RecoveryConfig`、`QuotaEstimateConfig`、`LifecyclePhase`（`Normal`/`Degraded`/`Recovering`）、`RecoveryState`、`SubscriptionCache` 与状态转移函数 `advance_recovery`（含观察期偶发容错与回归毕业逻辑）及单元测试；扩展 `HealthStore` 支持订阅缓存与阶段查询。
+    - `backend/src/domain.rs`、`backend/src/host.rs`：扩展 `Config` 与校验；在 `host::accounts` 中解析 `quota.windows`（5h/7d）与 `usage.costs`（USD）；新增 `host::rename_account`（先查 `/api/admin/accounts/detail` 全量字段、仅改 `name` 后提交 `/api/admin/accounts/update`）、`host::set_account_enabled` 与 `host::personal_info`（调用 `/api/admin/accounts/personal-info`）。
+    - `backend/src/manager.rs`、`backend/src/main.rs`：在任务完成钩子 `on_job_completed` 中驱动复活观察状态机、毕业自动启用调度与移回原/正常分组、状态变更自动改名，并拦截观察期内的过早自动移回；新增 `POST api/naming/apply`、`POST api/subscriptions/sync` 及后台空闲低频订阅同步（每次最多 3 个超过 12h 未检查的账户）。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补全复活观察、改名、额度预估、订阅到期字段及 `applyNaming`/`syncSubscriptions` 接口。
+    - `frontend/src/components/HealthCell.vue`：新增「复活观察中」状态标题与观察进度胶囊（已观察时长/目标时长、通过轮数/最少轮数、容错计数）。
+    - `frontend/src/App.vue`、`frontend/src/style.css`：顶部概览扩为 6 卡自适应布局并新增「7天剩余额度预估」卡片（含观察中与快到期计数）；升级「订阅 / 额度 / 到期」列展示 5h/7d 进度条、续订标记与到期倒计时；工具栏新增「同步到期」按钮；收紧桌面表格列宽总计至 `1293px` 以消除 `1440px` 下右侧粘性操作列遮挡问题。
+    - `frontend/src/components/Settings.vue`：在「降智处理」新增「复活观察期」与「三态自动改名（含三态实时预览与一键批量改名）」；在「题库与时间线」新增「额度预估与到期提醒」配置区。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过；`node scripts/api_smoke.mjs` 通过。
+  - 浏览器模拟实测（1440×900 桌面端与 390×780 移动端）：验证了 6 卡顶部概览单行对齐、7 天剩余额度预估、5h/7d 进度条与快到期/已到期高亮、`复活观察中` 进度胶囊、「同步到期」提示、Phase 1 的 `.probes` 绿标与选中态高对比度修复、「降智处理」复活观察期与三态改名实时预览/批量改名全流程，零控制台报错；根据桌面 `1440px` 实测反馈收紧了列宽后重新构建通过。
+- **未验证项 / 限制**：同 Phase 1，当前本机无 Rust 工具链，Rust 编译/单测与真实 CPR 宿主调用需在含 Rust 环境或 GitHub Actions 验证；收紧列宽后的最终桌面截图未再次重拍（已核算总宽 `1293px < 1392px`）。
+
 ## 2026-12-28 (Asia/Shanghai) — Phase 1：自定义题库探针、容错时间线与 30 格色条主表
 
 - **需求**：解除 `gpt-6.3-astra` 硬编码，新增自定义题库检测方法（内置糖果推理，支持 `tibo 探针` 等自由配置），实现可容忍 1–2 次偶发概率错误的 RLE 时间线与 30 轮色条存储，并升级账户主表、参数配置与检测报告界面。

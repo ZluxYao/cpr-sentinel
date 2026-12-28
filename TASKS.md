@@ -15,12 +15,12 @@
 - [x] 升级账户主表检测结果单元格（`全部正常 · X/Y 套 · 状态时长 · 连续正常 · 探针 30 格色条`）与参数配置（题库管理 + 时间线容错设置）+ 检测报告逐题详情
 - [x] 前端 TypeScript/Vite 构建、API 冒烟与浏览器桌面/窄屏实测（Rust 单测与打包待在含 Rust 工具链环境或 GitHub Actions 验证）
 
-## 规划中 · Phase 2：复活观察期 + 三态自动改名 + 额度预估与到期
+## 已完成 · Phase 2：复活观察期 + 三态自动改名 + 额度预估与到期
 
-- [ ] 复活观察期状态机：`正常 ↔ 降智隔离 → 复活观察中（持续检测满 N 小时如 24h 且达最少轮数）→ 自动回归正常`
-- [ ] 三态自动改名（`正常 / 复活观察中 / 降智` 模板 + 套餐变更自动改名，通过 `/api/admin/accounts/detail` 全量回读 + `/api/admin/accounts/update` 安全更新 `name`）
-- [ ] 到期时间同步与快到期提醒（对接 CPR `/api/admin/accounts/personal-info` 的 `active_until` / `will_renew`）
-- [ ] 顶部全池 7 天剩余额度预估与账户行 5h/7d 进度展示（解析 CPR `quota.windows`）
+- [x] 复活观察期状态机：`正常 ↔ 降智隔离 → 复活观察中（持续检测满 N 小时如 24h 且达最少轮数，支持观察期偶发容错）→ 自动回归正常`
+- [x] 三态自动改名（`正常 / 复活观察中 / 降智` 模板 + 套餐档位码映射，通过 `/api/admin/accounts/detail` 全量回读 + `/api/admin/accounts/update` 安全更新 `name`；支持手动一键批量改名 `POST api/naming/apply`）
+- [x] 到期时间同步与快到期提醒（对接 CPR `/api/admin/accounts/personal-info` 的 `expiresAt` / `willRenew`，支持后台空闲低频增量同步 + 手动 `POST api/subscriptions/sync`）
+- [x] 顶部全池 7 天剩余额度预估与账户行 5h/7d 进度展示（解析 CPR `quota.windows` 与 `usage.costs`，支持已用 > 3% 时按费用反推总额度）
 
 ## 规划中 · Phase 3：独立「生命周期」页 + 终身产出 + 旧数据迁移
 
