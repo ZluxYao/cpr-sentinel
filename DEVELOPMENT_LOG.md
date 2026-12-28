@@ -1,5 +1,13 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 发布 `v0.1.0` GitHub Release 支持 CPR 直接拉取更新
+
+- **需求**：用户在 CPR「插件管理 → 安装插件 → GitHub」填写 `https://github.com/ZluxYao/cpr-sentinel` 直接获取与更新插件，需要发布正式 GitHub Release（`v0.1.0`）。
+- **改动**：
+  - 新增 `docs/releases/v0.1.0.md` 发布说明。
+  - 创建并推送 `v0.1.0` 标签触发 `.github/workflows/build.yml` 自动构建并发布 `personal.cpr-sentinel-0.1.0-x86_64-unknown-linux-gnu.tar.gz` 与 `.sha256` 至 GitHub Releases。
+- **验证**：`c3c08fd` 已在 GitHub Actions 完整通过 `x86_64` 与 `aarch64` 双架构打包与全量 181 项 RPC 回归（15m21s 全绿）；本次推 `v0.1.0` Tag 触发正式发布流程。
+
 ## 2026-12-29 (Asia/Shanghai) — 优化 GitHub Actions CI 构建耗时（仅 x86_64）
 
 - **问题**：每次推送到 `main` 后 CI 需要 25–30 分钟（主要耗时来自 `protocol_smoke.py` 中 181 项含真实 `sleep(25~125s)` 超时模拟用例、每次重新从源码 `cargo install --force` 编译 `cpr-plugin` 打包器、双架构重复构建以及日常构建开启 LTO + `CARGO_BUILD_JOBS=2`）。
