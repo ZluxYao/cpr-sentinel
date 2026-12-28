@@ -1,0 +1,58 @@
+# v3.7.2 本地验证
+
+SDK 与官方打包器固定到 [CPR 3.70.0 正式版](https://github.com/zyycn/codex-proxy-rs/commit/e110812fe1b6726459ce709ec11e7cb4f59c9643)。对比 RC4 和正式版，插件 SDK、运行时和 CLI 源码一致。清单兼容性测试接受 RC4 与正式版，排除 RC3 及更早版本和 3.70.1。
+
+- 41 项 Rust 单元测试、1 项清单兼容性测试、格式检查、Clippy、前端生产构建与 API 分页测试通过。
+- Linux x86_64 安装包通过插件能力与管理页面注册校验、进程内评分和 181 项模拟宿主 RPC 回归。覆盖 RPC v9 握手、调用上下文、超过 64 KiB 的错误详情、独立二进制错误正文、Base64 头值、256 KiB HTTP 正文分块和小窗口下的流式分片重组。
+- 使用 v3.7.1 与 v3.7.2 的 x86_64 安装包共享模拟状态，确认跨 RPC 版本升级保留配置、计划、检测历史和指纹库，未重复执行已提交的任务。
+- 两种架构均通过安装包摘要、资源和 ELF 校验。ARM64 交叉编译包在 QEMU 下通过 6 项回归，覆盖音频错误、被动检测、请求透传、分片流和回调调度。
+
+验证使用模拟宿主和模拟账户，未连接生产环境。
+
+---
+
+# v3.7.1 本地验证
+
+SDK 和官方打包器均来自 [CPR 3.70.0-rc.3](https://github.com/zyycn/codex-proxy-rs/commit/b55c84cc09514687134e5ab42fb395e0614f6346)。打包器拒绝 v3.7.0 的旧清单，接受新版的 `middleware v7` 和 `attempt` 阶段声明。RPC 协议仍为 7。
+
+- 41 项 Rust 单元测试、1 项清单兼容性测试、格式检查、Clippy、前端生产构建和 API 分页测试通过。
+- Linux x86_64 安装包通过全部 180 项模拟宿主 RPC 回归。被动检测覆盖 `account_relation` 的 `unknown`、`same` 和 `different`，换号后按实际账户分别计数。
+- 使用 v3.7.0 与 v3.7.1 的 x86_64 安装包共享模拟状态，确认升级保留配置、计划、历史和指纹库，未重复检测。
+- 两种架构均通过安装包摘要、资源和 ELF 校验。ARM64 交叉编译包通过 QEMU 下的 4 项测试，覆盖账户计数、请求透传、主动评分和被动触发复测。
+
+未在真实 CPR 宿主安装或访问真实账户。3.70.0 正式版仅验证清单版本匹配。
+
+---
+
+# v2.3.0 本地验证
+
+本次验证使用 Rust 1.99.1、CPR 3.68.0-rc.1 SDK 和同提交的打包工具。Linux x86_64 安装包通过资源摘要、ELF、管理协议和进程内评分验证。测试在模拟宿主执行，没有连接真实账户或生产数据库。本地未构建 ARM64。
+
+- Rust 单元测试 35 项、清单兼容性 1 项及 Clippy 严格检查通过。
+- 安装包解出的二进制通过 122 项 RPC 回归。覆盖优先级与并发、旧计划迁移、移组保护、复测自动移回、写入中断、存储轮换及回退。
+- 前端在本地 Node 22.24 下完成类型检查、生产构建、API 分页测试和 Chromium 桌面及移动宽度回归。工作流仍使用 Node 24。
+- 使用 2.2.1 和 2.3.0 安装包共享模拟状态，验证升级后保留配置、执行时间、历史和当前库。通过原始上游分片校验及应用检测器 `fcb574e118f6`，预计在线存储 10,395,386 字节，连续回退和显式清理后降级验证通过。
+
+---
+
+# v2.1.16 验证记录
+
+宿主范围为 CPR `>=3.66.0-rc.0, <=3.66.0`。发布平台为 Linux x86_64 和 ARM64，要求 glibc 2.36+。
+
+## 兼容性核对
+
+插件 SDK 与官方打包工具固定到 [CPR v3.66.0-rc.1](https://github.com/zyycn/codex-proxy-rs/commit/c932b964fb39b9c32db4f8336c7712bcff37eb86)。插件协议仍为 7，私有状态声明保持不变。
+
+前后端检测代码与 v2.1.15 相同。兼容性测试使用 SDK 解析清单，验证多个 3.66.0 RC、正式版和携带构建信息的版本均可匹配，并排除其他版本线。正式版尚未发布，已验证的范围限于清单匹配和 RC 的 SDK 合同。
+
+插件不改写 CPR 运行设置，也不依赖 `same_account_transient_retry.max_retries`。过载回归使用 CPR 3.66.0-rc.1 的错误详情格式，验证错误码和等待时间仍能进入报告。
+
+## 发布验证
+
+GitHub Actions 负责构建两个 Linux 架构，并运行前端构建、Rust 检查、API 和打包后 RPC 检查。发布任务在两个架构构建成功并校验安装包及 SHA-256 后上传附件。
+
+RPC 回归覆盖过载错误码触发、大型指纹库写入和回退、超出预算时保留已有版本。[发布工作流](https://github.com/Victor-Tau/cpr-jzjc/actions/workflows/build.yml)
+
+## 历史验证
+
+[2.1.13](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.13/docs/verification.md)、[2.1.12](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.12/docs/verification.md)、[2.1.11](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.11/docs/verification.md)、[2.1.10](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.10/docs/verification.md)、[2.1.9](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.9/docs/verification.md)、[2.1.8](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.8/docs/verification.md)、[2.1.7](https://github.com/Victor-Tau/cpr-jzjc/blob/v2.1.7/docs/verification.md)、[2.1.6](verification-v2.1.6.md)、[2.1.5](verification-v2.1.5.md)、[2.1.4](verification-v2.1.4.md)、[2.1.2](verification-v2.1.2.md)。

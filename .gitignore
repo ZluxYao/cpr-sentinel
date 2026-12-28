@@ -1,0 +1,11 @@
+.cache/
+.venv
+.pnpm-store/
+**/node_modules/
+**/target/
+**/__pycache__/
+frontend/dist/
+runtime/*.tar.gz
+dist/*
+!dist/.gitkeep
+*.pyc
