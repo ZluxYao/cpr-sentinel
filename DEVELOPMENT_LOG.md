@@ -1,5 +1,12 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — CI 构建产物命名附带版本号
+
+- **需求**：将 GitHub Actions 上传的构建产物包名由 `plugin-<target>` 改为附带插件版本号（如 `cpr-sentinel-v0.1.0-x86_64-unknown-linux-gnu`）。
+- **改动**：
+  - `.github/workflows/build.yml`：`Check release version` 步骤输出 `steps.version.outputs.value`，`actions/upload-artifact` 名称改为 `cpr-sentinel-v${{ steps.version.outputs.value }}-${{ matrix.target }}`，`release` 任务的 `actions/download-artifact` 匹配模式同步改为 `cpr-sentinel-*`（内部 `.tar.gz` 已由 `cpr-plugin package` 自动命名为 `personal.cpr-sentinel-<version>-<target>.tar.gz`）。
+- **验证**：核对 YAML 缩进与 Python 版本校验输出脚本语法无误，提交并推送触发 CI 构建。
+
 ## 2026-12-29 (Asia/Shanghai) — 本地 Rust 1.99.1 工具链验证、Clippy/Fmt 与 RPC 回归修复
 
 - **问题**：首次推送 `d5cb05b` 到 GitHub Actions 后，`Build plugin` 在 `cargo fmt --check` 步骤失败；同时需要完成此前本机未验证的 Rust 编译、Clippy、单元测试与 `protocol_smoke.py` 全量 RPC 回归。

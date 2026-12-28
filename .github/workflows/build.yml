@@ -60,6 +60,7 @@ jobs:
           cache-bin: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Check release version
+        id: version
         env:
           RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
         run: |
@@ -72,6 +73,8 @@ jobs:
           tag = os.environ['RELEASE_TAG']
           assert not tag or tag == 'v' + version, 'Tag and plugin version differ'
           assert not tag or Path(f'docs/releases/{tag}.md').is_file(), 'Missing release notes'
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'value={version}\n')
           PY
       - name: Build and verify package
         env:
@@ -97,7 +100,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: plugin-${{ matrix.target }}
+          name: cpr-sentinel-v${{ steps.version.outputs.value }}-${{ matrix.target }}
           if-no-files-found: error
           path: |
             dist/*.tar.gz
@@ -120,7 +123,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: plugin-*
+          pattern: cpr-sentinel-*
           merge-multiple: true
           path: dist/release
       - name: Check complete release
