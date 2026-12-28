@@ -836,6 +836,12 @@ pub struct Account {
     pub quota_limit_reached: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_account_id: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {

@@ -188,6 +188,13 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 extract_quota_windows(&a["quota"]["windows"]);
             let quota_limit_reached = a["quota"]["limitReached"].as_bool().unwrap_or(false);
             let usage_cost_usd = extract_usage_usd(&a["usage"]["costs"]);
+            let usage_tokens = a["usage"]["totalTokens"].as_u64();
+            let usage_requests = a["usage"]["requestCount"].as_u64();
+            let upstream_account_id = a["accountId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             result.push(Account {
                 id,
                 name: a["name"].as_str().unwrap_or_default().into(),
@@ -206,6 +213,9 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 quota_7d_reset_at,
                 quota_limit_reached,
                 usage_cost_usd,
+                usage_tokens,
+                usage_requests,
+                upstream_account_id,
             });
         }
         if items.len() < 100

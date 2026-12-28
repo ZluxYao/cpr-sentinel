@@ -3,6 +3,7 @@ mod domain;
 mod engine;
 mod health;
 mod host;
+mod lifecycle;
 mod lmfpd;
 mod management;
 mod manager;
@@ -56,6 +57,13 @@ fn registration() -> ManagementRegistration {
     let routes = [
         ("GET", "api/bootstrap"),
         ("GET", "api/health"),
+        ("GET", "api/lifecycle"),
+        ("POST", "api/lifecycle/sync"),
+        ("POST", "api/lifecycle/update"),
+        ("POST", "api/migration/preview"),
+        ("POST", "api/migration/import"),
+        ("GET", "api/snapshot/export"),
+        ("POST", "api/snapshot/import"),
         ("GET", "api/passive"),
         ("POST", "api/passive/reset"),
         ("GET", "api/accounts"),
@@ -347,6 +355,29 @@ async fn handle_locked(
                 .map_err(|_| host::fault("账户列表格式错误"))?;
             m.sync_subscriptions(h, ids.as_deref()).await
         }
+        ("GET", "api/lifecycle") => m.lifecycle_snapshot(h).await,
+        ("POST", "api/lifecycle/sync") => m.sync_lifecycle(h).await,
+        ("POST", "api/lifecycle/update") => {
+            let patch: lifecycle::ProfileUpdatePatch =
+                serde_json::from_value(body).map_err(|_| host::fault("档案更新参数无效"))?;
+            m.update_lifecycle(h, patch).await
+        }
+        ("POST", "api/migration/preview") => {
+            let bundle: lifecycle::MigrationBundle =
+                serde_json::from_value(body).map_err(|_| host::fault("迁移文件格式无效"))?;
+            m.preview_migration(h, bundle).await
+        }
+        ("POST", "api/migration/import") => {
+            let bundle: lifecycle::MigrationBundle =
+                serde_json::from_value(body).map_err(|_| host::fault("迁移文件格式无效"))?;
+            m.apply_migration(h, bundle).await
+        }
+        ("GET", "api/snapshot/export") => m.export_snapshot(h).await,
+        ("POST", "api/snapshot/import") => {
+            let snap: lifecycle::FullSnapshot =
+                serde_json::from_value(body).map_err(|_| host::fault("快照文件格式无效"))?;
+            m.import_snapshot(h, snap).await
+        }
         ("POST", "api/retry-disable") => {
             let id = body["id"].as_str().unwrap_or("");
             let i = m
@@ -497,6 +528,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = manager::Manager::new(progress.clone());
     let passive = manager.passive.clone();
     let completion = passive.clone();
+    let usage_acc = manager.usage_acc.clone();
     let management_reload = manager.reload_flag();
     let manager = Arc::new(Runtime {
         queue: Mutex::new(()),
@@ -597,6 +629,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Older CPR instances may still deliver standalone WebSocket frames.
             if let Event::RequestCompleted(event) = call.request {
                 completion.complete(&event);
+                usage_acc.record(&event);
             }
             async { Ok(TypedReply::new(Empty {})) }
         })?

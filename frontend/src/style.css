@@ -352,6 +352,7 @@
 }
 @media(max-width:760px){
   .overview>.ov-status{grid-column:1/-1}
+  .overview-history>.ov-status,.overview-history>.ov-filter{grid-column:auto}
   .overview-history{grid-template-columns:repeat(2,minmax(0,1fr))}
   .list-actions{width:100%;margin-left:0}
   .list-actions>.z-button,.list-actions>button{flex:1}
@@ -405,6 +406,9 @@
   .list-panel td:first-child { flex: 0 0 32px; }
   .list-panel td:first-child label { min-height: 40px; justify-content: center; width: 32px; }
   .list-panel td:nth-child(2) { flex: 1 0 calc(100% - 40px); }
+  .list-panel .lifecycle-table td:first-child,
+  .list-panel .lifecycle-table td:nth-child(n+2) { flex: 1 1 100%; width: auto; max-width: 100%; }
+  .list-panel .lifecycle-table .meta-cell { max-width: 100%; }
   .list-panel td:last-child, .history-table td:nth-child(n+3),
   .account-table td:nth-child(6), .account-table td:nth-child(7) { flex-basis: 100%; }
   .account-table td:nth-child(4) { max-width: 100%; }

@@ -116,6 +116,8 @@ pub struct Manager {
     pub control: Control,
     pub passive: Arc<crate::passive::Monitor>,
     pub health: crate::health::HealthStore,
+    pub lifecycle: crate::lifecycle::LifecycleStore,
+    pub usage_acc: Arc<crate::lifecycle::UsageAccumulator>,
     version: Option<u64>,
     pub jobs: Vec<(Job, Option<u64>)>,
     pub loaded: bool,
@@ -137,6 +139,8 @@ impl Manager {
             control: Control::default(),
             passive: Arc::default(),
             health: crate::health::HealthStore::default(),
+            lifecycle: crate::lifecycle::LifecycleStore::default(),
+            usage_acc: Arc::default(),
             version: None,
             jobs: vec![],
             loaded: false,
@@ -235,6 +239,8 @@ impl Manager {
         self.passive.load(host).await?;
         self.health.invalidate();
         self.health.load(host).await?;
+        self.lifecycle.invalidate();
+        self.lifecycle.load(host).await?;
         if let Some(mut r) = host::state_get(host, "control", "main").await? {
             if let Some(config) = r.value.get_mut("config") {
                 Config::strip_legacy_mode(config);
@@ -1755,6 +1761,10 @@ impl Manager {
                 self.check_update(host).await?;
             } else {
                 self.gc_banks(host).await?;
+                let deltas = self.usage_acc.take();
+                if !deltas.is_empty() {
+                    let _ = self.lifecycle.flush_usage(host, deltas, now()).await;
+                }
                 if self.remaining() >= Duration::from_secs(15) {
                     let _ = self.sync_stale_subscriptions(host, 3).await;
                 }
@@ -2424,6 +2434,15 @@ impl Manager {
             .record_job(host, done, &self.control.config.recovery, now())
             .await?;
         self.progress.set_health_revision(self.health.revision());
+        let segments = self
+            .health
+            .record_of(&done.account_id)
+            .map(|r| crate::health::project_timeline(&r.runs, &self.control.config.timeline).0)
+            .unwrap_or_default();
+        let _ = self
+            .lifecycle
+            .record_phase_transition(host, &done.account_id, outcome, segments, now())
+            .await;
         let recovery = self.control.config.recovery.clone();
         if recovery.enabled && outcome == crate::health::RecoveryOutcome::GraduatedToNormal {
             if recovery.auto_enable_on_restore {
@@ -2617,6 +2636,122 @@ impl Manager {
             self.progress.set_health_revision(self.health.revision());
         }
         Ok(())
+    }
+
+    pub async fn lifecycle_snapshot(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let deltas = self.usage_acc.take();
+        if !deltas.is_empty() {
+            self.lifecycle.flush_usage(host, deltas, now()).await?;
+        }
+        self.lifecycle.load(host).await?;
+        Ok(self.lifecycle.snapshot(now()))
+    }
+
+    pub async fn sync_lifecycle(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let deltas = self.usage_acc.take();
+        if !deltas.is_empty() {
+            self.lifecycle.flush_usage(host, deltas, now()).await?;
+        }
+        let accounts = host::accounts(host).await?;
+        self.health.load(host).await?;
+        self.lifecycle
+            .sync_accounts(
+                host,
+                &accounts,
+                &self.health,
+                &self.control.config.timeline,
+                now(),
+            )
+            .await?;
+        Ok(self.lifecycle.snapshot(now()))
+    }
+
+    pub async fn update_lifecycle(
+        &mut self,
+        host: &HostClient,
+        patch: crate::lifecycle::ProfileUpdatePatch,
+    ) -> Result<Value, PluginFault> {
+        let view = self.lifecycle.update_profile(host, patch, now()).await?;
+        Ok(json!({ "profile": view }))
+    }
+
+    pub async fn preview_migration(
+        &mut self,
+        host: &HostClient,
+        bundle: crate::lifecycle::MigrationBundle,
+    ) -> Result<Value, PluginFault> {
+        if bundle.format != "sentinel-migration-v1" || bundle.version != 1 {
+            return Err(fault("迁移文件格式或版本不受支持（需要 sentinel-migration-v1）"));
+        }
+        let accounts = host::accounts(host).await?;
+        Ok(crate::lifecycle::LifecycleStore::preview_migration(
+            &bundle, &accounts,
+        ))
+    }
+
+    pub async fn apply_migration(
+        &mut self,
+        host: &HostClient,
+        bundle: crate::lifecycle::MigrationBundle,
+    ) -> Result<Value, PluginFault> {
+        let accounts = host::accounts(host).await?;
+        let mut cfg = self.control.config.clone();
+        let summary = self
+            .lifecycle
+            .apply_migration(host, bundle, &accounts, &mut self.health, &mut cfg, now())
+            .await?;
+        if summary["importedCases"].as_u64().unwrap_or(0) > 0 {
+            self.control.config = cfg;
+            self.control.config_revision += 1;
+            self.save(host).await?;
+        }
+        self.progress.set_health_revision(self.health.revision());
+        Ok(summary)
+    }
+
+    pub async fn export_snapshot(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let deltas = self.usage_acc.take();
+        if !deltas.is_empty() {
+            self.lifecycle.flush_usage(host, deltas, now()).await?;
+        }
+        self.health.load(host).await?;
+        self.lifecycle.load(host).await?;
+        let snap = crate::lifecycle::FullSnapshot {
+            format: "cpr-sentinel-snapshot".into(),
+            version: 1,
+            exported_at: now(),
+            config: self.control.config.clone(),
+            health: self.health.export_all(),
+            lifecycle: self.lifecycle.export_all(),
+        };
+        serde_json::to_value(snap).map_err(|_| fault("快照序列化失败"))
+    }
+
+    pub async fn import_snapshot(
+        &mut self,
+        host: &HostClient,
+        snap: crate::lifecycle::FullSnapshot,
+    ) -> Result<Value, PluginFault> {
+        if snap.format != "cpr-sentinel-snapshot" || snap.version != 1 {
+            return Err(fault("快照格式或版本不受支持（需要 cpr-sentinel-snapshot v1）"));
+        }
+        let bank = self.active_bank();
+        snap.config
+            .validate(&bank.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>())
+            .map_err(fault)?;
+        let health_count = snap.health.len();
+        let lifecycle_count = snap.lifecycle.len();
+        self.health.upsert_records(host, snap.health).await?;
+        self.lifecycle.replace_all(host, snap.lifecycle).await?;
+        self.control.config = snap.config;
+        self.control.config_revision += 1;
+        self.save(host).await?;
+        self.progress.set_health_revision(self.health.revision());
+        Ok(json!({
+            "restoredHealth": health_count,
+            "restoredLifecycle": lifecycle_count,
+            "configRevision": self.control.config_revision,
+        }))
     }
     /// Prepares one account for a model probe and returns the request task.
     /// `Ok(None)` means nothing will be sent this callback: the request was

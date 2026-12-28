@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — Phase 3：独立生命周期页、终身产出、删号归档与旧数据迁移
+
+- **需求**：新增独立「生命周期」Tab 页，永久保留所有账号（含已从 CPR 删除的淘汰账号）的套餐演进（`Free → Plus → Pro`）、正常/降智全过程比例时间条与终身总产出（USD / Token / 请求数）；提供 `sub2api-z` / `account-monitor` 旧数据导出脚本与插件内可视化迁移导入，以及跨服迁移用的全量快照导出/恢复。
+- **改动**：
+  - 后端：
+    - `plugin.json`：新增 `lifecycle` 私有状态命名空间（64 条 / 16 MiB / 单条 256 KiB），底层落于 CPR PostgreSQL `plugin_state_records` 并随 CPR 官方 `.sql.gz` 备份自动带走。
+    - `backend/src/lifecycle.rs`：新增 32 分片 `LifecycleStore`（含 `index` 索引）、`UsageAccumulator`（挂载 `observer` `RequestCompleted` 实时累加每账号产出，空闲维护与读取时刷盘）、账号自动同步与删号自动永久归档、套餐演进自动追踪与手工补录、终身总产出（`migrated_usd + max(cpr_usd, observed_usd)`）、`sentinel-migration-v1` 迁移预览与幂等导入、`cpr-sentinel-snapshot` 全量快照导出/恢复及单元测试。
+    - `backend/src/domain.rs`、`backend/src/host.rs`、`backend/src/health.rs`、`backend/src/manager.rs`、`backend/src/main.rs`：补充解析 CPR 账号的 `upstreamAccountId`、`usageTokens`、`usageRequests`；扩展 `HealthStore` 支持快照导出/合并；新增 `GET api/lifecycle`、`POST api/lifecycle/sync`、`POST api/lifecycle/update`、`POST api/migration/preview`、`POST api/migration/import`、`GET api/snapshot/export`、`POST api/snapshot/import`。
+  - 迁移脚本：
+    - `scripts/export_from_sub2api.py`：零第三方依赖 Python 3 脚本，通过 `psql` 从 `sub2api-z` PostgreSQL 导出不含任何令牌/密钥的 `sentinel-migration-v1.json`（含账号身份、生命周期档案、套餐演进、历史累计产出与可选 `account-monitor` 题库）。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补全生命周期、迁移预览与全量快照类型与 API。
+    - `frontend/src/components/LifecycleView.vue`、`frontend/src/App.vue`、`frontend/src/style.css`：顶部扩为 5 Tab（`账户检测 | 生命周期 | 参数配置 | 检测历史 | 请求观测`），账户行新增「档案」直达入口；实现生命周期 4 卡概览、筛选搜索、套餐演进链、全周期健康轨迹比例条、终身总产出列、档案详情弹窗（含编辑、手工补录套餐阶段、事件时间线）、全量快照导出面板与迁移/快照导入弹窗；修复浏览器移动端（390×780）实测发现的 4 项排版缺陷（无复选框表首列塌陷、4 卡概览 2×2 对齐、手机端卡片堆叠与详情按钮样式、日期输入框边框）。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过；`node scripts/api_smoke.mjs` 通过；`python3 -m py_compile scripts/export_from_sub2api.py` 通过。
+  - 浏览器模拟实测（1440×900 桌面端与 390×780 移动端）：验证了 5 Tab 滑块对齐、收紧列宽后 1440px 账户表零溢出零粘性遮挡、「档案」跳转自动开窗、生命周期详情 Hero 卡与手工补录 `pro500` 阶段、活跃/已归档双行展示、全量快照导出与收起、迁移导入弹窗，零控制台报错；根据移动端实测报告修复全部 4 项移动端/表单样式缺陷并重新构建通过。
+- **未验证项 / 限制**：当前本机无 Rust 工具链，Rust 编译/单测/Clippy 及真实 CPR 宿主/PostgreSQL 迁移实测待在含 Rust 环境或 GitHub Actions / 线上环境验证；移动端 CSS 修复后尚未二次截图复拍。
+
 ## 2026-12-29 (Asia/Shanghai) — Phase 2：复活观察期、三态自动改名、到期提醒与 7 天额度预估
 
 - **需求**：实现降智账号检测到恢复正常后进入「复活观察期」持续观测满 N 小时（默认 24h）及最少轮数再正式回归正常；新增三态自动改名（正常/观察/降智）；接入 CPR 宿主 `personal-info` 订阅到期时间与 `quota.windows` / `usage.costs`，展示账户行 5h/7d 额度条、到期倒计时与顶部 7 天剩余额度预估。

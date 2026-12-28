@@ -22,10 +22,13 @@
 - [x] 到期时间同步与快到期提醒（对接 CPR `/api/admin/accounts/personal-info` 的 `expiresAt` / `willRenew`，支持后台空闲低频增量同步 + 手动 `POST api/subscriptions/sync`）
 - [x] 顶部全池 7 天剩余额度预估与账户行 5h/7d 进度展示（解析 CPR `quota.windows` 与 `usage.costs`，支持已用 > 3% 时按费用反推总额度）
 
-## 规划中 · Phase 3：独立「生命周期」页 + 终身产出 + 旧数据迁移
+## 已完成 · Phase 3：独立「生命周期」页 + 终身产出 + 旧数据迁移
 
-- [ ] 顶部新增第 5 个 Tab「生命周期」（全量账号含已删号永久归档、套餐演进 `Free→Plus→Pro`、全过程比例时间条、备注/批次、手工补录）
-- [ ] 单账号终身总产出累计（`迁入前基线 + CPR 累计产出 USD / Token / 请求数`），删号永久留存
-- [ ] `sub2api-z` / `account-monitor` 一键导出脚本 + 插件内可视化迁移导入（按 `upstream_account_id` / `email` 匹配，已删老账号自动落归档）
-- [ ] 全量快照导出/导入（配合 CPR 官方 `.sql.gz` 备份实现双保险服务器迁移）
-- [ ] 绑定新的远程 Git 仓库地址（待用户提供仓库 URL）
+- [x] 顶部新增第 5 个 Tab「生命周期」（全量账号含已删号永久归档、套餐演进 `Free→Plus→Pro`、全过程比例时间条、备注/批次/月费、手工补录套餐阶段、事件时间线）
+- [x] 单账号终身总产出累计（`迁入前基线 + max(CPR 接口产出, observer 实时完成累加)`），删号自动归档永久留存
+- [x] `scripts/export_from_sub2api.py` 零依赖导出脚本 + 插件内可视化迁移导入（`POST api/migration/preview` & `import`，按 `upstream_account_id` / `email` 自动匹配 CPR 账号，已删老号自动落归档）
+- [x] 全量快照导出/导入（`GET api/snapshot/export` & `POST api/snapshot/import`，配合 CPR 官方 `.sql.gz` 备份实现双保险服务器迁移）
+
+## 待办
+
+- [ ] 绑定新的远程 Git 仓库地址（待用户提供仓库 URL）并在含 Rust 环境或 GitHub Actions 完成双架构编译、单测与完整 RPC 回归验证

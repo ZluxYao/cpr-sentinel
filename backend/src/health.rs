@@ -870,6 +870,54 @@ impl HealthStore {
         }
         out
     }
+
+    pub fn record_of(&self, account_id: &str) -> Option<&AccountHealthRecord> {
+        let shard = shard_of(account_id);
+        self.shards[shard].entries.get(account_id)
+    }
+
+    pub fn export_all(&self) -> BTreeMap<String, AccountHealthRecord> {
+        let mut out = BTreeMap::new();
+        for bucket in &self.shards {
+            for (k, v) in &bucket.entries {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+
+    pub async fn upsert_records(
+        &mut self,
+        host: &HostClient,
+        records: BTreeMap<String, AccountHealthRecord>,
+    ) -> Result<(), PluginFault> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        self.load(host).await?;
+        for (account_id, mut incoming) in records {
+            let shard = shard_of(&account_id);
+            let bucket = &mut self.shards[shard];
+            if incoming.runs.len() > MAX_RUNS {
+                let cut = incoming.runs.len() - MAX_RUNS;
+                incoming.runs.drain(..cut);
+            }
+            for bars in incoming.bars.values_mut() {
+                if bars.len() > MAX_BARS {
+                    let cut = bars.len() - MAX_BARS;
+                    bars.drain(..cut);
+                }
+            }
+            bucket.entries.insert(account_id, incoming);
+            bucket.dirty = true;
+            if self.index.shards.insert(shard) {
+                self.index_dirty = true;
+            }
+        }
+        self.save_dirty(host).await?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

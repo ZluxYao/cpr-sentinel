@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, History, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -10,6 +10,7 @@ import { ZPagination } from '@codex-proxy/ui/pagination'
 import ViewportDialog from './components/ViewportDialog.vue'
 import Observations from './components/Observations.vue'
 import HealthCell from './components/HealthCell.vue'
+import LifecycleView from './components/LifecycleView.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import { planLabel, planStyle } from './plans'
 import { normalGroups } from './schedules'
@@ -31,7 +32,12 @@ const accountsLoading = ref(false), accountsReady = ref(false), accountsError = 
 const progressError = ref('')
 // Which action is running, so only the control that started it shows a spinner.
 const pending = ref(''), scrolled = ref(false)
-const tabs = [{ key:'accounts', label:'账户检测', icon:Users }, { key:'settings', label:'参数配置', icon:Settings2 }, { key:'history', label:'检测历史', icon:History }, { key:'observations', label:'请求观测', icon:Radio }]
+const tabs = [{ key:'accounts', label:'账户检测', icon:Users }, { key:'lifecycle', label:'生命周期', icon:Layers }, { key:'settings', label:'参数配置', icon:Settings2 }, { key:'history', label:'检测历史', icon:History }, { key:'observations', label:'请求观测', icon:Radio }]
+const focusLifecycleId = ref<string | null>(null)
+function openLifecycleFor(accountId: string) {
+  focusLifecycleId.value = accountId
+  tab.value = 'lifecycle'
+}
 const tabIndex = computed(() => Math.max(0, tabs.findIndex(t => t.key === tab.value)))
 const accounts = ref<Account[]>([]), jobs = ref<Job[]>([]), config = ref<Config>(), banks = ref<Banks>()
 const healthAccounts = ref<Record<string, AccountHealthView>>({})
@@ -924,6 +930,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveGroup(row, normalTargets)" :loading="pending===`move:${row.id}:normal`" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">移回正常</ZButton>
               <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveGroup(row, degradedTargets)" :loading="pending===`move:${row.id}:degraded`" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移入降智</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
+              <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
             </div>
           </template>
         </ZTable>
@@ -939,6 +946,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         </div></Transition>
       </section>
     </div>
+
+    <LifecycleView v-else-if="tab==='lifecycle'" key="lifecycle" :focus-account-id="focusLifecycleId" @clear-focus="focusLifecycleId=null" @error="error=$event" @notice="notice=$event" @migrated="loadConfig(); loadAccounts(); loadHealth()" />
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"

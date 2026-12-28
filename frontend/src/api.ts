@@ -1,4 +1,4 @@
-import type { HealthSnapshot, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates } from './types'
+import type { HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -76,6 +76,13 @@ export const api = {
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),
+  lifecycle: () => request<LifecycleResponse>('GET', 'api/lifecycle'),
+  syncLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/sync', {}),
+  updateLifecycle: (patch: Record<string, unknown>) => request<{ profile: LifecycleProfileView }>('POST', 'api/lifecycle/update', patch),
+  previewMigration: (bundle: unknown) => request<MigrationPreview>('POST', 'api/migration/preview', bundle),
+  importMigration: (bundle: unknown) => request<{ matchedActive: number; archivedOnly: number; importedCases: number }>('POST', 'api/migration/import', bundle),
+  exportSnapshot: () => request<Record<string, unknown>>('GET', 'api/snapshot/export'),
+  importSnapshot: (snap: unknown) => request<{ restoredHealth: number; restoredLifecycle: number; configRevision: number }>('POST', 'api/snapshot/import', snap),
   bank: (operation: 'check' | 'apply' | 'rollback' | 'builtin') => request<Banks>('POST', `api/banks/${operation}`, {}),
 }
 export const date = (value: number | string | null | undefined) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'

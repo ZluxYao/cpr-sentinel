@@ -68,6 +68,59 @@ export interface HealthSnapshot {
   revision: number
   accounts: Record<string, AccountHealthView>
 }
+export type LifecycleStage = 'active' | 'archived'
+export interface PlanStep { plan: string; at: number; source: string; note?: string }
+export interface LifecycleEvent { at: number; kind: string; title: string; detail?: string }
+export interface LifetimeOutput {
+  migratedUsd: number; migratedTokens: number; migratedRequests: number
+  cprUsd: number; cprTokens: number; cprRequests: number
+  observedUsd: number; observedTokens: number; observedRequests: number
+}
+export interface LifecycleProfileView {
+  id: string
+  cprAccountId?: string | null
+  upstreamAccountId?: string | null
+  email?: string | null
+  accountName: string
+  provider: string
+  stage: LifecycleStage
+  currentPlan: string
+  planHistory: PlanStep[]
+  firstSeenAt: number
+  lastSeenAt: number
+  archivedAt?: number | null
+  archiveReason?: string
+  sourceBatch?: string
+  notes?: string
+  monthlyCost?: number | null
+  monthlyCostCurrency: string
+  subscriptionExpiresAt?: string | null
+  subscriptionWillRenew?: boolean | null
+  output: LifetimeOutput
+  segments: TimelineSegment[]
+  events: LifecycleEvent[]
+  totalUsd: number
+  cprUsd: number
+  totalTokens: number
+  totalRequests: number
+  totalNormalMs: number
+  totalDegradedMs: number
+  normalRatio?: number | null
+  switchCount: number
+}
+export interface LifecycleResponse {
+  profiles: LifecycleProfileView[]
+  summary: {
+    total: number; active: number; archived: number
+    totalOutputUsd: number; totalTokens: number; totalRequests: number
+    avgNormalRatio?: number | null
+  }
+}
+export interface MigrationPreview {
+  totalAccounts: number; matchedActive: number; archivedOnly: number
+  probeCasesCount: number; totalMigratedUsd: number
+  samples: { email?: string | null; accountName: string; upstreamAccountId?: string | null; matchedCprId?: string | null; migratedUsd: number; plan?: string | null }[]
+}
 // requestModel is the fingerprint model; probeModel is used by audio, top_p, and question-bank defaults.
 export const detectionModel = (config: DetectionConfig, method: DetectionMethod) =>
   method === 'fingerprint' ? config.requestModel : (config.probeModel?.trim() || 'gpt-6.3-astra')
