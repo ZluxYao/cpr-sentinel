@@ -36,7 +36,9 @@ export interface NamingConfig {
   tiers: Record<string, NamingTier>
 }
 export interface QuotaEstimateConfig {
-  enabled: boolean; expiryWarnDays: number; estimateFromUsage: boolean; planQuota: Record<string, number>
+  enabled: boolean; expiryWarnDays: number; estimateFromUsage: boolean
+  useLimit?: boolean; countBy?: 'verdict' | 'group'
+  planQuota: Record<string, number>
 }
 export interface ProbeBar {
   at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string

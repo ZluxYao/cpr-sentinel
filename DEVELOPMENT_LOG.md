@@ -1,5 +1,31 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 顶部额度统计条、默认单题探针、手动隔离联动与全量代码/UI 排查修复
+
+- **需求**：
+  1. 将 `糖果推理`（包含 `21` 即对）与 `tibo探针`（`True` 即对）完整内置并默认只启用 1 道题（`tibo探针` 启用、`糖果推理` 停用可随时开启），减少单次检测消耗。
+  2. 明确并打通账户主表的「移隔离 / 回正常」手动隔离入口与后台状态联动。
+  3. 在账户检测页顶部补齐 `付费账号 / 正常 Plus / 正常 Pro / 降智 Plus / 降智 Pro / 不限最大额度 / 按限制最大额度 / 剩余可用（不限）/ 剩余可用（按限制）` 汇总统计条及点击分布浮层。
+  4. 全面排查并修复前后端隐患与截图中发现的 UI 截断/换行问题。
+- **改动**：
+  - 后端：
+    - `backend/src/probe.rs`：新增精确 `TIBO_PROMPT` 与 `CANDY_PROMPT`；`default_probe_cases()` 内置 `tibo探针`（默认启用，`Contains` 不区分 ASCII 大小写匹配 `True`）和 `糖果推理`（默认停用，`Number` 匹配 `21`）；更新对应单元测试。
+    - `backend/src/health.rs`：`QuotaEstimateConfig` 新增 `use_limit`（默认 `true`）与 `count_by`（`verdict`/`group`，默认 `verdict`）及校验；`HealthStore` 新增 `set_manual_phase()`，手动移入隔离/移回正常时同步更新 `recovery.phase` 并递增 `revision`。
+    - `backend/src/lifecycle.rs`：修复两处 `&profile.archive_reason.clone()` 传入 `impl Into<String>` 的 Rust 编译错误（`&String` 未实现 `Into<String>`）；修复 `sync_accounts` 中 `segs.len() > MAX_SEGMENTS` 时反复标脏的问题；新增 `record_manual_event()` 记录手动隔离/恢复事件。
+    - `backend/src/host.rs`：`DetectionMethod::Probe` 允许在 `output_limit` 且已输出有效正文时接纳回答，避免糖果题推理过长被误判失败。
+    - `backend/src/manager.rs`：`move_accounts` / `move_account_group` 改为 `&mut self`，移组成功后调用 `after_manual_move` 同步 `HealthStore`、`LifecycleStore` 及三态自动改名；修复毕业回归正常时未同步更新任务文案及回退至 `normal_groups` 时未清理 `Origins` 的问题。
+  - 前端：
+    - `frontend/src/components/QuotaSummaryStrip.vue`、`frontend/src/types.ts`、`frontend/src/components/Settings.vue`：新增顶部单行「付费账号与 7 天额度统计条」（含点击展开套餐/分组分布浮层与快捷筛选），在「题库与时间线 → 额度统计条与到期提醒」补齐 `按限制计算可用额度` 与 `正常/降智划分方式` 配置。
+    - `frontend/src/components/HealthCell.vue`、`frontend/src/App.vue`、`frontend/src/style.css`：
+      - 修复 30 格色条与复活观察胶囊右侧截断（色条改整数 `3px` 宽 + `52px` 标签宽 + `8px` 间距，总宽 `208px`，1180px 窄屏桌面实测留白 `44px`；观察胶囊精简文案并允许安全折行）。
+      - 修复仅同步过到期时间但从未检测的账号误显示「全部正常」的缺陷（新增 `hasHealthSignal` 判断与 `已移入隔离` / `尚未检测` 明确状态）。
+      - 操作列精简为单行 `检测 | 回正常/回原组 | 移隔离 | 报告 | 档案`（`flex-wrap: nowrap`，零换行）；「移隔离」始终可见，未配置降智隔离分组时点击直接引导至「参数配置 → 降智处理」；移组后立即刷新 `loadHealth()`。
+      - 修复 `确认降智` 概览卡与结果筛选仅读 `jobs` 忽略 `HealthStore` 的口径不一致问题；修复移动端（390×780）「生命周期」页 `累计总产出` KPI 卡片标题与金额重叠；弹窗背景强制使用不透明 `var(--surface)`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过；`node scripts/api_smoke.mjs` 通过。
+  - 浏览器模拟实测（1440×900 桌面端、1180×860 窄屏桌面端、390×780 移动端）：验证了 1440px 下顶部 11 项额度统计条单行排布、`付费账号` 浮层展开与 `Escape` 关闭、30 格色条与观察胶囊零截断、未测号正确显示「尚未检测」、操作列全行单行对齐、点击「移隔离」实时更新分组/状态/顶部统计、`确认降智` 概览卡计数与点击筛选联动、移动端 `账户检测` 与 `生命周期` 4 卡零重叠且列表全宽显示，零控制台报错与失败请求。
+- **未验证项 / 限制**：当前本机无 Rust 工具链，Rust 编译/单测/Clippy 及真实 CPR 宿主运行待在含 Rust 环境或 GitHub Actions 验证；1180px 窄屏桌面下表格总宽 `1256px` 超过容器 `1101.5px` 时需横向滚动查看「检测时间」列（属表格最小可读列宽约束）。
+
 ## 2026-12-29 (Asia/Shanghai) — Phase 3：独立生命周期页、终身产出、删号归档与旧数据迁移
 
 - **需求**：新增独立「生命周期」Tab 页，永久保留所有账号（含已从 CPR 删除的淘汰账号）的套餐演进（`Free → Plus → Pro`）、正常/降智全过程比例时间条与终身总产出（USD / Token / 请求数）；提供 `sub2api-z` / `account-monitor` 旧数据导出脚本与插件内可视化迁移导入，以及跨服迁移用的全量快照导出/恢复。

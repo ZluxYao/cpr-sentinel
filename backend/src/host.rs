@@ -1023,7 +1023,7 @@ pub async fn execute(
         });
     }
     if method == DetectionMethod::Probe
-        && kind == "completed"
+        && matches!(kind, "completed" | "output_limit")
         && !matches!(&result, Ok(Err(_)))
         && !progress.is_cancelled(&job.id)
         && let Some(text) = response.text()

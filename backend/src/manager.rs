@@ -1173,7 +1173,7 @@ impl Manager {
     /// Each batch has one destination. For original groups, verify every
     /// account against its own saved memberships before sending the batch.
     pub async fn move_accounts(
-        &self,
+        &mut self,
         host: &HostClient,
         ids: &[String],
         destination: Destination,
@@ -1220,7 +1220,7 @@ impl Manager {
         if eligible.is_empty() {
             return Ok(vec![]);
         }
-        Self::write_groups(
+        let moved = Self::write_groups(
             host,
             &self.control.config,
             eligible,
@@ -1228,11 +1228,13 @@ impl Manager {
             destination,
             true,
         )
-        .await
+        .await?;
+        self.after_manual_move(host, &moved, destination).await;
+        Ok(moved)
     }
 
     pub async fn move_account_group(
-        &self,
+        &mut self,
         host: &HostClient,
         account_id: &str,
         destination: Destination,
@@ -1258,7 +1260,56 @@ impl Manager {
             false,
         )
         .await?;
+        self.after_manual_move(host, &[account_id.to_owned()], destination)
+            .await;
         Ok(true)
+    }
+
+    async fn after_manual_move(
+        &mut self,
+        host: &HostClient,
+        moved_ids: &[String],
+        destination: Destination,
+    ) {
+        if moved_ids.is_empty() {
+            return;
+        }
+        let (phase, kind, title) = match destination {
+            Destination::Degraded => (
+                crate::health::LifecyclePhase::Degraded,
+                "degraded",
+                "手动移入降智隔离",
+            ),
+            Destination::Normal => (
+                crate::health::LifecyclePhase::Normal,
+                "restored",
+                "手动移回正常分组",
+            ),
+            Destination::Original => (
+                crate::health::LifecyclePhase::Normal,
+                "restored",
+                "手动移回原分组",
+            ),
+            Destination::Pending => return,
+        };
+        let ts = now();
+        if self
+            .health
+            .set_manual_phase(host, moved_ids, phase, ts)
+            .await
+            .is_ok()
+        {
+            self.progress.set_health_revision(self.health.revision());
+        }
+        for id in moved_ids {
+            let _ = self
+                .lifecycle
+                .record_manual_event(host, id, kind, title, "", ts)
+                .await;
+            if self.control.config.naming.enabled {
+                let _ = self.rename_single_account(host, id).await;
+            }
+        }
     }
 
     async fn write_groups(
@@ -2345,7 +2396,7 @@ impl Manager {
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
-            self.on_job_completed(host, &done).await?;
+            self.on_job_completed(host, i, &done).await?;
         }
         Ok(())
     }
@@ -2423,12 +2474,17 @@ impl Manager {
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
-            self.on_job_completed(host, &done).await?;
+            self.on_job_completed(host, i, &done).await?;
         }
         Ok(())
     }
 
-    async fn on_job_completed(&mut self, host: &HostClient, done: &Job) -> Result<(), PluginFault> {
+    async fn on_job_completed(
+        &mut self,
+        host: &HostClient,
+        job_index: usize,
+        done: &Job,
+    ) -> Result<(), PluginFault> {
         let outcome = self
             .health
             .record_job(host, done, &self.control.config.recovery, now())
@@ -2451,6 +2507,12 @@ impl Manager {
             if recovery.auto_restore_group {
                 let _ = self.restore_graduated_group(host, &done.account_id).await;
             }
+            if let Some((j, _)) = self.jobs.get_mut(job_index)
+                && j.id == done.id
+            {
+                j.message = "未降智（已满观察期，自动回归正常）".into();
+                let _ = self.save_probe_job(host, job_index).await;
+            }
         }
         if self.control.config.naming.enabled
             && !matches!(outcome, crate::health::RecoveryOutcome::Unchanged)
@@ -2467,20 +2529,20 @@ impl Manager {
     ) -> Result<(), PluginFault> {
         let cfg = &self.control.config;
         let current = host::account_groups(host, account_id).await?;
-        if cfg.restore_original {
-            let mut origins = Origins::load(host, std::iter::once(account_id)).await?;
-            if let Some(orig) = origins.get(account_id, &current).map(|g| g.to_vec()) {
-                host::admin(
-                    host,
-                    "POST",
-                    "/api/admin/accounts/batch-update",
-                    Some(json!({"accountIds": [account_id], "groupIds": orig})),
-                )
-                .await?;
-                origins.finish(account_id, true);
-                origins.save(host).await?;
-                return Ok(());
-            }
+        let mut origins = Origins::load(host, std::iter::once(account_id)).await?;
+        if cfg.restore_original
+            && let Some(orig) = origins.get(account_id, &current).map(|g| g.to_vec())
+        {
+            host::admin(
+                host,
+                "POST",
+                "/api/admin/accounts/batch-update",
+                Some(json!({"accountIds": [account_id], "groupIds": orig})),
+            )
+            .await?;
+            origins.finish(account_id, true);
+            origins.save(host).await?;
+            return Ok(());
         }
         let normal = cfg.normal_groups();
         if !normal.is_empty() {
@@ -2491,6 +2553,8 @@ impl Manager {
                 Some(json!({"accountIds": [account_id], "groupIds": normal})),
             )
             .await?;
+            origins.finish(account_id, true);
+            origins.save(host).await?;
         }
         Ok(())
     }

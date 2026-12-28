@@ -69,7 +69,7 @@
 .skeleton.wide { width: 6em; }
 
 /* ---------- Overview tiles ---------- */
-.overview{display:grid;grid-template-columns:repeat(3,minmax(130px,1fr)) minmax(168px,1.15fr) minmax(172px,1.15fr) minmax(220px,1.45fr);gap:12px;margin-bottom:16px}
+.overview{display:grid;grid-template-columns:repeat(3,minmax(130px,1fr)) minmax(190px,1.25fr) minmax(240px,1.5fr);gap:12px;margin-bottom:16px}
 .overview-history{grid-template-columns:repeat(4,minmax(0,1fr))}
 .ov-tile {
   display: flex; flex-direction: column; align-items: stretch; gap: 6px;
@@ -140,8 +140,8 @@
   background: linear-gradient(#a8adb7, #858b96);
 }
 :root[data-theme=dark] :is(.list-panel, .rpt-who) .avatar { background: linear-gradient(#73767e, #55585f); }
-.row-actions { flex-wrap: wrap; }
-.row-actions > button { padding-inline: 10px; }
+.row-actions { flex-wrap: nowrap; }
+.row-actions > button { padding-inline: 8px; white-space: nowrap; }
 .row-actions button:not(:disabled):first-child { color: var(--accent-text); background: var(--accent-tint); box-shadow: none; }
 .row-actions button:not(:disabled):first-child:hover { background: var(--accent-tint-strong); }
 /* Unavailable row actions keep their place but drop the button shape. */
@@ -232,6 +232,7 @@
 }
 .z-modal-panel[aria-modal] {
   max-height: calc(100dvh - var(--visible-top, 0px) - var(--visible-bottom, 0px) - 2 * var(--dialog-gutter));
+  background: var(--surface) !important;
 }
 @media (min-width: 640px) { [role=presentation]:has(> .z-modal-panel) { --dialog-gutter: 24px; } }
 
@@ -342,13 +343,12 @@
 @media(max-width:1280px){
   .overview{grid-template-columns:repeat(6,minmax(0,1fr))}
   .overview>.ov-filter{grid-column:span 2}
-  .overview>.ov-status{grid-column:span 2}
+  .overview>.ov-status{grid-column:span 3}
   .overview-history>.ov-filter{grid-column:auto}
   .overview-history{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 @media(max-width:960px){
-  .overview>.ov-status{grid-column:span 3}
-  .overview>.ov-status:last-child{grid-column:1/-1}
+  .overview>.ov-status{grid-column:1/-1}
 }
 @media(max-width:760px){
   .overview>.ov-status{grid-column:1/-1}
@@ -427,6 +427,8 @@
 }
 @media(max-width: 500px) {
   .ov-status { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 8px; }
+  .overview-history .ov-status { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+  .overview-history .ov-status .ov-value { justify-content: flex-start; font-size: 20px; }
   .ov-status .ov-value { justify-content: flex-end; font-size: 16px; }
   .ov-status .ov-foot { grid-column: 1 / -1; }
   .ov-status .ov-head .pill { margin-left: 0; padding: 0 6px; }

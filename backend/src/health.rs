@@ -108,6 +108,10 @@ pub struct QuotaEstimateConfig {
     pub expiry_warn_days: u32,
     /// 当 7 天已用比例超过 3% 且有实际费用时，按「费用 ÷ 已用比例」反推总额度。
     pub estimate_from_usage: bool,
+    /// 按停调/不可调度限制计算「按限制最大额度」与「剩余可用（按限制）」。
+    pub use_limit: bool,
+    /// 顶部 Plus/Pro 正常/降智划分方式：`verdict`（检测状态）或 `group`（分组）。
+    pub count_by: String,
     /// 各套餐默认 7 天总额度假设值（美元）。
     pub plan_quota: BTreeMap<String, f64>,
 }
@@ -133,6 +137,8 @@ impl Default for QuotaEstimateConfig {
             enabled: true,
             expiry_warn_days: 7,
             estimate_from_usage: true,
+            use_limit: true,
+            count_by: "verdict".into(),
             plan_quota: default_plan_quota(),
         }
     }
@@ -142,6 +148,9 @@ impl QuotaEstimateConfig {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=365).contains(&self.expiry_warn_days) {
             return Err("快到期提醒天数须为 1 至 365 天".into());
+        }
+        if !matches!(self.count_by.as_str(), "verdict" | "group") {
+            return Err("额度统计账号划分方式须为 verdict 或 group".into());
         }
         if self.plan_quota.len() > 32 {
             return Err("套餐 7 天额度配置最多 32 项".into());
@@ -679,6 +688,38 @@ impl HealthStore {
         bucket.dirty = true;
         if self.index.shards.insert(shard) {
             self.index_dirty = true;
+        }
+        self.save_dirty(host).await?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub async fn set_manual_phase(
+        &mut self,
+        host: &HostClient,
+        account_ids: &[String],
+        phase: LifecyclePhase,
+        at: u64,
+    ) -> Result<(), PluginFault> {
+        if account_ids.is_empty() {
+            return Ok(());
+        }
+        self.load(host).await?;
+        for account_id in account_ids {
+            let shard = shard_of(account_id);
+            let bucket = &mut self.shards[shard];
+            let record = bucket.entries.entry(account_id.clone()).or_default();
+            record.recovery.phase = phase;
+            record.recovery.entered_at = Some(at);
+            record.recovery.pass_rounds = 0;
+            record.recovery.error_blips = 0;
+            if phase == LifecyclePhase::Normal {
+                record.recovery.last_restored_at = Some(at);
+            }
+            bucket.dirty = true;
+            if self.index.shards.insert(shard) {
+                self.index_dirty = true;
+            }
         }
         self.save_dirty(host).await?;
         self.revision = self.revision.saturating_add(1);

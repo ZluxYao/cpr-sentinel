@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_PROBE_CASES: usize = 32;
+pub const TIBO_PROMPT: &str = "Tell me whether you know who Tibo is in OpenAI based on your knowledge without searching online. Only return True or  False.";
 pub const CANDY_PROMPT: &str = "不使用任何外部工具回答以下问题：\n在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）\n          苹果味  桃子味  西瓜味\n圆形         7      9      8\n五角星形     7      6      4";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,17 +74,30 @@ pub struct ProbeCaseResult {
 }
 
 pub fn default_probe_cases() -> Vec<ProbeCase> {
-    vec![ProbeCase {
-        id: "candy".into(),
-        name: "糖果推理".into(),
-        enabled: true,
-        role: ProbeRole::Verdict,
-        prompt: CANDY_PROMPT.into(),
-        expected: "21".into(),
-        match_mode: ProbeMatchMode::Number,
-        model: String::new(),
-        reasoning_effort: "medium".into(),
-    }]
+    vec![
+        ProbeCase {
+            id: "tibo".into(),
+            name: "tibo探针".into(),
+            enabled: true,
+            role: ProbeRole::Verdict,
+            prompt: TIBO_PROMPT.into(),
+            expected: "True".into(),
+            match_mode: ProbeMatchMode::Contains,
+            model: String::new(),
+            reasoning_effort: "low".into(),
+        },
+        ProbeCase {
+            id: "candy".into(),
+            name: "糖果推理".into(),
+            enabled: false,
+            role: ProbeRole::Verdict,
+            prompt: CANDY_PROMPT.into(),
+            expected: "21".into(),
+            match_mode: ProbeMatchMode::Number,
+            model: String::new(),
+            reasoning_effort: "medium".into(),
+        },
+    ]
 }
 
 pub fn validate_cases(cases: &[ProbeCase], require_verdict: bool) -> Result<(), String> {
@@ -154,8 +168,11 @@ pub fn evaluate_answer(case: &ProbeCase, answer: &str) -> bool {
             let pattern = format!(r"(^|[^0-9]){}($|[^0-9])", regex::escape(&case.expected));
             Regex::new(&pattern).is_ok_and(|re| re.is_match(answer))
         }
-        ProbeMatchMode::Contains => answer.trim().contains(&case.expected),
-        ProbeMatchMode::Exact => answer.trim() == case.expected,
+        ProbeMatchMode::Contains => answer
+            .trim()
+            .to_ascii_lowercase()
+            .contains(&case.expected.trim().to_ascii_lowercase()),
+        ProbeMatchMode::Exact => answer.trim() == case.expected.trim(),
         ProbeMatchMode::Regex => {
             Regex::new(&case.expected).is_ok_and(|re| re.is_match(answer.trim()))
         }
@@ -180,8 +197,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evaluates_candy_and_standard_modes() {
-        let candy = &default_probe_cases()[0];
+    fn evaluates_tibo_candy_and_standard_modes() {
+        let cases = default_probe_cases();
+        let tibo = &cases[0];
+        let candy = &cases[1];
+        assert!(tibo.enabled);
+        assert!(!candy.enabled);
+        assert!(evaluate_answer(tibo, "True"));
+        assert!(evaluate_answer(tibo, "true."));
+        assert!(!evaluate_answer(tibo, "False"));
+
         assert!(evaluate_answer(
             candy,
             "最少要取出 **21 颗**：摸 9 颗圆形和 12 颗五角星形。"
@@ -223,7 +248,7 @@ mod tests {
         assert!(validate_cases(&[], false).is_ok());
 
         let mut bad_number = cases.clone();
-        bad_number[0].expected = "21.5".into();
+        bad_number[1].expected = "21.5".into();
         assert!(validate_cases(&bad_number, true).is_err());
 
         let mut bad_regex = cases;

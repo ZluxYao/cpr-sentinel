@@ -608,7 +608,11 @@ impl LifecycleStore {
                 changed = true;
             }
             if let Some(hrec) = health.record_of(&acct.id) {
-                let (segs, _) = project_timeline(&hrec.runs, timeline_cfg);
+                let (mut segs, _) = project_timeline(&hrec.runs, timeline_cfg);
+                if segs.len() > MAX_SEGMENTS {
+                    let cut = segs.len() - MAX_SEGMENTS;
+                    segs.drain(..cut);
+                }
                 if !segs.is_empty() && segs != profile.segments {
                     profile.set_segments(segs);
                     changed = true;
@@ -645,11 +649,12 @@ impl LifecycleStore {
                     if profile.archive_reason.is_empty() {
                         profile.archive_reason = "已从 CPR 删除".into();
                     }
+                    let reason = profile.archive_reason.clone();
                     profile.push_event(
                         now_ms,
                         "archived",
                         "账号已从 CPR 移除，自动永久归档",
-                        &profile.archive_reason.clone(),
+                        reason,
                     );
                     bucket.dirty = true;
                     if self.index.shards.insert(shard_idx) {
@@ -657,6 +662,42 @@ impl LifecycleStore {
                     }
                 }
             }
+        }
+        self.save_dirty(host).await
+    }
+
+    pub async fn record_manual_event(
+        &mut self,
+        host: &HostClient,
+        cpr_account_id: &str,
+        kind: &str,
+        title: &str,
+        detail: &str,
+        at: u64,
+    ) -> Result<(), PluginFault> {
+        self.load(host).await?;
+        let key = self
+            .find_key_by_identity(Some(cpr_account_id), None, None)
+            .unwrap_or_else(|| cpr_account_id.to_owned());
+        let shard = shard_of(&key);
+        let bucket = &mut self.shards[shard];
+        let profile = bucket.entries.entry(key.clone()).or_insert_with(|| LifecycleProfile {
+            id: key.clone(),
+            cpr_account_id: Some(cpr_account_id.to_owned()),
+            account_name: cpr_account_id.to_owned(),
+            provider: "openai".into(),
+            stage: LifecycleStage::Active,
+            current_plan: "unknown".into(),
+            first_seen_at: at,
+            last_seen_at: at,
+            monthly_cost_currency: default_currency(),
+            ..Default::default()
+        });
+        profile.push_event(at, kind, title, detail);
+        profile.last_seen_at = profile.last_seen_at.max(at);
+        bucket.dirty = true;
+        if self.index.shards.insert(shard) {
+            self.index_dirty = true;
         }
         self.save_dirty(host).await
     }
@@ -768,7 +809,8 @@ impl LifecycleStore {
             match stage {
                 LifecycleStage::Archived => {
                     profile.archived_at = Some(now_ms);
-                    profile.push_event(now_ms, "archived", "手动归档档案", &profile.archive_reason.clone());
+                    let reason = profile.archive_reason.clone();
+                    profile.push_event(now_ms, "archived", "手动归档档案", reason);
                 }
                 LifecycleStage::Active => {
                     profile.archived_at = None;

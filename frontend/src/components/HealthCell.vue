@@ -30,16 +30,18 @@ const recoveryProgress = computed(() => {
   const minRounds = props.minPassRounds ?? 3
   const elapsed = formatDuration(rec.enteredAt, props.now)
   const blips = rec.errorBlips > 0 ? ` · 容错${rec.errorBlips}` : ''
-  return `已观察 ${elapsed}/${targetH}小时 · 通过 ${rec.passRounds}/${minRounds} 轮${blips}`
+  return `观察 ${elapsed}/${targetH}h · ${rec.passRounds}/${minRounds}轮${blips}`
 })
 
 const headline = computed(() => {
   const h = props.health
   if (recovering.value) return { text: '复活观察中', cls: 'tone-info' }
   if (h.currentState === 'degraded') return { text: '已降智', cls: 'tone-danger' }
+  if (h.recovery?.phase === 'degraded') return { text: '已移入隔离', cls: 'tone-danger' }
   if (h.pending?.state === 'degraded') {
     return { text: `偶发观察 (${h.pending.count}/${h.pending.need})`, cls: 'tone-warning' }
   }
+  if (h.currentState === 'unknown') return { text: '尚未检测', cls: 'tone-muted' }
   if (h.suiteTotal && h.suitePassed != null && h.suitePassed < h.suiteTotal) {
     return { text: '部分异常', cls: 'tone-warning' }
   }
@@ -98,7 +100,7 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <span v-if="subline" class="hc-sub">{{ subline }}</span>
     </div>
     <div v-if="recoveryProgress" class="hc-recovery tabular">{{ recoveryProgress }}</div>
-    <dl class="hc-metrics">
+    <dl v-if="health.currentState !== 'unknown'" class="hc-metrics">
       <div>
         <dt>状态时长</dt>
         <dd class="tabular" :class="health.currentState === 'degraded' ? 'tone-danger' : 'tone-success'">{{ stateDurationText }}</dd>
@@ -133,13 +135,14 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 240px;
+  min-width: 0;
+  max-width: 100%;
   line-height: 1.3;
 }
 .hc-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .hc-title {
@@ -150,14 +153,18 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 .hc-title.tone-danger, .hc-metrics dd.tone-danger { color: #dc2626; }
 .hc-title.tone-warning { color: #d97706; }
 .hc-title.tone-info { color: #0284c7; }
+.hc-title.tone-muted { color: var(--label-3, #64748b); font-weight: 500; }
 .hc-recovery {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: #0369a1;
   background: rgba(14, 165, 233, 0.12);
   padding: 2px 7px;
   border-radius: 6px;
   width: fit-content;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .hc-sub {
   font-size: 11.5px;
@@ -173,10 +180,10 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 .hc-metrics > div {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .hc-metrics dt {
-  width: 56px;
+  width: 52px;
   flex-shrink: 0;
   color: var(--c-muted, #64748b);
   font-weight: 400;
@@ -201,14 +208,16 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   flex-direction: column;
   gap: 3px;
   margin-top: 2px;
+  max-width: 100%;
 }
 .hc-bar-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  max-width: 100%;
 }
 .hc-bar-label {
-  width: 56px;
+  width: 52px;
   flex-shrink: 0;
   font-size: 11.5px;
   color: var(--c-muted, #64748b);
@@ -221,12 +230,13 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   align-items: center;
   gap: 2px;
   flex-wrap: nowrap;
+  min-width: 0;
 }
 .hc-pill {
   display: inline-block;
-  width: 3.5px;
+  width: 3px;
   height: 13px;
-  border-radius: 2px;
+  border-radius: 1.5px;
   flex-shrink: 0;
   transition: transform 0.12s ease;
 }

@@ -11,6 +11,7 @@ import ViewportDialog from './components/ViewportDialog.vue'
 import Observations from './components/Observations.vue'
 import HealthCell from './components/HealthCell.vue'
 import LifecycleView from './components/LifecycleView.vue'
+import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import { planLabel, planStyle } from './plans'
 import { normalGroups } from './schedules'
@@ -43,19 +44,10 @@ const accounts = ref<Account[]>([]), jobs = ref<Job[]>([]), config = ref<Config>
 const healthAccounts = ref<Record<string, AccountHealthView>>({})
 const healthRevision = ref(-1)
 const healthOf = (a: Account) => healthAccounts.value[a.id]
-
-function normalizePlanKey(planType: string | null | undefined): string {
-  const raw = (planType || '').trim().toLowerCase()
-  if (!raw) return 'unknown'
-  if (raw.includes('500') || raw.includes('promax')) return 'pro500'
-  if (raw.includes('200')) return 'pro200'
-  if (raw.includes('100')) return 'pro100'
-  if (raw.includes('pro')) return 'pro'
-  if (raw.includes('plus')) return 'plus'
-  if (raw.includes('team') || raw.includes('business')) return 'team'
-  if (raw === 'go' || raw.includes('chatgpt_go')) return 'go'
-  if (raw.includes('free')) return 'free'
-  return raw
+const hasHealthSignal = (a: Account) => {
+  const h = healthOf(a)
+  if (!h) return false
+  return h.currentState !== 'unknown' || h.bars.length > 0 || (h.recovery?.phase != null && h.recovery.phase !== 'normal')
 }
 
 function expiryInfo(a: Account) {
@@ -76,38 +68,17 @@ function quotaTone(used: number): string {
   return used >= 95 ? 'danger' : used >= 75 ? 'warning' : 'success'
 }
 
-const quotaSummary = computed(() => {
-  const qe = config.value?.quotaEstimate
-  if (qe && !qe.enabled) return null
-  const planQuota = qe?.planQuota ?? { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 }
-  const estimateFromUsage = qe?.estimateFromUsage ?? true
-  const warnDays = qe?.expiryWarnDays ?? 7
-  let remainingUsd = 0
-  let counted = 0
-  let expiringSoon = 0
-  let recoveringCount = 0
-  for (const a of accounts.value) {
-    if (!a.supported) continue
-    const h = healthOf(a)
-    if (h?.recovery?.phase === 'recovering') recoveringCount++
-    const exp = expiryInfo(a)
-    if (exp && exp.days <= warnDays) expiringSoon++
-    if (!a.enabled) continue
-    const isDegraded = h ? h.currentState === 'degraded' || h.recovery?.phase === 'degraded' : resultCategory(latest.value.get(a.id)) === 'degraded'
-    if (isDegraded) continue
-    const key = normalizePlanKey(a.planType)
-    let maxUsd = planQuota[key] ?? 0
-    const used7d = a.quota7dUsed
-    if (estimateFromUsage && used7d != null && used7d > 3 && a.usageCostUsd != null && a.usageCostUsd > 0) {
-      maxUsd = a.usageCostUsd / (used7d / 100)
-    }
-    if (maxUsd <= 0) continue
-    const remShare = used7d == null ? 1 : Math.max(0, 1 - used7d / 100)
-    remainingUsd += maxUsd * remShare
-    counted++
-  }
-  return { remainingUsd, counted, expiringSoon, recoveringCount }
-})
+function applyStripFilter(payload: { plan?: string; result?: string }) {
+  plan.value = payload.plan ?? ''
+  resultFilter.value = payload.result ?? ''
+  queueOnly.value = false
+}
+
+function promptIsolateSetup() {
+  settingsSection.value = 'actions'
+  tab.value = 'settings'
+  notice.value = '请先在「降智处理 → 降智隔离分组」中选择一个隔离分组并保存，之后即可一键移入隔离。'
+}
 const allGroups = ref<Group[]>([])
 const settingsSection = ref('request')
 // Saving remounts the settings form. Keep the user's disclosure state.
@@ -132,6 +103,16 @@ const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), result
 const queueOnly = ref(false)
 const resultOptions = [{value:'',label:'全部检测结果'},{value:'degraded',label:'降智'},{value:'no_match',label:'未降智'},{value:'other',label:'其他'}]
 const resultCategory = (job?: Job) => job?.status === 'completed' && ['degraded','no_match'].includes(job.verdict) ? job.verdict : 'other'
+function accountResultCategory(a: Account): 'degraded' | 'no_match' | 'other' {
+  const j = jobOf(a)
+  if (j?.status === 'completed' && (j.verdict === 'degraded' || j.verdict === 'no_match')) return j.verdict
+  const h = healthOf(a)
+  if (h) {
+    if (h.currentState === 'degraded' || h.recovery?.phase === 'degraded') return 'degraded'
+    if (h.currentState === 'normal') return 'no_match'
+  }
+  return 'other'
+}
 const scheduleStates = ref<ScheduleStates>({})
 const historyPlan = ref('')
 const historyPlans = computed(() => {
@@ -156,13 +137,12 @@ const latest = computed(() => { const result = new Map<string, Job>(); for (cons
 const jobOf = (a: Account) => latest.value.get(a.id)
 const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
-  const j = jobOf(a)
   return (!plan.value || (a.planType || 'unknown') === plan.value)
     && (!state.value || (state.value === 'disabled' ? !a.enabled : a.enabled && a.status === state.value))
     && (!group.value || (group.value === '__ungrouped__' ? !a.groups.length : a.groups.some(g => g.id === group.value)))
     && (!search.value.trim() || `${a.name} ${a.email || ''} ${a.id}`.toLowerCase().includes(search.value.trim().toLowerCase()))
     && (!queueOnly.value || jobs.value.some(j => j.accountId === a.id && active(j)))
-    && (!resultFilter.value || (a.supported ? resultCategory(j) : 'other') === resultFilter.value)
+    && (!resultFilter.value || (a.supported ? accountResultCategory(a) : 'other') === resultFilter.value)
 }))
 const accountSort = ref<TableSort>()
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -211,9 +191,9 @@ const runningJobs = computed(() => jobs.value.filter(j => j.status === 'running'
 const queueBreakdown = computed(() => [['手动', manualJobs.value], ['定时', scheduledJobs.value], ['日志触发', triggeredJobs.value], ['被动触发', passiveJobs.value]].filter(([, n]) => n).map(([label, n]) => `${label} ${n}`).join(' · '))
 const detectable = computed(() => accounts.value.filter(a => a.enabled && a.supported).length)
 const disabledCount = computed(() => accounts.value.filter(a => !a.enabled).length)
-const degradedCount = computed(() => accounts.value.filter(a => a.supported && resultCategory(jobOf(a)) === 'degraded').length)
-const noMatchCount = computed(() => accounts.value.filter(a => a.supported && resultCategory(jobOf(a)) === 'no_match').length)
-const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a)).length)
+const degradedCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'degraded').length)
+const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
+const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a) && !hasHealthSignal(a)).length)
 const listMode = computed(() => queueOnly.value ? 'queue' : resultFilter.value === 'degraded' ? 'degraded' : resultFilter.value ? '' : 'all')
 const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || queueOnly.value))
 function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; queueOnly.value=false }
@@ -286,7 +266,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:215},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:152},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:120},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:92},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:274},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:148},{key:'actions',label:'操作',kind:'actions',width:248}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:210},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:146},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:112},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:88},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:264},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:128},{key:'actions',label:'操作',kind:'actions',width:264}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -662,7 +642,7 @@ const moveOptions = computed(() => {
     ? { group: 'original' as const, label: '全部移回原分组', target: [], hint: '按账户分别恢复原分组',
         rows: selectedAccounts.value.filter(a => canMoveGroup(a, a.originalGroupIds)) }
     : fixed('normal', '全部移回正常', normalTargets.value, '正常分组')
-  return [restore, fixed('degraded', '全部移入降智', degradedTargets.value, '降智目标分组')]
+  return [restore, fixed('degraded', '全部移入隔离', degradedTargets.value, '降智隔离分组')]
 })
 function openMove(group: MoveGroup, target: string[], candidates: Account[], single = false) {
   const rows = group === 'original' ? candidates.filter(a => a.originalGroupIds !== undefined) : candidates
@@ -711,6 +691,7 @@ async function moveSelected() {
       throw new Error(`${failure} 无法核对移组结果，请刷新账户后确认。${(e as Error).message}`)
     }
     const verified = new Set(rows.filter(a => updated.has(a.id) && inGroups(a, targets.get(a.id)!)).map(a => a.id))
+    void loadHealth()
     selected.value = selected.value.filter(id => !verified.has(id))
     const skipped = move.skipped + submitted - updated.size
     const actionText = move.group === 'original'
@@ -730,6 +711,7 @@ async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: s
   await action(async () => {
     const { moved } = await api.moveAccountGroup(a.id, group)
     await loadAccounts('verify')
+    await loadHealth()
     const name = a.email || a.name
     notice.value = moved ? `已将 ${name} 移入「${groupNames(ids)}」。` : `${name} 已在「${groupNames(ids)}」。`
   }, `move:${a.id}:${group}`)
@@ -785,6 +767,15 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         <TriangleAlert :size="15" /><span>定时计划已改用全局检测参数，确认降智后自动移组当前{{ config.autoMoveGroup ? '开启' : '关闭' }}。</span>
         <ZButton size="small" @click="settingsSection='actions'; tab='settings'">核对降智处理</ZButton>
       </div>
+      <QuotaSummaryStrip
+        v-if="config?.quotaEstimate?.enabled !== false"
+        :accounts="accounts"
+        :health-accounts="healthAccounts"
+        :latest-jobs="latest"
+        :config="config"
+        :now="clock"
+        @filter="applyStripFilter"
+      />
       <section class="overview" aria-label="账户概览" :aria-busy="firstLoad || undefined">
         <button type="button" class="ov-tile ov-filter tone-primary" :class="{ active: listMode==='all' }" :aria-pressed="listMode==='all'" :aria-label="`全部账户 ${accounts.length}`" aria-describedby="ov-all-foot" @click="resultFilter='';queueOnly=false">
           <span class="ov-head"><span class="ov-icon"><Users :size="15" /></span><span class="ov-label">全部账户</span></span>
@@ -801,11 +792,6 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <span class="ov-value tabular"><span v-if="firstLoad" class="skeleton" aria-hidden="true" /><template v-else>{{ degradedCount }}</template></span>
           <span id="ov-degraded-foot" class="ov-foot">未降智 {{ noMatchCount }} · 未检测 {{ untestedCount }}</span>
         </button>
-        <div v-if="quotaSummary" class="ov-tile ov-status quota-tile" :class="quotaSummary.expiringSoon ? 'tone-warning' : 'tone-success'">
-          <span class="ov-head"><span class="ov-icon"><Activity :size="15" /></span><span class="ov-label">7天剩余额度预估</span><span v-if="quotaSummary.recoveringCount" class="pill sm tone-info">观察中 {{ quotaSummary.recoveringCount }}</span></span>
-          <span class="ov-value tabular">${{ quotaSummary.remainingUsd.toFixed(1) }}</span>
-          <span class="ov-foot">统计 {{ quotaSummary.counted }} 个正常号<template v-if="quotaSummary.expiringSoon"> · <b class="text-warning">快到期 {{ quotaSummary.expiringSoon }}</b></template></span>
-        </div>
         <div class="ov-tile ov-status schedule-tile" :class="autoEnabled ? 'tone-success' : ''">
           <span class="ov-head"><span class="ov-icon"><CalendarClock :size="15" /></span><span class="ov-label">定时检测</span><span v-if="autoEnabled" class="pill dot tone-success">已开启</span></span>
           <span class="ov-value ov-text" :class="{ off: !autoEnabled }" :title="autoTitle"><span v-if="firstLoad" class="skeleton wide" aria-hidden="true" /><template v-else>{{ autoPeriod }}</template></span>
@@ -902,8 +888,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #status="{row}"><span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span></template>
           <template #result="{row}">
             <span v-if="!row.supported" class="cell-empty">暂不支持此提供方</span>
-            <div v-else-if="jobOf(row) || healthOf(row)" class="cell-stack">
-              <template v-if="jobOf(row) && (active(jobOf(row)) || !healthOf(row))">
+            <div v-else-if="jobOf(row) || hasHealthSignal(row)" class="cell-stack">
+              <template v-if="jobOf(row) && (active(jobOf(row)) || !hasHealthSignal(row))">
                 <div class="cell-line">
                   <span class="pill dot" :class="[`tone-${verdictTone(shownVerdict(jobOf(row)!))}`, { pulse: active(jobOf(row)) }]">{{ verdict(shownVerdict(jobOf(row)!)) }}</span>
                   <span v-if="(jobOf(row)!.detectionMethod ?? 'fingerprint') !== 'fingerprint' || (jobOf(row)!.detectionMethods?.length ?? 0) > 1" class="cell-method">{{ (jobOf(row)!.detectionMethods ?? [jobOf(row)!.detectionMethod ?? 'fingerprint']).map(m => detectionMethodLabels[m]).join(' → ') }}</span>
@@ -911,8 +897,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </div>
                 <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
               </template>
-              <HealthCell v-if="healthOf(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" />
-              <span v-if="healthOf(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
+              <HealthCell v-if="hasHealthSignal(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" />
+              <span v-if="hasHealthSignal(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
             </div>
             <span v-else class="cell-empty">尚未检测</span>
           </template>
@@ -926,9 +912,10 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #actions="{row}">
             <div class="row-actions">
               <ZButton size="small" :disabled="!canDetect(row) || busy" @click="openSubmit([row.id])">检测</ZButton>
-              <ZButton v-if="manualOriginal" size="small" :disabled="!canMoveGroup(row, row.originalGroupIds)" :title="row.originalGroupIds ? '移回「' + originalName(row.originalGroupIds) + '」' : '无历史原分组信息'" @click="openMove('original', [], [row], true)">移回原分组</ZButton>
-              <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveGroup(row, normalTargets)" :loading="pending===`move:${row.id}:normal`" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">移回正常</ZButton>
-              <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveGroup(row, degradedTargets)" :loading="pending===`move:${row.id}:degraded`" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移入降智</ZButton>
+              <ZButton v-if="manualOriginal" size="small" :disabled="!canMoveGroup(row, row.originalGroupIds)" :title="row.originalGroupIds ? '移回原分组「' + originalName(row.originalGroupIds) + '」' : '无历史原分组信息'" @click="openMove('original', [], [row], true)">回原组</ZButton>
+              <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveGroup(row, normalTargets)" :loading="pending===`move:${row.id}:normal`" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">回正常</ZButton>
+              <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveGroup(row, degradedTargets)" :loading="pending===`move:${row.id}:degraded`" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>
+              <ZButton v-else-if="row.supported" size="small" :disabled="busy" title="尚未配置降智隔离分组，点击前往「参数配置 → 降智处理」设置" @click="promptIsolateSetup">移隔离</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
               <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
             </div>

@@ -83,9 +83,11 @@ function normalizeFilters(config: Config) {
     },
   }
   config.quotaEstimate ??= {
-    enabled: true, expiryWarnDays: 7, estimateFromUsage: true,
+    enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict',
     planQuota: { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 },
   }
+  config.quotaEstimate.useLimit ??= true
+  config.quotaEstimate.countBy ??= 'verdict'
   config.triggerPlans ??= []
   config.triggerGroups ??= []
   config.skipDetectConfirm ??= false
@@ -377,7 +379,8 @@ const modelOptions = computed(() => models.value.map(m => ({ value: m, label: m 
 const effortOptions = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map(s => ({ value: s, label: s || '不传递' }))
 const groupChoices = computed(() => props.groups.map(g => ({ value: g.id, label: g.name })))
 const pendingOptions = computed(() => [{ value: '', label: '未选择' }, ...groupChoices.value])
-const targetOptions = computed(() => [{ value: '', label: '不使用（隐藏移入降智按钮）' }, ...groupChoices.value])
+const targetOptions = computed(() => [{ value: '', label: '未选择（选择后即可一键移入隔离）' }, ...groupChoices.value])
+const quotaCountByOptions = [{ value: 'verdict', label: '按检测状态 / 时间线' }, { value: 'group', label: '按分组（正常组 / 隔离组）' }]
 const normalSelection = computed({
   get: () => cfg.value.normalGroupIds ?? [],
   set: (ids: string[]) => { cfg.value.normalGroupIds = ids },
@@ -901,15 +904,23 @@ function save() {
       </div>
 
       <div v-if="cfg.quotaEstimate" class="timeline-box quota-box">
-        <div class="subhead">额度预估与到期提醒</div>
+        <div class="subhead">额度统计条与到期提醒</div>
         <div class="grid">
           <div class="field">
-            <span class="field-label">顶部 7 天剩余额度预估</span>
-            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.enabled" label="在账户页顶部显示汇总预估" /></div>
+            <span class="field-label">顶部付费账号与 7 天额度统计条</span>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.enabled" label="在账户页顶部显示统计条" /></div>
           </div>
           <div class="field">
             <span class="field-label">按实际消费反推总额</span>
             <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.estimateFromUsage" label="已用 > 3% 时按费用 ÷ 比例估算" /></div>
+          </div>
+          <div class="field">
+            <span class="field-label">按限制计算可用额度</span>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.useLimit" label="区分不限 / 按限制（停用、限流、超额计 0）" /></div>
+          </div>
+          <div class="field">
+            <span class="field-label">正常 / 降智统计划分方式</span>
+            <ZSelect v-model="cfg.quotaEstimate.countBy" :options="quotaCountByOptions" aria-label="正常与降智划分方式" />
           </div>
           <div class="field">
             <label class="field-label" :for="id('exp-warn')">快到期提醒天数</label>
@@ -941,9 +952,9 @@ function save() {
             <span class="help">检测前移入，请核对计量 Key 权限</span>
           </div>
           <div class="field">
-            <span class="field-label">降智目标分组</span>
-            <ZSelect v-model="cfg.targetGroupId" :options="targetOptions" placeholder="选择已有分组" aria-label="降智目标分组" />
-            <span class="help">手动和自动「移入降智」共用</span>
+            <span class="field-label">降智隔离分组</span>
+            <ZSelect v-model="cfg.targetGroupId" :options="targetOptions" placeholder="选择已有分组" aria-label="降智隔离分组" />
+            <span class="help">手动「移隔离」和自动降智移组共用</span>
           </div>
           <div class="field">
             <span class="field-label">正常分组</span>
