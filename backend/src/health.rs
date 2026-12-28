@@ -426,12 +426,9 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
     let ignore_ms = u64::from(cfg.streak_ignore_hours) * 3_600_000;
     let (current_state, state_since, streak_since, blips) = match segments.last() {
         None => ("unknown".to_owned(), None, None, 0),
-        Some(last) if last.state == RunState::Degraded => (
-            "degraded".to_owned(),
-            Some(last.start),
-            None,
-            last.blips,
-        ),
+        Some(last) if last.state == RunState::Degraded => {
+            ("degraded".to_owned(), Some(last.start), None, last.blips)
+        }
         Some(last) => {
             let mut streak = last.start;
             let mut total_blips = last.blips;
@@ -457,7 +454,12 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
                     break;
                 }
             }
-            ("normal".to_owned(), Some(last.start), Some(streak), total_blips)
+            (
+                "normal".to_owned(),
+                Some(last.start),
+                Some(streak),
+                total_blips,
+            )
         }
     };
     let bars = record
@@ -894,8 +896,7 @@ impl HealthStore {
         }
         if self.index_dirty {
             self.index_version = Some(
-                host::state_put(host, "health", INDEX_KEY, &self.index, self.index_version)
-                    .await?,
+                host::state_put(host, "health", INDEX_KEY, &self.index, self.index_version).await?,
             );
             self.index_dirty = false;
         }
@@ -1018,10 +1019,7 @@ mod tests {
     #[test]
     fn exposes_pending_when_errors_are_under_tolerance_at_tail() {
         let cfg = TimelineConfig::default();
-        let runs = vec![
-            run(RunState::Normal, 1, 3),
-            run(RunState::Degraded, 4, 1),
-        ];
+        let runs = vec![run(RunState::Normal, 1, 3), run(RunState::Degraded, 4, 1)];
         let (segments, pending) = project_timeline(&runs, &cfg);
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].state, RunState::Normal);
@@ -1068,29 +1066,59 @@ mod tests {
         };
         let mut s = RecoveryState::default();
         let h = |n: u64| n * 3_600_000;
-        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, h(1)), RecoveryOutcome::EnteredDegraded);
+        assert_eq!(
+            advance_recovery(&mut s, "degraded", &cfg, h(1)),
+            RecoveryOutcome::EnteredDegraded
+        );
         assert_eq!(s.phase, LifecyclePhase::Degraded);
-        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(10)), RecoveryOutcome::EnteredRecovering);
+        assert_eq!(
+            advance_recovery(&mut s, "no_match", &cfg, h(10)),
+            RecoveryOutcome::EnteredRecovering
+        );
         assert_eq!(s.phase, LifecyclePhase::Recovering);
         assert_eq!(s.pass_rounds, 1);
         // 1 probabilistic error in observation is tolerated
-        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, h(15)), RecoveryOutcome::ProgressedRecovering);
+        assert_eq!(
+            advance_recovery(&mut s, "degraded", &cfg, h(15)),
+            RecoveryOutcome::ProgressedRecovering
+        );
         assert_eq!(s.phase, LifecyclePhase::Recovering);
         assert_eq!(s.error_blips, 1);
         // Pass 2 at +12h: not yet 24h
-        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(22)), RecoveryOutcome::ProgressedRecovering);
+        assert_eq!(
+            advance_recovery(&mut s, "no_match", &cfg, h(22)),
+            RecoveryOutcome::ProgressedRecovering
+        );
         assert_eq!(s.phase, LifecyclePhase::Recovering);
         // Pass 3 at +24h (h(34) - h(10) = 24h) and 3 pass rounds -> graduates!
-        assert_eq!(advance_recovery(&mut s, "no_match", &cfg, h(34)), RecoveryOutcome::GraduatedToNormal);
+        assert_eq!(
+            advance_recovery(&mut s, "no_match", &cfg, h(34)),
+            RecoveryOutcome::GraduatedToNormal
+        );
         assert_eq!(s.phase, LifecyclePhase::Normal);
         assert_eq!(s.last_restored_at, Some(h(34)));
     }
 
     #[test]
     fn recovery_relapses_when_errors_exceed_tolerance() {
-        let cfg = RecoveryConfig { enabled: true, observe_hours: 24, min_pass_rounds: 2, observe_tolerant_errors: 1, ..Default::default() };
-        let mut s = RecoveryState { phase: LifecyclePhase::Recovering, entered_at: Some(0), pass_rounds: 1, error_blips: 1, last_restored_at: None };
-        assert_eq!(advance_recovery(&mut s, "degraded", &cfg, 3_600_000), RecoveryOutcome::RelapsedToDegraded);
+        let cfg = RecoveryConfig {
+            enabled: true,
+            observe_hours: 24,
+            min_pass_rounds: 2,
+            observe_tolerant_errors: 1,
+            ..Default::default()
+        };
+        let mut s = RecoveryState {
+            phase: LifecyclePhase::Recovering,
+            entered_at: Some(0),
+            pass_rounds: 1,
+            error_blips: 1,
+            last_restored_at: None,
+        };
+        assert_eq!(
+            advance_recovery(&mut s, "degraded", &cfg, 3_600_000),
+            RecoveryOutcome::RelapsedToDegraded
+        );
         assert_eq!(s.phase, LifecyclePhase::Degraded);
     }
 

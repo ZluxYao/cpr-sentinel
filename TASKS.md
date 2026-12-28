@@ -34,6 +34,9 @@
 - [x] 手动「移隔离 / 回正常 / 回原组」全链路联动：按钮始终可见（未配隔离组时点击直达配置），移组后同步更新 `HealthStore` 恢复阶段、记录生命周期事件并在启用时触发三态自动改名
 - [x] 全量静态审计与 UI 细节打磨：修复 `lifecycle.rs` `&String` 编译错误与超长轨迹重复标脏、修复 `HealthCell` 30 格色条与复活观察胶囊右侧截断、修复未测号仅同步到期后误显「全部正常」、修复操作列 `档案` 换行与 `确认降智` 概览卡统计口径、修复移动端生命周期 KPI 卡片重叠
 
+- [x] 本机安装与 CI 一致的 Rust `1.99.1`（`rustfmt` + `clippy`），通过 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`（重构 `host::execute` 消除 `too_many_arguments`）、54 项 Rust 单元测试 + 1 项宿主兼容测试，以及 `protocol_smoke.py` 180/181 项 RPC 回归（唯一 1 项仅因 macOS 无 Linux `/proc`）
+- [x] 绑定远程仓库 `https://github.com/ZluxYao/cpr-sentinel.git` 并推送至 `main` 触发 GitHub Actions 双架构打包
+
 ## 待办
 
-- [ ] 绑定新的远程 Git 仓库地址（待用户提供仓库 URL）并在含 Rust 环境或 GitHub Actions 完成双架构编译、单测与完整 RPC 回归验证
+- [ ] 待 GitHub Actions 绿灯产出 `x86_64` / `aarch64` `.tar.gz` 后，在 CPR 宿主机安装并实测线上账号检测与旧数据迁移流程

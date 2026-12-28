@@ -141,7 +141,13 @@ fn default_currency() -> String {
 }
 
 impl LifecycleProfile {
-    fn push_event(&mut self, at: u64, kind: &str, title: impl Into<String>, detail: impl Into<String>) {
+    fn push_event(
+        &mut self,
+        at: u64,
+        kind: &str,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
         self.events.push(LifecycleEvent {
             at,
             kind: kind.into(),
@@ -185,7 +191,12 @@ impl LifecycleProfile {
                 note: note.into(),
             });
             if !prev.is_empty() && prev != "unknown" && prev != plan {
-                self.push_event(at, "plan_changed", format!("套餐变更：{prev} → {plan}"), note);
+                self.push_event(
+                    at,
+                    "plan_changed",
+                    format!("套餐变更：{prev} → {plan}"),
+                    note,
+                );
             }
         }
         true
@@ -211,15 +222,13 @@ pub fn build_profile_view(profile: &LifecycleProfile, now_ms: u64) -> LifecycleP
     let mut normal_ms = 0u64;
     let mut degraded_ms = 0u64;
     for seg in &profile.segments {
-        let end = seg
-            .end
-            .unwrap_or_else(|| {
-                if profile.stage == LifecycleStage::Archived {
-                    profile.archived_at.unwrap_or(seg.last).max(seg.last)
-                } else {
-                    now_ms.max(seg.last)
-                }
-            });
+        let end = seg.end.unwrap_or_else(|| {
+            if profile.stage == LifecycleStage::Archived {
+                profile.archived_at.unwrap_or(seg.last).max(seg.last)
+            } else {
+                now_ms.max(seg.last)
+            }
+        });
         let dur = end.saturating_sub(seg.start);
         match seg.state {
             RunState::Normal => normal_ms = normal_ms.saturating_add(dur),
@@ -618,14 +627,12 @@ impl LifecycleStore {
                     changed = true;
                 }
                 if let Some(sub) = &hrec.subscription {
-                    if sub.expires_at.is_some()
-                        && profile.subscription_expires_at != sub.expires_at
+                    if sub.expires_at.is_some() && profile.subscription_expires_at != sub.expires_at
                     {
                         profile.subscription_expires_at = sub.expires_at.clone();
                         changed = true;
                     }
-                    if sub.will_renew.is_some()
-                        && profile.subscription_will_renew != sub.will_renew
+                    if sub.will_renew.is_some() && profile.subscription_will_renew != sub.will_renew
                     {
                         profile.subscription_will_renew = sub.will_renew;
                         changed = true;
@@ -681,18 +688,21 @@ impl LifecycleStore {
             .unwrap_or_else(|| cpr_account_id.to_owned());
         let shard = shard_of(&key);
         let bucket = &mut self.shards[shard];
-        let profile = bucket.entries.entry(key.clone()).or_insert_with(|| LifecycleProfile {
-            id: key.clone(),
-            cpr_account_id: Some(cpr_account_id.to_owned()),
-            account_name: cpr_account_id.to_owned(),
-            provider: "openai".into(),
-            stage: LifecycleStage::Active,
-            current_plan: "unknown".into(),
-            first_seen_at: at,
-            last_seen_at: at,
-            monthly_cost_currency: default_currency(),
-            ..Default::default()
-        });
+        let profile = bucket
+            .entries
+            .entry(key.clone())
+            .or_insert_with(|| LifecycleProfile {
+                id: key.clone(),
+                cpr_account_id: Some(cpr_account_id.to_owned()),
+                account_name: cpr_account_id.to_owned(),
+                provider: "openai".into(),
+                stage: LifecycleStage::Active,
+                current_plan: "unknown".into(),
+                first_seen_at: at,
+                last_seen_at: at,
+                monthly_cost_currency: default_currency(),
+                ..Default::default()
+            });
         profile.push_event(at, kind, title, detail);
         profile.last_seen_at = profile.last_seen_at.max(at);
         bucket.dirty = true;
@@ -716,18 +726,21 @@ impl LifecycleStore {
             .unwrap_or_else(|| cpr_account_id.to_owned());
         let shard = shard_of(&key);
         let bucket = &mut self.shards[shard];
-        let profile = bucket.entries.entry(key.clone()).or_insert_with(|| LifecycleProfile {
-            id: key.clone(),
-            cpr_account_id: Some(cpr_account_id.to_owned()),
-            account_name: cpr_account_id.to_owned(),
-            provider: "openai".into(),
-            stage: LifecycleStage::Active,
-            current_plan: "unknown".into(),
-            first_seen_at: at,
-            last_seen_at: at,
-            monthly_cost_currency: default_currency(),
-            ..Default::default()
-        });
+        let profile = bucket
+            .entries
+            .entry(key.clone())
+            .or_insert_with(|| LifecycleProfile {
+                id: key.clone(),
+                cpr_account_id: Some(cpr_account_id.to_owned()),
+                account_name: cpr_account_id.to_owned(),
+                provider: "openai".into(),
+                stage: LifecycleStage::Active,
+                current_plan: "unknown".into(),
+                first_seen_at: at,
+                last_seen_at: at,
+                monthly_cost_currency: default_currency(),
+                ..Default::default()
+            });
         if !segments.is_empty() {
             profile.set_segments(segments);
         }
@@ -800,7 +813,8 @@ impl LifecycleStore {
             profile.monthly_cost_currency = c;
         }
         if let Some(exp) = patch.subscription_expires_at {
-            profile.subscription_expires_at = exp.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+            profile.subscription_expires_at =
+                exp.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         }
         if let Some(stage) = patch.stage
             && profile.stage != stage
@@ -831,7 +845,12 @@ impl LifecycleStore {
             if let Some(last) = profile.plan_history.last() {
                 profile.current_plan = last.plan.clone();
             }
-            profile.push_event(at, "plan_changed", format!("手工补录套餐阶段：{plan}"), step.note.trim());
+            profile.push_event(
+                at,
+                "plan_changed",
+                format!("手工补录套餐阶段：{plan}"),
+                step.note.trim(),
+            );
         }
         let view = build_profile_view(profile, now_ms);
         bucket.dirty = true;
@@ -883,7 +902,9 @@ impl LifecycleStore {
         now_ms: u64,
     ) -> Result<Value, PluginFault> {
         if bundle.format != "sentinel-migration-v1" || bundle.version != 1 {
-            return Err(fault("迁移文件格式或版本不受支持（需要 sentinel-migration-v1）"));
+            return Err(fault(
+                "迁移文件格式或版本不受支持（需要 sentinel-migration-v1）",
+            ));
         }
         self.load(host).await?;
         let mut matched_active = 0u32;
@@ -931,14 +952,17 @@ impl LifecycleStore {
 
             let shard = shard_of(&key);
             let bucket = &mut self.shards[shard];
-            let profile = bucket.entries.entry(key.clone()).or_insert_with(|| LifecycleProfile {
-                id: key.clone(),
-                first_seen_at: item.first_seen_at.unwrap_or(now_ms),
-                last_seen_at: now_ms,
-                monthly_cost_currency: default_currency(),
-                provider: "openai".into(),
-                ..Default::default()
-            });
+            let profile = bucket
+                .entries
+                .entry(key.clone())
+                .or_insert_with(|| LifecycleProfile {
+                    id: key.clone(),
+                    first_seen_at: item.first_seen_at.unwrap_or(now_ms),
+                    last_seen_at: now_ms,
+                    monthly_cost_currency: default_currency(),
+                    provider: "openai".into(),
+                    ..Default::default()
+                });
 
             if let Some(acct) = matched {
                 profile.cpr_account_id = Some(acct.id.clone());
@@ -994,7 +1018,12 @@ impl LifecycleStore {
                     profile.current_plan = last.plan.clone();
                 }
             } else if let Some(plan) = item.current_plan.as_deref() {
-                profile.record_plan(Some(plan), profile.first_seen_at, "migrated", "从旧系统迁入");
+                profile.record_plan(
+                    Some(plan),
+                    profile.first_seen_at,
+                    "migrated",
+                    "从旧系统迁入",
+                );
             }
             if !item.segments.is_empty() {
                 profile.set_segments(item.segments);
@@ -1263,7 +1292,10 @@ mod tests {
         assert!(p.record_plan(Some("plus"), 3000, "auto", ""));
         assert!(p.record_plan(Some("pro200"), 4000, "auto", ""));
         assert_eq!(
-            p.plan_history.iter().map(|s| s.plan.as_str()).collect::<Vec<_>>(),
+            p.plan_history
+                .iter()
+                .map(|s| s.plan.as_str())
+                .collect::<Vec<_>>(),
             vec!["free", "plus", "pro200"]
         );
         assert_eq!(p.events.len(), 2);

@@ -2595,9 +2595,10 @@ impl Manager {
         let mut skipped = 0u32;
         let mut failed = 0u32;
         let mut errors = Vec::<String>::new();
-        for acct in accounts.iter().filter(|a| {
-            a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str()))
-        }) {
+        for acct in accounts
+            .iter()
+            .filter(|a| a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str())))
+        {
             let phase = self.health.phase_of(&acct.id);
             let Some(next) = crate::naming::render_name(
                 &cfg,
@@ -2619,7 +2620,11 @@ impl Manager {
                 Err(e) => {
                     failed += 1;
                     if errors.len() < 10 {
-                        errors.push(format!("{}: {}", acct.email.as_deref().unwrap_or(&acct.name), e.message));
+                        errors.push(format!(
+                            "{}: {}",
+                            acct.email.as_deref().unwrap_or(&acct.name),
+                            e.message
+                        ));
                     }
                 }
             }
@@ -2638,9 +2643,10 @@ impl Manager {
         let mut synced = 0u32;
         let mut missing = 0u32;
         let mut failed = 0u32;
-        for acct in accounts.iter().filter(|a| {
-            a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str()))
-        }) {
+        for acct in accounts
+            .iter()
+            .filter(|a| a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str())))
+        {
             match host::personal_info(host, &acct.id).await {
                 Ok(Some(sub)) => {
                     self.health.save_subscription(host, &acct.id, sub).await?;
@@ -2745,7 +2751,9 @@ impl Manager {
         bundle: crate::lifecycle::MigrationBundle,
     ) -> Result<Value, PluginFault> {
         if bundle.format != "sentinel-migration-v1" || bundle.version != 1 {
-            return Err(fault("迁移文件格式或版本不受支持（需要 sentinel-migration-v1）"));
+            return Err(fault(
+                "迁移文件格式或版本不受支持（需要 sentinel-migration-v1）",
+            ));
         }
         let accounts = host::accounts(host).await?;
         Ok(crate::lifecycle::LifecycleStore::preview_migration(
@@ -2797,7 +2805,9 @@ impl Manager {
         snap: crate::lifecycle::FullSnapshot,
     ) -> Result<Value, PluginFault> {
         if snap.format != "cpr-sentinel-snapshot" || snap.version != 1 {
-            return Err(fault("快照格式或版本不受支持（需要 cpr-sentinel-snapshot v1）"));
+            return Err(fault(
+                "快照格式或版本不受支持（需要 cpr-sentinel-snapshot v1）",
+            ));
         }
         let bank = self.active_bank();
         snap.config
@@ -2916,7 +2926,14 @@ impl Manager {
                 challenge
                     .id
                     .strip_prefix("case:")
-                    .and_then(|cid| self.jobs[i].0.config.probe_cases.iter().find(|c| c.id == cid))
+                    .and_then(|cid| {
+                        self.jobs[i]
+                            .0
+                            .config
+                            .probe_cases
+                            .iter()
+                            .find(|c| c.id == cid)
+                    })
                     .map(|c| {
                         (
                             (!c.model.is_empty()).then(|| c.model.clone()),
@@ -3097,7 +3114,9 @@ impl Manager {
                     at: outcome_at,
                 });
                 true
-            } else if exhausted_retries && case.role == crate::probe::ProbeRole::Observe && !permanent
+            } else if exhausted_retries
+                && case.role == crate::probe::ProbeRole::Observe
+                && !permanent
             {
                 j.probe_results.push(crate::probe::ProbeCaseResult {
                     case_id: case.id,
@@ -3262,8 +3281,10 @@ impl ProbeTask {
             &self.host,
             &self.job,
             &self.prompt,
-            self.model_override.as_deref(),
-            self.reasoning_override.as_deref(),
+            host::ExecuteOverrides {
+                model: self.model_override.as_deref(),
+                reasoning: self.reasoning_override.as_deref(),
+            },
             self.deadline,
             self.target_window,
             self.progress,

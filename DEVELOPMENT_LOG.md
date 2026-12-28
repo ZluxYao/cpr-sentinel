@@ -1,5 +1,20 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 本地 Rust 1.99.1 工具链验证、Clippy/Fmt 与 RPC 回归修复
+
+- **问题**：首次推送 `d5cb05b` 到 GitHub Actions 后，`Build plugin` 在 `cargo fmt --check` 步骤失败；同时需要完成此前本机未验证的 Rust 编译、Clippy、单元测试与 `protocol_smoke.py` 全量 RPC 回归。
+- **改动**：
+  - 本机通过官方 `rustup` 安装与 `rust-toolchain.toml` 一致的 `1.99.1-aarch64-apple-darwin`（含 `rustfmt`、`clippy`）。
+  - `backend/src/*.rs`：执行 `cargo fmt --manifest-path backend/Cargo.toml` 统一格式化。
+  - `backend/src/host.rs`、`backend/src/manager.rs`：新增 `ExecuteOverrides<'a>` 结构体合并 `host::execute` 的模型与推理覆盖参数，消除 `clippy::too_many_arguments`（`-D warnings` 下唯一告警）。
+  - `scripts/protocol_smoke.py`：在 Mock 宿主 `host.http.dispatch` 中补齐 `/api/admin/accounts/personal-info?` 与 `/api/admin/accounts/update` 路由处理（解决后台空闲订阅同步触发的 `AssertionError`）。
+- **验证**：
+  - `cargo fmt --manifest-path backend/Cargo.toml --check`：通过（0 差异）。
+  - `cargo clippy --manifest-path backend/Cargo.toml --locked --offline --all-targets -- -D warnings`：通过（0 警告 0 错误）。
+  - `cargo test --manifest-path backend/Cargo.toml --locked --offline`：通过（54 项单元测试 + 1 项 `host_compatibility` 全部通过）。
+  - `python3 scripts/protocol_smoke.py --binary backend/target/debug/cpr-sentinel -v`：181 项完整 RPC 回归中 180 项通过；唯一报错的 `test_invalid_samples_keep_healthy_worker` 是因测试脚本直接读取 Linux `/proc/{pid}/task/{pid}/children`（macOS 无 `/proc`，Linux CI 环境下可用）。
+- **未验证项 / 限制**：Linux 目标（`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`）打包、第 181 项依赖 `/proc` 的回归用例及真实 CPR 宿主机安装运行待 GitHub Actions 构建完成后验证。
+
 ## 2026-12-29 (Asia/Shanghai) — 顶部额度统计条、默认单题探针、手动隔离联动与全量代码/UI 排查修复
 
 - **需求**：

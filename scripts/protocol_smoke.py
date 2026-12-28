@@ -307,7 +307,13 @@ class Host:
             elif uri.startswith('/api/admin/accounts/detail?'):
                 from urllib.parse import urlparse, parse_qs
                 account_id=parse_qs(urlparse(uri).query)['accountId'][0];assert account_id in ['acct-test',*[a['id'] for a in self.additional_accounts]]
-                data={'account':{'id':account_id,'groups':[{'id':i,'name':i} for i in self.memberships]}}
+                data={'account':{'id':account_id,'name':'test-account','enabled':self.enabled,'weight':100,'groups':[{'id':i,'name':i} for i in self.memberships]}}
+            elif uri.startswith('/api/admin/accounts/personal-info?'):
+                from urllib.parse import urlparse, parse_qs
+                account_id=parse_qs(urlparse(uri).query)['accountId'][0];assert account_id in ['acct-test',*[a['id'] for a in self.additional_accounts]]
+                data={'accountId':account_id,'subscription':None}
+            elif uri == '/api/admin/accounts/update':
+                data={}
             elif uri.startswith('/api/admin/accounts?'):
                 data={'items':[{'id':'acct-test','name':'test-account','email':'user@example.com','provider':'openai','authenticationKind':'oauth','enabled':self.enabled,'status':'normal','planType':'plus','groups':[{'id':i,'name':i} for i in self.memberships]}],'total':1}
                 data['items'].extend(self.additional_accounts);data['total']=len(data['items'])

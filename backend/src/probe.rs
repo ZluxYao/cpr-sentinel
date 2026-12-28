@@ -125,7 +125,9 @@ pub fn validate_cases(cases: &[ProbeCase], require_verdict: bool) -> Result<(), 
             return Err(format!("题目「{name}」的提示词不能为空且不超过 8192 字节"));
         }
         if case.expected.trim().is_empty() || case.expected.len() > 1024 {
-            return Err(format!("题目「{name}」的期望答案不能为空且不超过 1024 字节"));
+            return Err(format!(
+                "题目「{name}」的期望答案不能为空且不超过 1024 字节"
+            ));
         }
         if case.model.len() > 128
             || case

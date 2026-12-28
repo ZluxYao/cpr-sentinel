@@ -159,10 +159,7 @@ pub fn render_name(
         return None;
     }
     let key = normalize_plan_key(plan_type);
-    let tier = cfg
-        .tiers
-        .get(&key)
-        .or_else(|| cfg.tiers.get("unknown"));
+    let tier = cfg.tiers.get(&key).or_else(|| cfg.tiers.get("unknown"));
     let tier_code = tier.map(|t| t.code.as_str()).unwrap_or("0");
     let tier_label = tier.map(|t| t.label.as_str()).unwrap_or(key.as_str());
     let email_full = email

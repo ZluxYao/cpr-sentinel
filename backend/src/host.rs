@@ -620,7 +620,9 @@ pub async fn personal_info(
     }))
 }
 
-fn extract_quota_windows(windows: &Value) -> (Option<f64>, Option<String>, Option<f64>, Option<String>) {
+fn extract_quota_windows(
+    windows: &Value,
+) -> (Option<f64>, Option<String>, Option<f64>, Option<String>) {
     let Some(list) = windows.as_array() else {
         return (None, None, None, None);
     };
@@ -635,7 +637,8 @@ fn extract_quota_windows(windows: &Value) -> (Option<f64>, Option<String>, Optio
         let key = w["key"].as_str().unwrap_or_default().to_ascii_lowercase();
         let role = w["role"].as_str().unwrap_or_default().to_ascii_lowercase();
         let is_5h = (14_400..=21_600).contains(&secs) || key.contains("5h") || role == "primary";
-        let is_7d = (518_400..=691_200).contains(&secs) || key.contains("7d") || role == "secondary";
+        let is_7d =
+            (518_400..=691_200).contains(&secs) || key.contains("7d") || role == "secondary";
         if is_5h && u5.is_none() {
             u5 = used;
             r5 = reset;
@@ -793,19 +796,25 @@ fn audio_fault(e: &PluginFault) -> Option<AudioSignal> {
     })
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ExecuteOverrides<'a> {
+    pub model: Option<&'a str>,
+    pub reasoning: Option<&'a str>,
+}
+
 pub async fn execute(
     host: &HostClient,
     job: &crate::domain::Job,
     prompt: &str,
-    model_override: Option<&str>,
-    reasoning_override: Option<&str>,
+    overrides: ExecuteOverrides<'_>,
     parent_deadline: Option<tokio::time::Instant>,
     target_window: std::time::Duration,
     progress: std::sync::Arc<crate::progress::Progress>,
 ) -> Result<ExecutionResult, Box<ExecutionError>> {
     let cfg = &job.config;
     let method = job.current_method();
-    let model = model_override
+    let model = overrides
+        .model
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| {
@@ -815,7 +824,8 @@ pub async fn execute(
                 cfg.effective_probe_model()
             }
         });
-    let reasoning = reasoning_override
+    let reasoning = overrides
+        .reasoning
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .unwrap_or(cfg.reasoning_effort.as_str());
