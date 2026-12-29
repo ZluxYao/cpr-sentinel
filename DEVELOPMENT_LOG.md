@@ -1,5 +1,22 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.18`：企微日报切换真实业务用量 + 全部预设模板可编辑 + 一键「复制给 AI 改」
+
+- **需求**：企微定时日报中的消费金额/请求数/Token 改为排除测试后的真实业务值；放开精简日报、标准汇总与自定义全部模板的直接编辑，并提供方便 AI 修改模板的快捷能力。
+- **改动**：
+  - 后端：`backend/src/wecom.rs`、`backend/src/main.rs`、`backend/src/manager.rs`：
+    - `fetch_usage_pair` 接入 `config.key_id` 并行拉取昨日/今日全池用量与检测计量 Key 测试用量，通过 `build_real_window_stats` 自动扣除测试消耗，使 `usage_usd / usage_requests / usage_tokens / usage_cache_rate`（及 `yesterday_*` / `today_*`）默认输出真实业务值；同时新增 `usage_test_usd / usage_test_requests / usage_test_tokens / usage_all_usd` 等变量。
+    - `WeComConfig` 新增持久化字段 `brief_template`、`standard_template`（校验 ≤3500 字符），`render_digest_markdown` 按计划自定义 → 对应风格用户覆盖 → 内置预设顺序渲染；补充单测覆盖真实扣减与精简模板覆盖。
+  - 前端：`frontend/src/types.ts`、`frontend/src/components/Settings.vue`：
+    - 企微设置页常驻 **`精简日报` | `标准汇总` | `自定义模板`** 三标签页模板编辑器，支持直接修改所有模板（修改后打蓝点标记并可一键「恢复默认」）、光标处点击插入全部 34 个变量（含真实缓存率/测试消费/全部消费）、0ms 实时联动下方预览（跟随当前编辑的模板标签页）；
+    - 新增 **「复制给 AI 改」** 按钮，一键复制带当前模板、企微 Markdown 约束及全部 34 个变量与实时示例值的结构化提示词。
+  - 版本与文档：递增补丁版本至 `0.1.18`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.18.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（68 项单元测试含企微真实扣减与预设覆盖单测 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证企微设置页常驻三标签页模板编辑器、晚报预览展示真实用量（`$2,950 / 24,180 次 / 3.00B`）、编辑精简日报插入 `{{usage_cache_rate}} / {{usage_test_usd}}` 后 0ms 渲染出 `缓存率：95.2% · 测试消耗：$31.42` 与蓝点/恢复默认按钮联动、点击「复制给 AI 改」弹出成功提示，零控制台报错与零溢出。
+- **未验证项 / 限制**：真实 CPR 宿主机线上定时触发企微播报与实测推送样式待推送更新后验证。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.17`：「今日使用」三态口径拆分（`真实` / `全部` / `测试`，默认真实并可改默认）
 
 - **需求**：今日使用量与 Token 区分开真实业务消耗与探针测试消耗，支持三态切换（`真实` / `全部` / `测试`），默认显示「真实用量」并允许用户随时更改默认口径。

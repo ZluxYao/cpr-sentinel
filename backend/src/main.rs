@@ -621,7 +621,7 @@ async fn handle(
         let max_age = if force_refresh { 0 } else { 60_000 };
         let (accounts_res, usage_pair) = tokio::join!(
             monitor.accounts_cached(h, max_age, ts),
-            wecom::fetch_usage_pair(h, &cfg.wecom.digest_timezone, ts),
+            wecom::fetch_usage_pair(h, &cfg.wecom.digest_timezone, &cfg.key_id, ts),
         );
         let accounts = accounts_res?;
         let slot = cfg.wecom.slot_by_id(slot_id.as_deref());

@@ -65,6 +65,8 @@ export interface WeComConfig {
   digestIntervalMinutes: number
   digestTimezone: string
   reportMode: 'brief' | 'standard' | 'custom'
+  briefTemplate?: string
+  standardTemplate?: string
   customTemplate: string
   expiringDays: number
   upgradeStreakDays: number

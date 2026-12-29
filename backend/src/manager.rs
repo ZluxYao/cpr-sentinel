@@ -2721,7 +2721,7 @@ impl Manager {
         let max_age = if allow_cache { 60_000 } else { 0 };
         let (accounts_res, usage_pair) = tokio::join!(
             self.passive.accounts_cached(host, max_age, ts),
-            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, ts),
+            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, &cfg.key_id, ts),
         );
         let accounts = accounts_res?;
         self.health.load(host).await?;
@@ -2757,7 +2757,7 @@ impl Manager {
         let cfg = self.control.config.clone();
         let (accounts_res, usage_pair) = tokio::join!(
             self.passive.accounts(host),
-            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, ts),
+            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, &cfg.key_id, ts),
         );
         match accounts_res {
             Ok(accounts) => {

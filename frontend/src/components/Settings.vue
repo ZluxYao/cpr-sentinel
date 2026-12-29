@@ -112,6 +112,8 @@ function normalizeFilters(config: Config) {
       { id: 'evening', name: '晚报 · 今日播报', enabled: true, kind: 'daily', time: '19:30', intervalMinutes: 360, usageWindow: 'today', reportMode: 'standard', customTemplate: '' },
     ],
   }
+  config.wecom.briefTemplate ??= ''
+  config.wecom.standardTemplate ??= ''
   if (!config.wecom.digestSchedules?.length) {
     config.wecom.digestSchedules = [
       {
@@ -289,6 +291,9 @@ const wecomError = computed(() => {
   if (url && !/^https:\/\/\S+/.test(url)) return 'Webhook 地址须为有效的 HTTPS URL。'
   if (!Number.isInteger(w.expiringDays) || w.expiringDays < 1 || w.expiringDays > 365) return '到期提醒天数须为 1–365 天。'
   if (!Number.isInteger(w.upgradeStreakDays) || w.upgradeStreakDays < 1 || w.upgradeStreakDays > 365) return '可升级连续正常天数须为 1–365 天。'
+  if ([...(w.briefTemplate || '')].length > 3500) return '精简日报模板不能超过 3500 字符。'
+  if ([...(w.standardTemplate || '')].length > 3500) return '标准汇总模板不能超过 3500 字符。'
+  if ([...(w.customTemplate || '')].length > 3500) return '自定义模板不能超过 3500 字符。'
   const slots = w.digestSchedules ?? []
   if (slots.length > 12) return '企微定时日报最多配置 12 条计划。'
   for (const s of slots) {
@@ -315,11 +320,16 @@ const wecomTemplateVars = [
   { key: 'now_date', label: '日期' },
   { key: 'now_time', label: '时间' },
   { key: 'usage_window_label', label: '用量周期' },
-  { key: 'usage_usd', label: '当期消费' },
-  { key: 'usage_requests', label: '当期请求' },
-  { key: 'usage_tokens', label: '当期Token' },
-  { key: 'yesterday_usd', label: '昨日消费' },
-  { key: 'today_usd', label: '今日消费' },
+  { key: 'usage_usd', label: '真实消费' },
+  { key: 'usage_requests', label: '真实请求' },
+  { key: 'usage_tokens', label: '真实Token' },
+  { key: 'usage_cache_rate', label: '真实缓存率' },
+  { key: 'usage_test_usd', label: '测试消费' },
+  { key: 'usage_test_requests', label: '测试请求' },
+  { key: 'usage_test_tokens', label: '测试Token' },
+  { key: 'usage_all_usd', label: '全部消费' },
+  { key: 'yesterday_usd', label: '昨日真实' },
+  { key: 'today_usd', label: '今日真实' },
   { key: 'paid_total', label: '付费总数' },
   { key: 'normal_rate', label: '正常率' },
   { key: 'normal_total', label: '正常数' },
@@ -345,11 +355,41 @@ const wecomPreviewText = ref('')
 const wecomVars = ref<Record<string, string> | null>(null)
 const wecomPresets = ref<{ brief: string; standard: string } | null>(null)
 const wecomPreviewSlotId = ref('')
+const wecomEditMode = ref<'brief' | 'standard' | 'custom'>('brief')
+const wecomTplField = ref<HTMLTextAreaElement>()
+const wecomCopyNotice = ref('')
 const wecomBusy = ref('')
 const showWebhook = ref(false)
 const activeWeComSlot = computed(() => {
   const slots = cfg.value.wecom?.digestSchedules ?? []
   return slots.find(s => s.id === wecomPreviewSlotId.value) ?? slots.find(s => s.enabled) ?? slots[0] ?? null
+})
+watch(() => activeWeComSlot.value?.reportMode, (mode) => {
+  if (mode === 'brief' || mode === 'standard' || mode === 'custom') {
+    wecomEditMode.value = mode
+  }
+}, { immediate: true })
+function effectiveWeComTemplate(mode: 'brief' | 'standard' | 'custom'): string {
+  const w = cfg.value.wecom
+  const presets = wecomPresets.value
+  if (!w) return ''
+  if (mode === 'brief') return (w.briefTemplate || '').trim() ? (w.briefTemplate || '') : (presets?.brief || '')
+  if (mode === 'standard') return (w.standardTemplate || '').trim() ? (w.standardTemplate || '') : (presets?.standard || '')
+  return w.customTemplate || ''
+}
+const activeWeComTemplateText = computed({
+  get: () => effectiveWeComTemplate(wecomEditMode.value),
+  set: (val: string) => {
+    const w = cfg.value.wecom
+    if (!w) return
+    if (wecomEditMode.value === 'brief') {
+      w.briefTemplate = val === (wecomPresets.value?.brief || '') ? '' : val
+    } else if (wecomEditMode.value === 'standard') {
+      w.standardTemplate = val === (wecomPresets.value?.standard || '') ? '' : val
+    } else {
+      w.customTemplate = val
+    }
+  },
 })
 const wecomRenderedPreview = computed(() => {
   const vars = wecomVars.value
@@ -357,21 +397,30 @@ const wecomRenderedPreview = computed(() => {
   const w = cfg.value.wecom
   const slot = activeWeComSlot.value
   if (!vars || !presets || !w || !slot) return wecomPreviewText.value
+  const isYest = slot.usageWindow === 'yesterday'
   const merged: Record<string, string> = {
     ...vars,
     slot_name: slot.name || '定时汇总',
     expiring_days: String(w.expiringDays ?? 7),
     upgrade_days: String(w.upgradeStreakDays ?? 7),
-    usage_window_label: slot.usageWindow === 'yesterday' ? (vars.yesterday_label || '昨日全天') : (vars.today_label || '今日截至当前'),
-    usage_usd: slot.usageWindow === 'yesterday' ? (vars.yesterday_usd || '—') : (vars.today_usd || '—'),
-    usage_tokens: slot.usageWindow === 'yesterday' ? (vars.yesterday_tokens || '—') : (vars.today_tokens || '—'),
-    usage_requests: slot.usageWindow === 'yesterday' ? (vars.yesterday_requests || '—') : (vars.today_requests || '—'),
+    usage_window_label: isYest ? (vars.yesterday_label || '昨日全天') : (vars.today_label || '今日截至当前'),
+    usage_usd: isYest ? (vars.yesterday_usd || '—') : (vars.today_usd || '—'),
+    usage_tokens: isYest ? (vars.yesterday_tokens || '—') : (vars.today_tokens || '—'),
+    usage_requests: isYest ? (vars.yesterday_requests || '—') : (vars.today_requests || '—'),
+    usage_cache_rate: isYest ? (vars.yesterday_cache_rate || '—') : (vars.today_cache_rate || '—'),
+    usage_test_usd: isYest ? (vars.yesterday_test_usd || '—') : (vars.today_test_usd || '—'),
+    usage_test_tokens: isYest ? (vars.yesterday_test_tokens || '—') : (vars.today_test_tokens || '—'),
+    usage_test_requests: isYest ? (vars.yesterday_test_requests || '—') : (vars.today_test_requests || '—'),
+    usage_all_usd: isYest ? (vars.yesterday_all_usd || '—') : (vars.today_all_usd || '—'),
+    usage_all_tokens: isYest ? (vars.yesterday_all_tokens || '—') : (vars.today_all_tokens || '—'),
+    usage_all_requests: isYest ? (vars.yesterday_all_requests || '—') : (vars.today_all_requests || '—'),
   }
-  const tpl = slot.reportMode === 'brief'
-    ? presets.brief
-    : slot.reportMode === 'custom'
-      ? ((slot.customTemplate || '').trim() || w.customTemplate.trim() || presets.standard)
-      : presets.standard
+  const mode = wecomEditMode.value
+  const tpl = mode === 'brief'
+    ? ((w.briefTemplate || '').trim() || presets.brief)
+    : mode === 'custom'
+      ? (w.customTemplate.trim() || (w.standardTemplate || '').trim() || presets.standard)
+      : ((w.standardTemplate || '').trim() || presets.standard)
   return tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => merged[k] ?? m)
 })
 async function loadWeComPreview(forceRefresh = false) {
@@ -442,13 +491,80 @@ async function sendWeCom(kind: 'test' | 'digest', slotId?: string) {
 }
 async function loadWeComPreset(mode: 'brief' | 'standard') {
   if (!wecomPresets.value) await loadWeComPreview(false)
-  if (wecomPresets.value && cfg.value.wecom) {
+  if (!wecomPresets.value || !cfg.value.wecom) return
+  if (wecomEditMode.value === 'brief') {
+    cfg.value.wecom.briefTemplate = ''
+  } else if (wecomEditMode.value === 'standard') {
+    cfg.value.wecom.standardTemplate = ''
+  } else {
     cfg.value.wecom.customTemplate = wecomPresets.value[mode]
   }
 }
+function resetActiveWeComTemplate() {
+  const w = cfg.value.wecom
+  if (!w) return
+  if (wecomEditMode.value === 'brief') w.briefTemplate = ''
+  else if (wecomEditMode.value === 'standard') w.standardTemplate = ''
+  else w.customTemplate = wecomPresets.value?.standard || ''
+}
 function insertWeComVar(key: string) {
-  if (!cfg.value.wecom) return
-  cfg.value.wecom.customTemplate = (cfg.value.wecom.customTemplate || '') + `{{${key}}}`
+  const token = `{{${key}}}`
+  const el = wecomTplField.value
+  const cur = activeWeComTemplateText.value
+  if (el && typeof el.selectionStart === 'number') {
+    const start = el.selectionStart
+    const end = el.selectionEnd ?? start
+    activeWeComTemplateText.value = cur.slice(0, start) + token + cur.slice(end)
+    requestAnimationFrame(() => {
+      el.focus()
+      el.setSelectionRange(start + token.length, start + token.length)
+    })
+  } else {
+    activeWeComTemplateText.value = cur + token
+  }
+}
+async function copyWeComAiPrompt() {
+  if (!wecomPresets.value) await loadWeComPreview(false)
+  const modeLabel = wecomEditMode.value === 'brief' ? '精简日报' : wecomEditMode.value === 'standard' ? '标准汇总' : '自定义模板'
+  const currentTpl = activeWeComTemplateText.value || wecomPresets.value?.brief || ''
+  const vars = wecomVars.value || {}
+  const varLines = wecomTemplateVars.map(v => {
+    const sample = vars[v.key]
+    return `- \`{{${v.key}}}\`：${v.label}${sample ? `（当前示例：${sample}）` : ''}`
+  }).join('\n')
+  const prompt = [
+    `请帮我优化下面这份「CPR 哨兵」企业微信机器人 Markdown 日报模板（当前编辑：${modeLabel}）。`,
+    '',
+    '## 约束说明',
+    '- 仅使用企业微信群机器人支持的 Markdown 语法：标题（`###`）、引用（`>`）、加粗（`**文本**`）、行内代码、链接，以及 `<font color="info">绿</font>` / `<font color="warning">橙红</font>` / `<font color="comment">灰</font>`。',
+    '- 总长度需控制在 3500 字符以内。',
+    '- `{{usage_usd}} / {{usage_requests}} / {{usage_tokens}} / {{usage_cache_rate}}` 默认均为**真实业务用量（已扣除检测计量 Key 测试消耗）**；如需附带测试消耗可使用 `{{usage_test_usd}} / {{usage_test_requests}} / {{usage_test_tokens}}`。',
+    '- 请只返回可直接粘贴回插件模板框的最终 Markdown 模板正文（保留 `{{变量名}}` 占位符）。',
+    '',
+    '## 当前模板',
+    '```markdown',
+    currentTpl,
+    '```',
+    '',
+    '## 可用变量清单',
+    varLines,
+  ].join('\n')
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(prompt)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = prompt
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    wecomCopyNotice.value = '已复制模板与全部变量清单，可直接发给 AI 修改后再粘贴回下方输入框。'
+    setTimeout(() => { wecomCopyNotice.value = '' }, 4000)
+  } catch {
+    emit('error', '复制失败，请手动选中下方模板内容复制。')
+  }
 }
 
 const recoveryNamingError = computed(() => {
@@ -1533,19 +1649,63 @@ function save() {
         </article>
       </div>
 
-      <div v-if="cfg.wecom.digestSchedules?.some(s => s.reportMode === 'custom')" class="field span-all wecom-custom-box">
-        <div class="field-row">
-          <label class="field-label" :for="id('wecom-tpl')">自定义 Markdown 模板（供选择「自定义模板」的计划使用）</label>
-          <ZButton size="small" @click="loadWeComPreset('brief')">载入精简预设</ZButton>
-          <ZButton size="small" @click="loadWeComPreset('standard')">载入标准预设</ZButton>
+      <div class="field span-all wecom-custom-box">
+        <div class="wecom-tpl-bar">
+          <div class="wecom-tpl-tabs" role="tablist" aria-label="日报模板编辑切换">
+            <button
+              type="button"
+              role="tab"
+              class="wecom-tpl-tab"
+              :class="{ active: wecomEditMode === 'brief' }"
+              :aria-selected="wecomEditMode === 'brief'"
+              @click="wecomEditMode = 'brief'"
+            >
+              精简日报<span v-if="(cfg.wecom.briefTemplate || '').trim()" class="wecom-mod-dot" title="已自定义修改" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="wecom-tpl-tab"
+              :class="{ active: wecomEditMode === 'standard' }"
+              :aria-selected="wecomEditMode === 'standard'"
+              @click="wecomEditMode = 'standard'"
+            >
+              标准汇总<span v-if="(cfg.wecom.standardTemplate || '').trim()" class="wecom-mod-dot" title="已自定义修改" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="wecom-tpl-tab"
+              :class="{ active: wecomEditMode === 'custom' }"
+              :aria-selected="wecomEditMode === 'custom'"
+              @click="wecomEditMode = 'custom'"
+            >
+              自定义模板
+            </button>
+          </div>
+          <div class="wecom-tpl-actions">
+            <ZButton size="small" @click="copyWeComAiPrompt"><template #icon><Copy :size="13" /></template>复制给 AI 改</ZButton>
+            <template v-if="wecomEditMode === 'custom'">
+              <ZButton size="small" @click="loadWeComPreset('brief')">载入精简</ZButton>
+              <ZButton size="small" @click="loadWeComPreset('standard')">载入标准</ZButton>
+            </template>
+            <ZButton
+              v-else
+              size="small"
+              :disabled="wecomEditMode === 'brief' ? !(cfg.wecom.briefTemplate || '').trim() : !(cfg.wecom.standardTemplate || '').trim()"
+              @click="resetActiveWeComTemplate"
+            >恢复默认</ZButton>
+          </div>
         </div>
+        <span class="help">所有模板均可直接编辑并即时预览；用量变量默认采用<strong>真实业务值</strong>（已排除检测计量 Key 测试流量），也可插入测试/全部用量变量。点击「复制给 AI 改」可一键带出当前模板与全量变量清单。</span>
+        <p v-if="wecomCopyNotice" class="wecom-copy-ok">{{ wecomCopyNotice }}</p>
         <div class="wecom-vars">
-          <button v-for="v in wecomTemplateVars" :key="v.key" type="button" class="wecom-var-chip" :title="`点击插入 {{${v.key}}}`" @click="insertWeComVar(v.key)">{{ v.label }}</button>
+          <button v-for="v in wecomTemplateVars" :key="v.key" type="button" class="wecom-var-chip" :title="`点击插入 {{${v.key}}}${wecomVars?.[v.key] ? ' · 当前：' + wecomVars[v.key] : ''}`" @click="insertWeComVar(v.key)">{{ v.label }}</button>
         </div>
-        <textarea :id="id('wecom-tpl')" v-model="cfg.wecom.customTemplate" class="control mono" rows="7" placeholder="输入企业微信 Markdown 模板，点击上方标签插入变量" spellcheck="false" />
+        <textarea :id="id('wecom-tpl')" ref="wecomTplField" v-model="activeWeComTemplateText" class="control mono" rows="8" placeholder="输入企业微信 Markdown 模板，点击上方标签插入变量" spellcheck="false" />
       </div>
 
-      <div class="subhead">实时预览<span v-if="activeWeComSlot" class="subhead-tag"> · {{ activeWeComSlot.name }}</span></div>
+      <div class="subhead">实时预览<span v-if="activeWeComSlot" class="subhead-tag"> · {{ activeWeComSlot.name }} · {{ wecomEditMode === 'brief' ? '精简日报' : wecomEditMode === 'custom' ? '自定义模板' : '标准汇总' }}</span></div>
       <div class="wecom-preview-box">
         <div class="field-row">
           <span class="help">切换计划、用量范围或模板时本地即时渲染；点击右侧按钮重新拉取最新号池与消费数据。</span>
@@ -1873,8 +2033,16 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .wecom-slot-name { flex: 1 1 180px; min-width: 140px; }
 .wecom-slot-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .wecom-slot-grid { margin-top: 0; }
-.wecom-custom-box { margin-top: 12px; }
-.wecom-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.wecom-custom-box { margin-top: 14px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-fill); border: 1px solid var(--separator); display: flex; flex-direction: column; gap: 8px; }
+.wecom-tpl-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.wecom-tpl-tabs { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--separator-strong); gap: 2px; }
+.wecom-tpl-tab { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--label-2); font-size: 12px; font-weight: 500; cursor: pointer; }
+.wecom-tpl-tab:hover { color: var(--label); }
+.wecom-tpl-tab.active { background: var(--accent-tint); color: var(--accent-text); font-weight: 600; }
+.wecom-mod-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.wecom-tpl-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wecom-copy-ok { margin: 0; font-size: 12px; color: #0f8a5f; font-weight: 500; }
+.wecom-vars { display: flex; flex-wrap: wrap; gap: 5px; }
 .wecom-var-chip {
   height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--separator-strong);
   background: var(--surface); color: var(--label-2); font-size: 11.5px; cursor: pointer;

@@ -154,6 +154,12 @@ pub struct WeComConfig {
     pub digest_timezone: String,
     /// `"brief"` | `"standard"` | `"custom"`.
     pub report_mode: String,
+    /// Optional user-edited override for the built-in `brief` preset template.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brief_template: String,
+    /// Optional user-edited override for the built-in `standard` preset template.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub standard_template: String,
     pub custom_template: String,
     pub expiring_days: u32,
     pub upgrade_streak_days: u32,
@@ -176,6 +182,8 @@ impl Default for WeComConfig {
             digest_interval_minutes: 360,
             digest_timezone: "Asia/Shanghai".into(),
             report_mode: "standard".into(),
+            brief_template: String::new(),
+            standard_template: String::new(),
             custom_template: String::new(),
             expiring_days: 7,
             upgrade_streak_days: 7,
@@ -237,6 +245,12 @@ impl WeComConfig {
         parse_hhmm(&self.digest_time)?;
         if !matches!(self.report_mode.as_str(), "brief" | "standard" | "custom") {
             return Err("企微汇总模板模式无效".into());
+        }
+        if self.brief_template.chars().count() > 3500 {
+            return Err("精简日报模板不能超过 3500 个字符".into());
+        }
+        if self.standard_template.chars().count() > 3500 {
+            return Err("标准汇总模板不能超过 3500 个字符".into());
         }
         if self.custom_template.chars().count() > 3500 {
             return Err("自定义通知模板不能超过 3500 个字符".into());
@@ -403,10 +417,72 @@ pub struct WeComState {
 #[derive(Clone, Default, Debug)]
 pub struct UsageWindowStats {
     pub available: bool,
+    /// 真实业务用量（已扣除检测计量 Key 测试消耗；未配计量 Key 时等于全部）。
     pub usd: f64,
     pub tokens: u64,
     pub requests: u64,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    /// 全池全部用量（含测试）。
+    pub all_usd: f64,
+    pub all_tokens: u64,
+    pub all_requests: u64,
+    /// 检测计量 Key 测试用量。
+    pub test_usd: f64,
+    pub test_tokens: u64,
+    pub test_requests: u64,
     pub label: String,
+}
+
+#[derive(Clone, Default, Debug)]
+struct RawUsageReading {
+    available: bool,
+    usd: f64,
+    tokens: u64,
+    requests: u64,
+    input_tokens: u64,
+    cached_tokens: u64,
+}
+
+impl UsageWindowStats {
+    fn cache_hit_rate(&self) -> Option<f64> {
+        let denom = self.input_tokens.max(self.cached_tokens);
+        (denom > 0).then(|| (self.cached_tokens as f64) * 100.0 / (denom as f64))
+    }
+}
+
+fn build_real_window_stats(
+    all: RawUsageReading,
+    test: Option<RawUsageReading>,
+    label: String,
+) -> UsageWindowStats {
+    if !all.available {
+        return UsageWindowStats {
+            label,
+            ..Default::default()
+        };
+    }
+    let t = test.filter(|r| r.available).unwrap_or_default();
+    let real_usd = (all.usd - t.usd).max(0.0);
+    let real_tokens = all.tokens.saturating_sub(t.tokens);
+    let real_requests = all.requests.saturating_sub(t.requests);
+    let real_input = all.input_tokens.saturating_sub(t.input_tokens);
+    let real_cached = all.cached_tokens.saturating_sub(t.cached_tokens);
+    UsageWindowStats {
+        available: true,
+        usd: real_usd,
+        tokens: real_tokens,
+        requests: real_requests,
+        input_tokens: real_input,
+        cached_tokens: real_cached,
+        all_usd: all.usd,
+        all_tokens: all.tokens,
+        all_requests: all.requests,
+        test_usd: t.usd,
+        test_tokens: t.tokens,
+        test_requests: t.requests,
+        label,
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -429,19 +505,13 @@ fn tz_midnight_ms(tz: Tz, date: chrono::NaiveDate) -> Option<i64> {
     }
 }
 
-async fn query_window_usage(
+async fn query_raw_window_usage(
     host: &HostClient,
     start_ms: i64,
     end_ms: i64,
-    label: String,
-) -> UsageWindowStats {
-    let mut stats = UsageWindowStats {
-        available: false,
-        usd: 0.0,
-        tokens: 0,
-        requests: 0,
-        label,
-    };
+    client_key_ref: Option<&str>,
+) -> RawUsageReading {
+    let mut stats = RawUsageReading::default();
     if end_ms <= start_ms {
         stats.available = true;
         return stats;
@@ -454,7 +524,10 @@ async fn query_window_usage(
                 provider: None,
                 model: None,
                 account_ref: None,
-                client_key_ref: None,
+                client_key_ref: client_key_ref
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             },
             routing_group_ref: None,
         },
@@ -483,7 +556,21 @@ async fn query_window_usage(
                     .values
                     .get(&UsageMetric::OutputTokens)
                     .map_or(0, |c| c.get());
-                stats.tokens = inp.saturating_add(out);
+                let cached = m
+                    .values
+                    .get(&UsageMetric::CachedInputTokens)
+                    .map_or(0, |c| c.get());
+                let total = m
+                    .values
+                    .get(&UsageMetric::TotalTokens)
+                    .map_or(0, |c| c.get());
+                stats.input_tokens = inp;
+                stats.cached_tokens = cached;
+                stats.tokens = if total > 0 {
+                    total
+                } else {
+                    inp.saturating_add(out)
+                };
                 stats.usd = m
                     .costs
                     .iter()
@@ -500,7 +587,12 @@ async fn query_window_usage(
     stats
 }
 
-pub async fn fetch_usage_pair(host: &HostClient, timezone: &str, now_ms: u64) -> WeComUsagePair {
+pub async fn fetch_usage_pair(
+    host: &HostClient,
+    timezone: &str,
+    test_key_id: &str,
+    now_ms: u64,
+) -> WeComUsagePair {
     let tz: Tz = timezone.parse().unwrap_or(chrono_tz::Asia::Shanghai);
     let dt = chrono::DateTime::<Utc>::from_timestamp_millis(now_ms as i64)
         .unwrap_or_else(Utc::now)
@@ -511,11 +603,28 @@ pub async fn fetch_usage_pair(host: &HostClient, timezone: &str, now_ms: u64) ->
     let yest_start = tz_midnight_ms(tz, yest_date).unwrap_or(today_start - 86_400_000);
     let yest_label = format!("昨日全天（{}）", yest_date.format("%m-%d"));
     let today_label = format!("今日截至当前（{}）", dt.format("%m-%d %H:%M"));
-    let (yesterday, today) = tokio::join!(
-        query_window_usage(host, yest_start, today_start, yest_label),
-        query_window_usage(host, today_start, now_ms as i64, today_label),
-    );
-    WeComUsagePair { yesterday, today }
+    let test_key = test_key_id.trim();
+    if test_key.is_empty() {
+        let (y_all, t_all) = tokio::join!(
+            query_raw_window_usage(host, yest_start, today_start, None),
+            query_raw_window_usage(host, today_start, now_ms as i64, None),
+        );
+        WeComUsagePair {
+            yesterday: build_real_window_stats(y_all, None, yest_label),
+            today: build_real_window_stats(t_all, None, today_label),
+        }
+    } else {
+        let (y_all, y_test, t_all, t_test) = tokio::join!(
+            query_raw_window_usage(host, yest_start, today_start, None),
+            query_raw_window_usage(host, yest_start, today_start, Some(test_key)),
+            query_raw_window_usage(host, today_start, now_ms as i64, None),
+            query_raw_window_usage(host, today_start, now_ms as i64, Some(test_key)),
+        );
+        WeComUsagePair {
+            yesterday: build_real_window_stats(y_all, Some(y_test), yest_label),
+            today: build_real_window_stats(t_all, Some(t_test), today_label),
+        }
+    }
 }
 
 pub fn validate_webhook_url(raw: &str) -> Result<(), String> {
@@ -787,6 +896,27 @@ pub fn build_digest_vars(
         }
     };
 
+    let fmt_rate = |u: &UsageWindowStats| {
+        u.cache_hit_rate()
+            .map(|r| format!("{r:.1}%"))
+            .unwrap_or_else(|| "—".into())
+    };
+    let fmt_opt_usd = |avail: bool, v: f64| if avail { money(v) } else { "—".into() };
+    let fmt_opt_tok = |avail: bool, v: u64| {
+        if avail {
+            compact_tokens(v)
+        } else {
+            "—".into()
+        }
+    };
+    let fmt_opt_req = |avail: bool, v: u64| {
+        if avail {
+            format_int_comma(v)
+        } else {
+            "—".into()
+        }
+    };
+
     let active_usage = if slot.usage_window == "yesterday" {
         &usage_pair.yesterday
     } else {
@@ -836,6 +966,99 @@ pub fn build_digest_vars(
     ];
     let mut map: BTreeMap<String, String> =
         pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    map.insert("usage_cache_rate".into(), fmt_rate(active_usage));
+    map.insert(
+        "usage_test_usd".into(),
+        fmt_opt_usd(active_usage.available, active_usage.test_usd),
+    );
+    map.insert(
+        "usage_test_tokens".into(),
+        fmt_opt_tok(active_usage.available, active_usage.test_tokens),
+    );
+    map.insert(
+        "usage_test_requests".into(),
+        fmt_opt_req(active_usage.available, active_usage.test_requests),
+    );
+    map.insert(
+        "usage_all_usd".into(),
+        fmt_opt_usd(active_usage.available, active_usage.all_usd),
+    );
+    map.insert(
+        "usage_all_tokens".into(),
+        fmt_opt_tok(active_usage.available, active_usage.all_tokens),
+    );
+    map.insert(
+        "usage_all_requests".into(),
+        fmt_opt_req(active_usage.available, active_usage.all_requests),
+    );
+    map.insert(
+        "yesterday_cache_rate".into(),
+        fmt_rate(&usage_pair.yesterday),
+    );
+    map.insert(
+        "yesterday_test_usd".into(),
+        fmt_opt_usd(
+            usage_pair.yesterday.available,
+            usage_pair.yesterday.test_usd,
+        ),
+    );
+    map.insert(
+        "yesterday_test_tokens".into(),
+        fmt_opt_tok(
+            usage_pair.yesterday.available,
+            usage_pair.yesterday.test_tokens,
+        ),
+    );
+    map.insert(
+        "yesterday_test_requests".into(),
+        fmt_opt_req(
+            usage_pair.yesterday.available,
+            usage_pair.yesterday.test_requests,
+        ),
+    );
+    map.insert(
+        "yesterday_all_usd".into(),
+        fmt_opt_usd(usage_pair.yesterday.available, usage_pair.yesterday.all_usd),
+    );
+    map.insert(
+        "yesterday_all_tokens".into(),
+        fmt_opt_tok(
+            usage_pair.yesterday.available,
+            usage_pair.yesterday.all_tokens,
+        ),
+    );
+    map.insert(
+        "yesterday_all_requests".into(),
+        fmt_opt_req(
+            usage_pair.yesterday.available,
+            usage_pair.yesterday.all_requests,
+        ),
+    );
+    map.insert("today_cache_rate".into(), fmt_rate(&usage_pair.today));
+    map.insert(
+        "today_test_usd".into(),
+        fmt_opt_usd(usage_pair.today.available, usage_pair.today.test_usd),
+    );
+    map.insert(
+        "today_test_tokens".into(),
+        fmt_opt_tok(usage_pair.today.available, usage_pair.today.test_tokens),
+    );
+    map.insert(
+        "today_test_requests".into(),
+        fmt_opt_req(usage_pair.today.available, usage_pair.today.test_requests),
+    );
+    map.insert(
+        "today_all_usd".into(),
+        fmt_opt_usd(usage_pair.today.available, usage_pair.today.all_usd),
+    );
+    map.insert(
+        "today_all_tokens".into(),
+        fmt_opt_tok(usage_pair.today.available, usage_pair.today.all_tokens),
+    );
+    map.insert(
+        "today_all_requests".into(),
+        fmt_opt_req(usage_pair.today.available, usage_pair.today.all_requests),
+    );
     map.insert("expiring_days".into(), cfg.wecom.expiring_days.to_string());
     map.insert("expiring_count".into(), expiring_count.to_string());
     map.insert("renew_on_count".into(), renew_on_count.to_string());
@@ -853,18 +1076,34 @@ pub fn render_digest_markdown(
     slot: &WeComDigestSlot,
     vars: &BTreeMap<String, String>,
 ) -> String {
-    let template = match slot.report_mode.as_str() {
-        "brief" => PRESET_BRIEF,
-        "custom" => {
-            if !slot.custom_template.trim().is_empty() {
-                slot.custom_template.as_str()
-            } else if !cfg.custom_template.trim().is_empty() {
-                cfg.custom_template.as_str()
-            } else {
-                PRESET_STANDARD
+    let template = if !slot.custom_template.trim().is_empty() {
+        slot.custom_template.as_str()
+    } else {
+        match slot.report_mode.as_str() {
+            "brief" => {
+                if !cfg.brief_template.trim().is_empty() {
+                    cfg.brief_template.as_str()
+                } else {
+                    PRESET_BRIEF
+                }
+            }
+            "custom" => {
+                if !cfg.custom_template.trim().is_empty() {
+                    cfg.custom_template.as_str()
+                } else if !cfg.standard_template.trim().is_empty() {
+                    cfg.standard_template.as_str()
+                } else {
+                    PRESET_STANDARD
+                }
+            }
+            _ => {
+                if !cfg.standard_template.trim().is_empty() {
+                    cfg.standard_template.as_str()
+                } else {
+                    PRESET_STANDARD
+                }
             }
         }
-        _ => PRESET_STANDARD,
     };
     let mut rendered = template.to_owned();
     for (k, v) in vars {
@@ -1030,6 +1269,38 @@ mod tests {
         assert!(md.contains("昨日全天（12-28）"));
         assert!(md.contains("$142.80"));
         assert!(md.contains("Pro号：**6**"));
+
+        // Editable brief/standard preset overrides take effect immediately.
+        cfg.brief_template = "自定义精简：{{usage_usd}} / {{pro_total}}".into();
+        let overridden = render_digest_markdown(&cfg, &cfg.digest_schedules[0], &vars);
+        assert_eq!(overridden, "自定义精简：$142.80 / 6");
+
+        // Real usage subtracts test metering key traffic cleanly.
+        let real = build_real_window_stats(
+            RawUsageReading {
+                available: true,
+                usd: 3044.0,
+                tokens: 3_130_000_000,
+                requests: 26_703,
+                input_tokens: 3_100_000_000,
+                cached_tokens: 2_900_000_000,
+            },
+            Some(RawUsageReading {
+                available: true,
+                usd: 44.0,
+                tokens: 50_000_000,
+                requests: 1_703,
+                input_tokens: 48_000_000,
+                cached_tokens: 20_000_000,
+            }),
+            "今日截至当前".into(),
+        );
+        assert!((real.usd - 3000.0).abs() < 1e-6);
+        assert_eq!(real.requests, 25_000);
+        assert_eq!(real.tokens, 3_080_000_000);
+        assert!((real.test_usd - 44.0).abs() < 1e-6);
+        assert!((real.all_usd - 3044.0).abs() < 1e-6);
+        assert!(real.cache_hit_rate().unwrap() > 94.0);
 
         let ev = render_event_markdown(
             &cfg,

@@ -3,13 +3,13 @@
 >
 > **CPR 哨兵（`cpr-sentinel`）** 基于 [Victor-Tau/cpr-jzjc](https://github.com/Victor-Tau/cpr-jzjc) `v3.7.2`（MIT）独立二次开发，插件 ID 为 `personal.cpr-sentinel`，可与原版插件在 CPR 中并存，并兼容导入原版配置备份 JSON。
 >
-> 当前版本：**`v0.1.17`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
+> 当前版本：**`v0.1.18`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
 
 # CPR 哨兵（cpr-sentinel）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CPR 3.70.0](https://img.shields.io/badge/CPR-3.70.0--rc.4_to_3.70.0-2563eb.svg)](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0)
-[![Release v0.1.17](https://img.shields.io/badge/Release-v0.1.17-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
+[![Release v0.1.18](https://img.shields.io/badge/Release-v0.1.18-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
 
 面向 **Codex Proxy RS（CPR）** 的全链路账号智商检测、复活观察、7 天额度预估、充值账单地区管理、企业微信日报与**永久沉淀生命周期回本分析**插件。
 
@@ -27,7 +27,7 @@
 | **正常并发 & 今日使用 / 缓存率** | 顶部实时展示正常分组总可用并发（点击就近展开按套餐与**按每个模型**可用并发/冷却数）、**今日使用额度**与**今日缓存命中率**（支持 **`真实` / `全部` / `测试`** 三态 0ms 切换与一键修改默认口径，默认排除检测计量 Key 测试流量，展开查**各模型消费金额/占比/请求数/缓存率**与 Token 构成） |
 | **实时负载 & 账户统一设置** | 主表「状态 / 负载」列实时展示每号 **并发小格子 / 会话 / RPM**；支持单号「账户设置」弹窗（改名、启停、充值地区、出口代理、并发/RPM、**5h/7d 使用额度上限 %**、权重、分组、备注）及一键批量改并发（支持按付费等级）/RPM/额度上限/代理/地区 |
 | **永久沉淀生命周期 & 周期回本** | 独立「生命周期」页**永不删除历史档案**（只分「正常使用中」与「已删除归档」，后台每 10 分钟自动沉淀）；自动按订阅周期建期并对接 CPR `query_usage_statistics` 拉取每期产额，支持 `CNY / USD` 成本核算回本倍数与净盈亏；全新「账号生命周期档案」含 6 格里程碑、套餐升级历程编辑、双轨日历视图、主线/原始分段切换、`今日/7天/30天/全周期/自定义` 产额与 Token/成功率/错误拆解 |
-| **企业微信通知 & 定时日报** | 支持降智/观察/恢复实时 Webhook 推送与多条定时汇总日报（默认 08:30 昨日全天使用量 + 19:30 今日当前使用量，接入 CPR 用量统计），设置页 0ms 即时预览 |
+| **企业微信通知 & 定时日报** | 支持降智/观察/恢复实时 Webhook 推送与多条定时汇总日报（默认统计**扣除探针测试后的真实业务用量**，并开放测试/全部用量与缓存率变量）；`精简日报 / 标准汇总 / 自定义` 全部模板支持直接编辑、0ms 即时预览、恢复默认与一键「**复制给 AI 改**」 |
 | **旧数据迁移 & 全量快照** | 附带零依赖导出脚本 [export_from_sub2api.py](scripts/export_from_sub2api.py) 导入旧版 `sub2api` / `account-monitor` 历史产出与归档；支持一键导出/恢复全量 JSON 快照（含配置、题库、色条与全部生命周期沉淀档案） |
 
 ## 界面预览
@@ -50,7 +50,7 @@
 
 ### 首次安装
 
-1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.17-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.18-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
 2. 在 CPR 管理页面打开 **插件管理 → 安装插件 → 上传包**，上传压缩包并启用。
 3. 打开 **CPR 哨兵 → 参数配置**（支持一键导入下方推荐配置模板，或手动逐项配置）：
    - 在「检测请求」选择计量 Key，确认并发数与随机错峰延迟；
@@ -87,6 +87,7 @@
 
 | 版本 | 主要更新 |
 | --- | --- |
+| **[v0.1.18](docs/releases/v0.1.18.md)** | 企业微信定时日报全面改为**真实业务用量**（自动扣除检测计量 Key 测试消耗，并开放缓存率/测试消耗/全部消耗变量）；`精简日报 / 标准汇总 / 自定义` 全部模板支持直接编辑、0ms 实时预览、恢复默认与一键「**复制给 AI 改**」 |
 | **[v0.1.17](docs/releases/v0.1.17.md)** | 顶部「今日使用」新增 **`真实` / `全部` / `测试`** 三态口径切换（并行拆分检测计量 Key 测试消耗，默认显示「真实」并支持浮层内一键「设为默认」或设置页调整），联动切换顶部胶囊金额、缓存率、Token 构成与各模型消耗明细 |
 | **[v0.1.16](docs/releases/v0.1.16.md)** | 修复顶部所有统计浮层固定贴最左侧的问题（改为就近锚定在被点击胶囊正下方并自动防溢出）；「今日使用 / 缓存率」升级为点击 0ms 展开「今日使用明细」浮层并展示**各模型今日使用额度、占比、请求数与缓存率**；顶部静态胶囊同步升级 0ms 即时悬停卡片 |
 | **[v0.1.15](docs/releases/v0.1.15.md)** | 批量「改并发/限额」与单号「账户设置」新增 **5h / 7d 使用额度上限（%）** 统一修改（保留原有预热模型，Pro 无 5h 窗口自动跳过不报错）；主表额度进度条新增上限刻度线与 `限N%` 徽章；修复多分组与超长分组名溢出遮挡相邻列（支持省略号截断与超过 2 个折叠 `+N` 胶囊） |
