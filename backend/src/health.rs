@@ -112,8 +112,15 @@ pub struct QuotaEstimateConfig {
     pub use_limit: bool,
     /// 顶部 Plus/Pro 正常/降智划分方式：`verdict`（检测状态）或 `group`（分组）。
     pub count_by: String,
+    /// 顶部「今日使用」默认统计口径：`real`（真实用量，排除计量 Key 测试流量）、`all`（全部）或 `test`（仅测试）。
+    #[serde(default = "default_today_usage_mode")]
+    pub today_usage_mode: String,
     /// 各套餐默认 7 天总额度假设值（美元）。
     pub plan_quota: BTreeMap<String, f64>,
+}
+
+pub fn default_today_usage_mode() -> String {
+    "real".into()
 }
 
 pub fn default_plan_quota() -> BTreeMap<String, f64> {
@@ -154,6 +161,7 @@ impl Default for QuotaEstimateConfig {
             estimate_from_usage: true,
             use_limit: true,
             count_by: "verdict".into(),
+            today_usage_mode: default_today_usage_mode(),
             plan_quota: default_plan_quota(),
         }
     }
@@ -175,6 +183,9 @@ impl QuotaEstimateConfig {
         }
         if !matches!(self.count_by.as_str(), "verdict" | "group") {
             return Err("额度统计账号划分方式须为 verdict 或 group".into());
+        }
+        if !matches!(self.today_usage_mode.as_str(), "real" | "all" | "test") {
+            return Err("今日使用默认统计口径须为 real、all 或 test".into());
         }
         if self.plan_quota.len() > 32 {
             return Err("套餐 7 天额度配置最多 32 项".into());

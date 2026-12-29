@@ -295,10 +295,13 @@ async fn handle(
         {
             return Ok(cached.clone());
         }
-        let timezone = {
+        let (timezone, test_key_id) = {
             let mut m = runtime.state.lock().await;
             m.load(h).await?;
-            m.control.config.wecom.digest_timezone.clone()
+            (
+                m.control.config.wecom.digest_timezone.clone(),
+                m.control.config.key_id.trim().to_owned(),
+            )
         };
         let tz: chrono_tz::Tz = timezone.parse().unwrap_or(chrono_tz::Asia::Shanghai);
         let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms as i64)
@@ -316,8 +319,32 @@ async fn handle(
                 },
             )
             .unwrap_or(now_ms as i64);
-        let (stats, models) = query_global_usage(h, start_ms, now_ms as i64).await;
-        let payload = format_today_usage_payload(&stats, &models, &timezone, now_ms);
+        let ((all_stats, all_models), (test_stats, test_models)) = if test_key_id.is_empty() {
+            (
+                query_global_usage(h, start_ms, now_ms as i64, None).await,
+                (
+                    lifecycle::AccountUsageWindow {
+                        available: true,
+                        ..Default::default()
+                    },
+                    vec![],
+                ),
+            )
+        } else {
+            tokio::join!(
+                query_global_usage(h, start_ms, now_ms as i64, None),
+                query_global_usage(h, start_ms, now_ms as i64, Some(test_key_id.as_str())),
+            )
+        };
+        let payload = format_today_usage_payload(
+            &all_stats,
+            &all_models,
+            &test_stats,
+            &test_models,
+            &test_key_id,
+            &timezone,
+            now_ms,
+        );
         *runtime.today_usage_cache.lock().unwrap() = Some((now_ms, payload.clone()));
         return Ok(payload);
     }
@@ -1420,6 +1447,7 @@ async fn query_global_usage(
     host: &HostClient,
     start_ms: i64,
     end_ms: i64,
+    client_key_ref: Option<&str>,
 ) -> (
     lifecycle::AccountUsageWindow,
     Vec<(String, lifecycle::AccountUsageWindow)>,
@@ -1443,7 +1471,10 @@ async fn query_global_usage(
                 provider: None,
                 model: None,
                 account_ref: None,
-                client_key_ref: None,
+                client_key_ref: client_key_ref
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             },
             routing_group_ref: None,
         },
@@ -1569,17 +1600,70 @@ fn parse_optional_quota_limit(
     }
 }
 
-fn format_today_usage_payload(
+fn subtract_usage_window(
+    all: &lifecycle::AccountUsageWindow,
+    test: &lifecycle::AccountUsageWindow,
+) -> lifecycle::AccountUsageWindow {
+    if !all.available {
+        return lifecycle::AccountUsageWindow::default();
+    }
+    if !test.available {
+        return all.clone();
+    }
+    let input_tokens = all.input_tokens.saturating_sub(test.input_tokens);
+    let output_tokens = all.output_tokens.saturating_sub(test.output_tokens);
+    let cached_tokens = all.cached_tokens.saturating_sub(test.cached_tokens);
+    lifecycle::AccountUsageWindow {
+        available: true,
+        usd: (all.usd - test.usd).max(0.0),
+        requests: all.requests.saturating_sub(test.requests),
+        succeeded: all.succeeded.saturating_sub(test.succeeded),
+        failed: all.failed.saturating_sub(test.failed),
+        cancelled: all.cancelled.saturating_sub(test.cancelled),
+        incomplete: all.incomplete.saturating_sub(test.incomplete),
+        input_tokens,
+        output_tokens,
+        cached_tokens,
+        cache_write_tokens: all
+            .cache_write_tokens
+            .saturating_sub(test.cache_write_tokens),
+        total_tokens: all.total_tokens.saturating_sub(test.total_tokens),
+    }
+}
+
+fn subtract_model_usage(
+    all_models: &[(String, lifecycle::AccountUsageWindow)],
+    test_models: &[(String, lifecycle::AccountUsageWindow)],
+) -> Vec<(String, lifecycle::AccountUsageWindow)> {
+    let test_map: std::collections::BTreeMap<&str, &lifecycle::AccountUsageWindow> =
+        test_models.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let empty = lifecycle::AccountUsageWindow {
+        available: true,
+        ..Default::default()
+    };
+    all_models
+        .iter()
+        .filter_map(|(name, all_w)| {
+            let test_w = test_map.get(name.as_str()).copied().unwrap_or(&empty);
+            let real_w = subtract_usage_window(all_w, test_w);
+            if real_w.requests > 0 || real_w.usd > 1e-9 || real_w.total_tokens > 0 {
+                Some((name.clone(), real_w))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn format_usage_bucket(
     stats: &lifecycle::AccountUsageWindow,
     models: &[(String, lifecycle::AccountUsageWindow)],
-    timezone: &str,
-    now_ms: u64,
 ) -> Value {
     let denom = stats.input_tokens.max(stats.cached_tokens);
     let cache_hit_rate = (denom > 0).then(|| (stats.cached_tokens as f64) * 100.0 / (denom as f64));
     let mut sorted_models: Vec<&(String, lifecycle::AccountUsageWindow)> = models
         .iter()
-        .filter(|(_, w)| w.requests > 0 || w.usd > 0.0 || w.total_tokens > 0)
+        .filter(|(_, w)| w.requests > 0 || w.usd > 1e-9 || w.total_tokens > 0)
         .collect();
     sorted_models.sort_by(|a, b| {
         b.1.usd
@@ -1628,6 +1712,49 @@ fn format_today_usage_payload(
         "totalTokens": stats.total_tokens,
         "cacheHitRate": cache_hit_rate,
         "models": models_json,
+    })
+}
+
+fn format_today_usage_payload(
+    all_stats: &lifecycle::AccountUsageWindow,
+    all_models: &[(String, lifecycle::AccountUsageWindow)],
+    test_stats: &lifecycle::AccountUsageWindow,
+    test_models: &[(String, lifecycle::AccountUsageWindow)],
+    test_key_id: &str,
+    timezone: &str,
+    now_ms: u64,
+) -> Value {
+    let has_test_key = !test_key_id.trim().is_empty();
+    let real_stats = if has_test_key {
+        subtract_usage_window(all_stats, test_stats)
+    } else {
+        all_stats.clone()
+    };
+    let real_models = if has_test_key {
+        subtract_model_usage(all_models, test_models)
+    } else {
+        all_models.to_vec()
+    };
+    let all_bucket = format_usage_bucket(all_stats, all_models);
+    let real_bucket = format_usage_bucket(&real_stats, &real_models);
+    let test_bucket = format_usage_bucket(test_stats, test_models);
+    json!({
+        "available": all_stats.available,
+        "hasTestKey": has_test_key,
+        "testKeyId": if has_test_key { Value::String(test_key_id.to_owned()) } else { Value::Null },
+        "usd": all_bucket["usd"],
+        "requests": all_bucket["requests"],
+        "succeeded": all_bucket["succeeded"],
+        "inputTokens": all_bucket["inputTokens"],
+        "outputTokens": all_bucket["outputTokens"],
+        "cachedTokens": all_bucket["cachedTokens"],
+        "cacheWriteTokens": all_bucket["cacheWriteTokens"],
+        "totalTokens": all_bucket["totalTokens"],
+        "cacheHitRate": all_bucket["cacheHitRate"],
+        "models": all_bucket["models"],
+        "all": all_bucket,
+        "real": real_bucket,
+        "test": test_bucket,
         "timezone": timezone,
         "updatedAt": now_ms,
     })
@@ -1806,10 +1933,53 @@ mod tests {
                 },
             ),
         ];
-        let payload = format_today_usage_payload(&stats, &models, "Asia/Shanghai", 12345);
+        let test_stats = lifecycle::AccountUsageWindow {
+            available: true,
+            usd: 20.0,
+            input_tokens: 100_000,
+            output_tokens: 20_000,
+            cached_tokens: 22_000,
+            cache_write_tokens: 0,
+            total_tokens: 120_000,
+            requests: 100,
+            succeeded: 98,
+            failed: 2,
+            cancelled: 0,
+            incomplete: 0,
+        };
+        let test_models = vec![(
+            "gpt-6.3-astra".into(),
+            lifecycle::AccountUsageWindow {
+                available: true,
+                usd: 20.0,
+                input_tokens: 100_000,
+                output_tokens: 20_000,
+                cached_tokens: 22_000,
+                total_tokens: 120_000,
+                requests: 100,
+                succeeded: 98,
+                ..Default::default()
+            },
+        )];
+        let payload = format_today_usage_payload(
+            &stats,
+            &models,
+            &test_stats,
+            &test_models,
+            "key-meter",
+            "Asia/Shanghai",
+            12345,
+        );
         assert_eq!(payload["available"], true);
+        assert_eq!(payload["hasTestKey"], true);
         assert!((payload["usd"].as_f64().unwrap() - 150.0).abs() < 1e-6);
         assert!((payload["cacheHitRate"].as_f64().unwrap() - 74.2).abs() < 1e-6);
+        // Real = all - test
+        assert!((payload["real"]["usd"].as_f64().unwrap() - 130.0).abs() < 1e-6);
+        assert_eq!(payload["real"]["requests"], 420);
+        assert!((payload["real"]["cacheHitRate"].as_f64().unwrap() - 80.0).abs() < 1e-6);
+        assert!((payload["test"]["usd"].as_f64().unwrap() - 20.0).abs() < 1e-6);
+        assert_eq!(payload["test"]["requests"], 100);
         let list = payload["models"].as_array().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["model"], "gpt-6.3-astra");
@@ -1817,5 +1987,10 @@ mod tests {
         assert!((list[0]["cacheHitRate"].as_f64().unwrap() - 77.75).abs() < 1e-6);
         assert_eq!(list[1]["model"], "gpt-5.6-sol");
         assert!((list[1]["sharePct"].as_f64().unwrap() - 20.0).abs() < 1e-6);
+        let real_list = payload["real"]["models"].as_array().unwrap();
+        assert_eq!(real_list.len(), 2);
+        assert!((real_list[0]["usd"].as_f64().unwrap() - 100.0).abs() < 1e-6);
+        assert_eq!(real_list[0]["requests"], 300);
+        assert!((real_list[1]["usd"].as_f64().unwrap() - 30.0).abs() < 1e-6);
     }
 }

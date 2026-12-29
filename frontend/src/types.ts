@@ -35,9 +35,11 @@ export interface NamingConfig {
   enabled: boolean; format: string; normalCode: string; recoveringCode: string; degradedCode: string
   tiers: Record<string, NamingTier>
 }
+export type TodayUsageMode = 'real' | 'all' | 'test'
 export interface QuotaEstimateConfig {
   enabled: boolean; expiryWarnDays: number; estimateFromUsage: boolean
   useLimit?: boolean; countBy?: 'verdict' | 'group'
+  todayUsageMode?: TodayUsageMode
   planQuota: Record<string, number>
 }
 export interface WeComDigestSlot {
@@ -376,7 +378,7 @@ export interface TodayModelUsage {
   totalTokens: number
   cacheHitRate?: number | null
 }
-export interface TodayUsageSummary {
+export interface TodayUsageBucket {
   available: boolean
   usd: number
   requests: number
@@ -388,6 +390,13 @@ export interface TodayUsageSummary {
   totalTokens: number
   cacheHitRate?: number | null
   models?: TodayModelUsage[]
+}
+export interface TodayUsageSummary extends TodayUsageBucket {
+  hasTestKey?: boolean
+  testKeyId?: string | null
+  all?: TodayUsageBucket
+  real?: TodayUsageBucket
+  test?: TodayUsageBucket
   timezone: string
   updatedAt: number
 }

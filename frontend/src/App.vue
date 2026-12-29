@@ -24,7 +24,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TriggerCode, WeComState } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TodayUsageMode, TriggerCode, WeComState } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -1462,6 +1462,25 @@ async function submitLimits() {
   }, 'update-limits')
 }
 
+async function saveDefaultUsageMode(mode: TodayUsageMode) {
+  if (!config.value) return
+  const next: Config = JSON.parse(JSON.stringify(config.value))
+  next.quotaEstimate = {
+    enabled: true,
+    expiryWarnDays: 7,
+    estimateFromUsage: true,
+    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
+    ...(next.quotaEstimate ?? {}),
+    todayUsageMode: mode,
+  }
+  await action(async () => {
+    const r = await api.save(next, revision.value)
+    config.value = r.config
+    revision.value = r.revision
+    const label = mode === 'real' ? '真实用量' : mode === 'test' ? '测试用量' : '全部用量'
+    notice.value = `已将顶部今日使用默认口径设为「${label}」。`
+  }, 'save-usage-mode')
+}
 const daysOpen = ref(false)
 const daysUpgradeInput = ref('7')
 const daysExpiryInput = ref('7')
@@ -1771,7 +1790,9 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         :latest-jobs="latestCompleted"
         :config="config"
         :now="clock"
+        :saving-default-usage-mode="pending === 'save-usage-mode'"
         @filter="applyStripFilter"
+        @set-default-usage-mode="saveDefaultUsageMode"
       />
       <section class="overview" aria-label="账户概览" :aria-busy="firstLoad || undefined">
         <button type="button" class="ov-tile ov-filter tone-primary" :class="{ active: listMode==='all' }" :aria-pressed="listMode==='all'" :aria-label="`全部账户 ${accounts.length}`" aria-describedby="ov-all-foot" @click="resultFilter='';queueOnly=false">

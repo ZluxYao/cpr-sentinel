@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.17`：「今日使用」三态口径拆分（`真实` / `全部` / `测试`，默认真实并可改默认）
+
+- **需求**：今日使用量与 Token 区分开真实业务消耗与探针测试消耗，支持三态切换（`真实` / `全部` / `测试`），默认显示「真实用量」并允许用户随时更改默认口径。
+- **改动**：
+  - 后端：
+    - `backend/src/health.rs` 在 `QuotaEstimateConfig` 新增持久化字段 `today_usage_mode`（默认 `"real"`，校验合法值 `"real" | "all" | "test"`）。
+    - `backend/src/main.rs` 升级 `GET api/usage/today` 与 `query_global_usage(..., client_key_ref)`：配置了检测计量 Key（`config.key_id`）时通过 `tokio::join!` 并行拉取全池用量（`all`）与计量 Key 测试用量（`test`），新增 `subtract_usage_window` / `subtract_model_usage` 精准扣减算出 `real = all - test`（含各模型逐项扣减与重算缓存命中率），单次响应返回 `all / real / test` 三套完整明细（兼容旧顶层字段），并补充 `formats_today_usage_and_cache_hit_rate` 单元测试覆盖三态扣减逻辑。
+  - 前端：`frontend/src/types.ts`、`frontend/src/components/QuotaSummaryStrip.vue`、`frontend/src/App.vue`、`frontend/src/components/Settings.vue`：
+    - 顶部胶囊动态展示 `今日真实 / 今日全部 / 今日测试` 与对应口径金额和缓存率（测试态自动切换琥珀色区分）；
+    - 「今日使用明细」浮层新增三段式切换栏（同屏显示 `真实 $X | 全部 $Y | 测试 $Z`），点击 0ms 切换 KPI、Token 构成与按模型消耗明细，右上角提供一键 **「设为默认」** 持久化至 `config.quotaEstimate.todayUsageMode`；
+    - 设置页「额度统计条与到期提醒」同步新增「顶部今日使用默认口径」下拉项。
+  - 版本与文档：递增补丁版本至 `0.1.17`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.17.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（68 项单元测试含 `all / real / test` 三态扣减断言 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证默认展示 `今日真实 $2,950` / `缓存率 95.2%` 与底部扣除测试说明、切至 `测试 $31.42` 0ms 变琥珀色并仅展示 2 个测试模型、切至 `全部 $2,981` 并点「设为默认」保存成功与切回「真实」恢复默认，零控制台报错与零失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `client_key_ref` 过滤查询实际扣减效果待推送更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — 修复 GitHub Actions `main` 分支校验脚本 `protocol_smoke.py` 缺少 `/api/admin/proxies` 桩接口
 
 - **问题**：`v0.1.9` 起所有 `v*` 发布标签构建均绿灯通过（正常生成并发布 Release），但同步触发的 `main` 分支 CI 构建全部报红。

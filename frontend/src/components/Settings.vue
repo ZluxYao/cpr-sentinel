@@ -86,11 +86,12 @@ function normalizeFilters(config: Config) {
     },
   }
   config.quotaEstimate ??= {
-    enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict',
+    enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
   }
   config.quotaEstimate.useLimit ??= true
   config.quotaEstimate.countBy ??= 'verdict'
+  config.quotaEstimate.todayUsageMode ??= 'real'
   config.wecom ??= {
     enabled: false,
     webhookUrl: '',
@@ -601,6 +602,11 @@ const groupChoices = computed(() => props.groups.map(g => ({ value: g.id, label:
 const pendingOptions = computed(() => [{ value: '', label: '未选择' }, ...groupChoices.value])
 const targetOptions = computed(() => [{ value: '', label: '未选择（选择后即可一键移入隔离）' }, ...groupChoices.value])
 const quotaCountByOptions = [{ value: 'verdict', label: '按检测状态 / 时间线' }, { value: 'group', label: '按分组（正常组 / 隔离组）' }]
+const todayUsageModeOptions = [
+  { value: 'real', label: '真实用量（排除检测计量 Key）' },
+  { value: 'all', label: '全部用量（含测试）' },
+  { value: 'test', label: '仅测试用量（检测计量 Key）' },
+]
 const normalSelection = computed({
   get: () => cfg.value.normalGroupIds ?? [],
   set: (ids: string[]) => { cfg.value.normalGroupIds = ids },
@@ -1141,6 +1147,10 @@ function save() {
           <div class="field">
             <span class="field-label">正常 / 降智统计划分方式</span>
             <ZSelect v-model="cfg.quotaEstimate.countBy" :options="quotaCountByOptions" aria-label="正常与降智划分方式" />
+          </div>
+          <div class="field">
+            <span class="field-label">顶部今日使用默认口径</span>
+            <ZSelect v-model="cfg.quotaEstimate.todayUsageMode" :options="todayUsageModeOptions" aria-label="顶部今日使用默认口径" />
           </div>
           <div class="field">
             <label class="field-label" :for="id('exp-warn')">快到期提醒天数</label>

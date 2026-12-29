@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
-import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse, TodayUsageSummary } from '../types'
+import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse, TodayUsageBucket, TodayUsageMode, TodayUsageSummary } from '../types'
 
 const props = defineProps<{
   accounts: Account[]
@@ -10,10 +10,12 @@ const props = defineProps<{
   latestJobs: Map<string, Job>
   config?: Config
   now: number
+  savingDefaultUsageMode?: boolean
 }>()
 
 const emit = defineEmits<{
   filter: [payload: { plan?: string; result?: string }]
+  setDefaultUsageMode: [mode: TodayUsageMode]
 }>()
 
 type PopKey = 'paid' | 'normal.plus' | 'normal.pro' | 'degraded.plus' | 'degraded.pro' | 'concurrency' | 'todayUsage'
@@ -32,6 +34,40 @@ const todayUsage = ref<TodayUsageSummary | null>(null)
 const todayUsageLoading = ref(false)
 const todayUsageError = ref('')
 let todayTimer: ReturnType<typeof setInterval> | null = null
+
+const savedDefaultUsageMode = computed<TodayUsageMode>(() => {
+  const m = props.config?.quotaEstimate?.todayUsageMode
+  return m === 'all' || m === 'test' || m === 'real' ? m : 'real'
+})
+const usageMode = ref<TodayUsageMode>(savedDefaultUsageMode.value)
+const usageModeTouched = ref(false)
+watch(savedDefaultUsageMode, (next) => {
+  if (!usageModeTouched.value) usageMode.value = next
+})
+
+const USAGE_MODE_LABELS: Record<TodayUsageMode, { pill: string; short: string; full: string }> = {
+  real: { pill: '今日真实', short: '真实', full: '真实用量（已排除测试）' },
+  all: { pill: '今日全部', short: '全部', full: '全部用量（含测试）' },
+  test: { pill: '今日测试', short: '测试', full: '测试用量（检测计量 Key）' },
+}
+
+function selectUsageMode(mode: TodayUsageMode) {
+  usageMode.value = mode
+  usageModeTouched.value = true
+}
+
+function bucketFor(mode: TodayUsageMode): TodayUsageBucket | null {
+  const u = todayUsage.value
+  if (!u) return null
+  if (mode === 'real') return u.real ?? u
+  if (mode === 'test') return u.test ?? null
+  return u.all ?? u
+}
+
+const activeUsage = computed<TodayUsageBucket | null>(() => bucketFor(usageMode.value))
+const testUsageBucket = computed<TodayUsageBucket | null>(() => bucketFor('test'))
+
+const usagePillTone = computed(() => (usageMode.value === 'test' ? 'tone-amber' : 'tone-info'))
 
 function fmtCompactTok(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
@@ -68,14 +104,14 @@ async function loadTodayUsage(refresh = false) {
 }
 
 const filteredUsageModels = computed(() => {
-  const list = todayUsage.value?.models ?? []
+  const list = activeUsage.value?.models ?? []
   const kw = usageModelSearch.value.trim().toLowerCase()
   if (!kw) return list
   return list.filter(m => m.model.toLowerCase().includes(kw))
 })
 
 const todaySuccessRate = computed(() => {
-  const u = todayUsage.value
+  const u = activeUsage.value
   if (!u || !u.requests) return null
   return Math.round((u.succeeded / u.requests) * 1000) / 10
 })
@@ -87,7 +123,7 @@ const todayUpdatedText = computed(() => {
 })
 
 const cacheRateTone = computed(() => {
-  const r = todayUsage.value?.cacheHitRate
+  const r = activeUsage.value?.cacheHitRate
   if (r == null) return ''
   if (r >= 60) return 'tone-green'
   if (r >= 30) return 'tone-info'
@@ -605,13 +641,13 @@ onUnmounted(() => {
 
       <button
         type="button"
-        class="qs-pill qs-toggle tone-info"
-        :class="{ open: openKey === 'todayUsage' }"
+        class="qs-pill qs-toggle"
+        :class="[usagePillTone, { open: openKey === 'todayUsage' }]"
         :aria-expanded="openKey === 'todayUsage'"
         @click="toggle('todayUsage', $event)"
       >
-        <span class="qs-label">今日使用</span>
-        <strong class="qs-val tabular">{{ todayUsage?.available ? money(todayUsage.usd) : '—' }}</strong>
+        <span class="qs-label">{{ USAGE_MODE_LABELS[usageMode].pill }}</span>
+        <strong class="qs-val tabular">{{ activeUsage?.available ? money(activeUsage.usd) : '—' }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
 
@@ -623,7 +659,7 @@ onUnmounted(() => {
         @click="toggle('todayUsage', $event)"
       >
         <span class="qs-label">缓存率</span>
-        <strong class="qs-val tabular">{{ todayUsage?.cacheHitRate != null ? `${todayUsage.cacheHitRate.toFixed(1)}%` : '—' }}</strong>
+        <strong class="qs-val tabular">{{ activeUsage?.cacheHitRate != null ? `${activeUsage.cacheHitRate.toFixed(1)}%` : '—' }}</strong>
       </button>
 
       <span
@@ -792,50 +828,76 @@ onUnmounted(() => {
     >
       <div class="qs-pop-head">
         <div>
-          <strong>今日使用明细</strong>
+          <strong>今日使用明细 · {{ USAGE_MODE_LABELS[usageMode].short }}</strong>
           <small class="qs-scope-sub">
             {{ todayUsage?.timezone || 'Asia/Shanghai' }} · 今日 00:00 至今<template v-if="todayUpdatedText"> · 更新于 {{ todayUpdatedText }}</template>
           </small>
         </div>
-        <button type="button" class="qs-refresh-btn" :disabled="todayUsageLoading" @click="loadTodayUsage(true)">
-          <RefreshCw :size="12" :class="{ spin: todayUsageLoading }" />
-          <span>{{ todayUsageLoading ? '刷新中' : '刷新' }}</span>
+        <div class="qs-head-actions">
+          <button
+            v-if="usageMode !== savedDefaultUsageMode"
+            type="button"
+            class="qs-default-btn"
+            :disabled="savingDefaultUsageMode"
+            @click="emit('setDefaultUsageMode', usageMode); usageModeTouched = false"
+          >{{ savingDefaultUsageMode ? '保存中' : '设为默认' }}</button>
+          <span v-else class="qs-default-tag">当前默认</span>
+          <button type="button" class="qs-refresh-btn" :disabled="todayUsageLoading" @click="loadTodayUsage(true)">
+            <RefreshCw :size="12" :class="{ spin: todayUsageLoading }" />
+            <span>{{ todayUsageLoading ? '刷新中' : '刷新' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="qs-mode-seg tabular" role="tablist" aria-label="今日使用统计口径">
+        <button
+          v-for="m in (['real', 'all', 'test'] as const)"
+          :key="m"
+          type="button"
+          role="tab"
+          class="qs-mode-btn"
+          :class="{ active: usageMode === m, 'is-test': m === 'test' }"
+          :aria-selected="usageMode === m"
+          @click="selectUsageMode(m)"
+        >
+          <span>{{ USAGE_MODE_LABELS[m].short }}</span>
+          <b v-if="bucketFor(m)?.available">{{ money(bucketFor(m)!.usd) }}</b>
         </button>
       </div>
 
       <div class="qs-conc-kpis tabular">
-        <div class="qs-conc-kpi is-usage">
-          <span>今日消费额度</span>
-          <b>{{ todayUsage?.available ? fmtUsdExact(todayUsage.usd) : '—' }}</b>
+        <div class="qs-conc-kpi" :class="usageMode === 'test' ? 'is-test-kpi' : 'is-usage'">
+          <span>{{ usageMode === 'real' ? '真实消费额度' : usageMode === 'test' ? '测试消费额度' : '全部消费额度' }}</span>
+          <b>{{ activeUsage?.available ? fmtUsdExact(activeUsage.usd) : '—' }}</b>
         </div>
         <div class="qs-conc-kpi">
           <span>请求数 / 成功率</span>
           <b>
-            {{ todayUsage?.available ? fmtCompactCount(todayUsage.requests) : '—' }}
+            {{ activeUsage?.available ? fmtCompactCount(activeUsage.requests) : '—' }}
             <small v-if="todaySuccessRate != null" class="qs-kpi-sub">{{ todaySuccessRate }}%</small>
           </b>
         </div>
         <div class="qs-conc-kpi">
           <span>缓存命中率</span>
           <b :class="cacheRateTone">
-            {{ todayUsage?.cacheHitRate != null ? `${todayUsage.cacheHitRate.toFixed(1)}%` : '—' }}
-            <small v-if="todayUsage?.available" class="qs-kpi-sub">{{ fmtCompactTok(todayUsage.totalTokens) }}</small>
+            {{ activeUsage?.cacheHitRate != null ? `${activeUsage.cacheHitRate.toFixed(1)}%` : '—' }}
+            <small v-if="activeUsage?.available" class="qs-kpi-sub">{{ fmtCompactTok(activeUsage.totalTokens) }}</small>
           </b>
         </div>
       </div>
 
-      <div v-if="todayUsage?.available" class="qs-tok-strip tabular">
-        <span>输入 <b>{{ fmtCompactTok(todayUsage.inputTokens) }}</b></span>
-        <span>输出 <b>{{ fmtCompactTok(todayUsage.outputTokens) }}</b></span>
-        <span>缓存读取 <b>{{ fmtCompactTok(todayUsage.cachedTokens) }}</b></span>
-        <span v-if="todayUsage.cacheWriteTokens > 0">缓写 <b>{{ fmtCompactTok(todayUsage.cacheWriteTokens) }}</b></span>
+      <div v-if="activeUsage?.available" class="qs-tok-strip tabular">
+        <span>输入 <b>{{ fmtCompactTok(activeUsage.inputTokens) }}</b></span>
+        <span>输出 <b>{{ fmtCompactTok(activeUsage.outputTokens) }}</b></span>
+        <span>缓存读取 <b>{{ fmtCompactTok(activeUsage.cachedTokens) }}</b></span>
+        <span v-if="activeUsage.cacheWriteTokens > 0">缓写 <b>{{ fmtCompactTok(activeUsage.cacheWriteTokens) }}</b></span>
       </div>
 
       <div class="qs-pop-section">
         <div class="qs-model-head">
           <span class="qs-pop-sec-title">按模型使用额度（{{ filteredUsageModels.length }}）</span>
           <input
-            v-if="(todayUsage?.models?.length || 0) > 5"
+            v-if="(activeUsage?.models?.length || 0) > 5"
             v-model="usageModelSearch"
             type="search"
             class="qs-model-search"
@@ -848,10 +910,10 @@ onUnmounted(() => {
         <div v-else-if="filteredUsageModels.length" class="qs-model-list tabular">
           <div v-for="m in filteredUsageModels" :key="m.model" class="qs-usage-model-row">
             <span class="qs-model-name mono" :title="m.model">{{ m.model }}</span>
-            <span class="qs-pop-bar tone-blue-bar">
+            <span class="qs-pop-bar" :class="usageMode === 'test' ? 'tone-amber-bar' : 'tone-blue-bar'">
               <i :style="{ width: `${Math.max(m.usd > 0 ? 2 : 0, Math.round(m.sharePct))}%` }" />
             </span>
-            <strong class="tone-info" :title="`占比 ${m.sharePct.toFixed(1)}% · 输入 ${fmtCompactTok(m.inputTokens)} / 输出 ${fmtCompactTok(m.outputTokens)} / 缓存 ${fmtCompactTok(m.cachedTokens)}`">
+            <strong :class="usageMode === 'test' ? 'tone-amber' : 'tone-info'" :title="`占比 ${m.sharePct.toFixed(1)}% · 输入 ${fmtCompactTok(m.inputTokens)} / 输出 ${fmtCompactTok(m.outputTokens)} / 缓存 ${fmtCompactTok(m.cachedTokens)}`">
               {{ fmtUsdExact(m.usd) }}
             </strong>
             <small :title="`请求 ${m.requests.toLocaleString()} 次（成功 ${m.succeeded.toLocaleString()}） · Token ${fmtCompactTok(m.totalTokens)}`">
@@ -859,10 +921,15 @@ onUnmounted(() => {
             </small>
           </div>
         </div>
-        <div v-else class="qs-model-state">今日暂无模型消耗记录。</div>
+        <div v-else class="qs-model-state">{{ usageMode === 'test' && !todayUsage?.hasTestKey ? '尚未在参数配置中选择检测计量 Key，无法统计测试消耗。' : '当前口径下今日暂无模型消耗记录。' }}</div>
       </div>
 
-      <p class="qs-pop-note">数据来自 CPR 宿主今日用量统计（15 秒缓存，每 60 秒自动更新）；缓存率 = 缓存读取 ÷ 输入 Token。</p>
+      <p v-if="todayUsage?.hasTestKey && testUsageBucket?.available" class="qs-pop-note">
+        <template v-if="usageMode === 'real'">已扣除检测计量 Key 今日测试消耗（{{ fmtUsdExact(testUsageBucket.usd) }} · {{ fmtCompactCount(testUsageBucket.requests) }} 次 · {{ fmtCompactTok(testUsageBucket.totalTokens) }} Token）。</template>
+        <template v-else-if="usageMode === 'test'">仅统计当前检测计量 Key 产生的探针测试消耗（含题库/指纹/音频/top_p）。</template>
+        <template v-else>全部用量含检测测试消耗 {{ fmtUsdExact(testUsageBucket.usd) }}（{{ fmtCompactCount(testUsageBucket.requests) }} 次）；可切换「真实」剔除测试流量。</template>
+      </p>
+      <p v-else class="qs-pop-note">数据来自 CPR 宿主今日用量统计（15 秒缓存，每 60 秒自动更新）；未配置检测计量 Key 时「真实」与「全部」一致。</p>
     </div>
   </div>
 </template>
@@ -1071,6 +1138,90 @@ onUnmounted(() => {
 }
 .qs-conc-kpi.is-usage b {
   color: #0284c7;
+}
+.qs-conc-kpi.is-test-kpi {
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.26);
+}
+.qs-conc-kpi.is-test-kpi b {
+  color: #d97706;
+}
+.qs-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.qs-default-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(2, 132, 199, 0.32);
+  background: rgba(2, 132, 199, 0.08);
+  color: #0284c7;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.qs-default-btn:hover:not(:disabled) {
+  background: rgba(2, 132, 199, 0.16);
+}
+.qs-default-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.qs-default-tag {
+  font-size: 11px;
+  color: var(--label-3);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-fill);
+}
+.qs-mode-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-fill);
+  border: 1px solid var(--separator);
+}
+.qs-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.qs-mode-btn b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-3);
+}
+.qs-mode-btn:hover {
+  color: var(--label);
+}
+.qs-mode-btn.active {
+  background: var(--surface);
+  border-color: var(--separator-strong);
+  color: var(--label);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+}
+.qs-mode-btn.active b {
+  color: #0284c7;
+}
+.qs-mode-btn.active.is-test b {
+  color: #d97706;
 }
 .qs-kpi-sub {
   margin-left: 4px;
