@@ -413,6 +413,7 @@ struct State {
     hits: BTreeMap<String, host::RequestLog>,
     buckets: Vec<Bucket>,
     dropped: u64,
+    cached_accounts: Option<(u64, Vec<crate::domain::Account>)>,
 }
 impl State {
     fn in_scope(&self, id: &str) -> bool {
@@ -610,20 +611,47 @@ impl Monitor {
             )
         };
         let rows = host::accounts(host).await;
-        if let Some(p) = filter {
-            let eligible = rows.as_ref().ok().map(|accounts| {
-                accounts
-                    .iter()
-                    .filter(|a| a.enabled && a.supported && a.matches_scope(&p.plans, &p.groups))
-                    .map(|a| a.id.clone())
-                    .collect()
-            });
+        if let Ok(list) = &rows {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let mut s = self.state.lock().unwrap();
+            s.cached_accounts = Some((now_ms, list.clone()));
+            if let Some(p) = filter
+                && s.epoch == epoch
+                && s.scope_request == request
+            {
+                s.eligible = Some(
+                    list.iter()
+                        .filter(|a| {
+                            a.enabled && a.supported && a.matches_scope(&p.plans, &p.groups)
+                        })
+                        .map(|a| a.id.clone())
+                        .collect(),
+                );
+            }
+        } else if filter.is_some() {
             let mut s = self.state.lock().unwrap();
             if s.epoch == epoch && s.scope_request == request {
-                s.eligible = eligible;
+                s.eligible = None;
             }
         }
         rows
+    }
+
+    pub async fn accounts_cached(
+        &self,
+        host: &HostClient,
+        max_age_ms: u64,
+        now_ms: u64,
+    ) -> Result<Vec<crate::domain::Account>, PluginFault> {
+        if max_age_ms > 0
+            && let Some((ts, rows)) = &self.state.lock().unwrap().cached_accounts
+            && now_ms.saturating_sub(*ts) <= max_age_ms
+        {
+            return Ok(rows.clone());
+        }
+        self.accounts(host).await
     }
 
     pub async fn flush(&self, host: &HostClient) -> Result<(), PluginFault> {

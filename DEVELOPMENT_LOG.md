@@ -1,5 +1,34 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.4`：纯按时长复活转正、企微多条定时日报（昨日/今日用量）与秒级预览、随机错峰高并发
+
+- **需求（来自 `v0.1.3` 线上实测反馈）**：
+  1. 复活观察期改为纯按「持续正常时长」转正常（不再卡 3 次测试门槛）；时间线按次数容错，移除多余的「短降智忽略时长（小时）」。
+  2. 企微定时日报支持多条定时（如 08:30 发昨日全部使用量 + 当前账号情况，19:30 发今日截至当前使用量 + 当前账号情况），并修复 `降智总数` 与 `Plus+Pro` 口径不一致问题。
+  3. 解决「刷新实时预览」慢卡问题。
+  4. 缓解批量检测排队 4–5 分钟问题，支持高并发 + 随机错峰延迟。
+- **改动**：
+  - 后端：
+    - `backend/src/health.rs`：`advance_recovery` 仅按 `elapsed >= observe_ms` 与 `observe_tolerant_errors` 判定毕业回归正常（保留 `min_pass_rounds` 字段反序列化兼容）；`TimelineConfig::default().streak_ignore_hours` 置 `0`。
+    - `backend/src/domain.rs`、`backend/src/manager.rs`：默认 `max_concurrency` 由 `4` 提至 `12`（核实 CPR 宿主 `MAX_MODEL_STREAMS_PER_CALL = 16` 硬限制，范围保持 `1..=16`）；新增 `probe_jitter_max_ms`（`0..=30000`，默认 `1500`）并在 `ProbeTask::run()` 中通过 `getrandom` 无锁随机错峰休眠。
+    - `backend/src/passive.rs`：`Monitor` 缓存最近拉取的账号快照并暴露 `accounts_cached(host, max_age_ms, now_ms)`。
+    - `backend/src/wecom.rs`、`backend/src/main.rs`：
+      - 新增 `WeComDigestSlot` 与 `WeComConfig.digest_schedules`（默认预置 08:30 昨日总结 + 19:30 今日播报，最多 12 条，完全兼容旧单条字段）；`WeComState` 按计划追踪 `schedule_dues` 并支持多计划到点依次推送；
+      - 接入 CPR SDK `host.query_usage_statistics` 按时区并行查询昨日全天与今日截至当前真实消费金额、请求数与总 Token（`fetch_usage_pair`），新增 `usage_window_label`、`usage_usd`、`usage_requests`、`usage_tokens`、`yesterday_*`、`today_*`、`slot_name` 变量；修复 `degraded_total` 统计口径使其包含 `recovering_total` 与 `plus_degraded + pro_degraded` 对齐；
+      - `POST api/wecom/preview` 提前在无锁路径下并行拉取 60 秒账号缓存与用量统计，消除锁竞争慢卡；`POST api/wecom/test` 支持按 `slotId` 发送指定日报。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/components/HealthCell.vue`、`frontend/src/components/TimelineModal.vue`、`frontend/src/components/Settings.vue`：
+      - 复活观察胶囊精简为 `观察 X小时/24h`（去 `/3轮`）；「降智处理 → 复活观察期」精简为「持续正常时长（小时）」+「观察期偶发容错（次）」；「题库与时间线」移除「短降智忽略时长（小时）」；
+      - 主表 `HealthCell.vue` 与 `TimelineModal.vue` 的 30 格探针色条反转为「左新右旧」（最左为最新一轮）；顶部 `QuotaSummaryStrip.vue`、`App.vue` 与 `wecom.rs` 将处于「复活观察中」且已通过 `≥ 3` 次正常探测的账号计入「正常」统计与额度容量（同时保留 `观察中` 提示，分组仍待满观察时长回归）；
+      - 「检测请求」新增「随机错峰延迟（毫秒）」并说明宿主 16 路并发流上限；
+      - 「企微通知」升级为多条定时日报计划管理卡片（新增/删除/独立启停/昨日或今日使用量/单条预览/单条立即发送），并基于缓存变量与预设实现 **0ms 本地即时预览**。
+  - 版本与发布：递增补丁版本至 `0.1.4`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.4.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（59 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 与 390×780）：验证了主表复活观察胶囊无 `/3轮`、`检测请求` 新增随机错峰延迟、`题库与时间线` 已移除短降智忽略时长、`降智处理` 已移除最少通过轮数，以及 `企微通知` 多条定时日报（08:30 昨日全天 / 19:30 今日当前）切换与 0ms 本地预览更新、新增与删除计划，零控制台报错与失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机 `host.usage.statistics.query` 返回值与 `v0.1.4` Linux `x86_64` 打包发版待推送后在宿主机验证；单次维护回调最高并行数受 CPR 宿主 `MAX_MODEL_STREAMS_PER_CALL = 16` 限制。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.3`：修正额度默认基准与 3% 反推、探针完整回复/报错详情与排队状态数防抖
 
 - **需求（来自 `v0.1.2` 线上实测截图反馈）**：

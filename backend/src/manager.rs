@@ -565,21 +565,16 @@ impl Manager {
             state.control.error_trigger.since = Some(now() + TRIGGER_OVERLAP_MS);
         }
         let timeline_changed = state.control.config.timeline != config.timeline;
-        let wecom_schedule_changed = state.control.config.wecom.schedule_fingerprint()
-            != config.wecom.schedule_fingerprint();
+        let prev_wecom = state.control.config.wecom.clone();
         state.control.config = config;
         if timeline_changed {
             state.health.bump_revision();
         }
-        if !state.control.config.wecom.enabled || !state.control.config.wecom.digest_enabled {
-            state.control.wecom_state.next_digest_due = None;
-            if !state.control.config.wecom.enabled {
-                state.control.wecom_state.last_error = None;
-            }
-        } else if wecom_schedule_changed || state.control.wecom_state.next_digest_due.is_none() {
-            state.control.wecom_state.next_digest_due =
-                state.control.config.wecom.next_digest_due(now());
+        if !state.control.config.wecom.enabled {
+            state.control.wecom_state.last_error = None;
         }
+        let wecom_cfg = state.control.config.wecom.clone();
+        wecom_cfg.sync_state_dues(Some(&prev_wecom), &mut state.control.wecom_state, now());
         state.refresh_schedule_summary();
         if serde_json::to_vec(&state.control).unwrap().len() > host::STATE_LIMIT {
             return Err(fault(
@@ -2627,41 +2622,122 @@ impl Manager {
         Ok(())
     }
 
-    async fn build_wecom_digest(
+    pub async fn wecom_preview_snapshot(
         &mut self,
         host: &HostClient,
-        override_wecom: Option<&crate::wecom::WeComConfig>,
-    ) -> Result<(String, BTreeMap<String, String>), PluginFault> {
+        override_wecom: Option<crate::wecom::WeComConfig>,
+    ) -> Result<
+        (
+            Config,
+            Arc<crate::passive::Monitor>,
+            BTreeMap<String, crate::health::AccountHealthView>,
+            f64,
+            crate::wecom::WeComState,
+        ),
+        PluginFault,
+    > {
         let mut cfg = self.control.config.clone();
         if let Some(wc) = override_wecom {
-            cfg.wecom = wc.clone();
+            cfg.wecom = wc;
         }
-        let accounts = self.passive.accounts(host).await?;
         self.health.load(host).await?;
         self.lifecycle.load(host).await?;
         let health_map = self.health.snapshot(&cfg.timeline);
         let lc = self.lifecycle.snapshot(now());
         let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
-        let vars =
-            crate::wecom::build_digest_vars(&cfg, &accounts, &health_map, total_output_usd, now());
-        let markdown = crate::wecom::render_digest_markdown(&cfg.wecom, &vars);
+        Ok((
+            cfg,
+            self.passive.clone(),
+            health_map,
+            total_output_usd,
+            self.control.wecom_state.clone(),
+        ))
+    }
+
+    async fn build_wecom_digest(
+        &mut self,
+        host: &HostClient,
+        override_wecom: Option<&crate::wecom::WeComConfig>,
+        slot_id: Option<&str>,
+        allow_cache: bool,
+    ) -> Result<(String, BTreeMap<String, String>), PluginFault> {
+        let mut cfg = self.control.config.clone();
+        if let Some(wc) = override_wecom {
+            cfg.wecom = wc.clone();
+        }
+        let ts = now();
+        let slot = cfg.wecom.slot_by_id(slot_id);
+        let max_age = if allow_cache { 60_000 } else { 0 };
+        let (accounts_res, usage_pair) = tokio::join!(
+            self.passive.accounts_cached(host, max_age, ts),
+            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, ts),
+        );
+        let accounts = accounts_res?;
+        self.health.load(host).await?;
+        self.lifecycle.load(host).await?;
+        let health_map = self.health.snapshot(&cfg.timeline);
+        let lc = self.lifecycle.snapshot(ts);
+        let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
+        let vars = crate::wecom::build_digest_vars(
+            &cfg,
+            &accounts,
+            &health_map,
+            total_output_usd,
+            &usage_pair,
+            &slot,
+            ts,
+        );
+        let markdown = crate::wecom::render_digest_markdown(&cfg.wecom, &slot, &vars);
         Ok((markdown, vars))
     }
 
     async fn run_due_wecom_digest(&mut self, host: &HostClient) {
         let ts = now();
-        self.control.wecom_state.next_digest_due = self.control.config.wecom.next_digest_due(ts);
+        let fired = self
+            .control
+            .config
+            .wecom
+            .take_due_slots(&mut self.control.wecom_state, ts);
+        if fired.is_empty() {
+            let _ = self.save(host).await;
+            return;
+        }
         let webhook = self.control.config.wecom.webhook_url.clone();
-        let result = match self.build_wecom_digest(host, None).await {
-            Ok((md, _)) => crate::wecom::send_markdown(host, &webhook, &md).await,
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(()) => {
-                self.control.wecom_state.last_digest_at = Some(now());
-                self.control.wecom_state.last_error = None;
-                self.control.wecom_state.sent_total =
-                    self.control.wecom_state.sent_total.saturating_add(1);
+        let cfg = self.control.config.clone();
+        let (accounts_res, usage_pair) = tokio::join!(
+            self.passive.accounts(host),
+            crate::wecom::fetch_usage_pair(host, &cfg.wecom.digest_timezone, ts),
+        );
+        match accounts_res {
+            Ok(accounts) => {
+                let _ = self.health.load(host).await;
+                let _ = self.lifecycle.load(host).await;
+                let health_map = self.health.snapshot(&cfg.timeline);
+                let lc = self.lifecycle.snapshot(ts);
+                let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
+                for slot in &fired {
+                    let vars = crate::wecom::build_digest_vars(
+                        &cfg,
+                        &accounts,
+                        &health_map,
+                        total_output_usd,
+                        &usage_pair,
+                        slot,
+                        ts,
+                    );
+                    let md = crate::wecom::render_digest_markdown(&cfg.wecom, slot, &vars);
+                    match crate::wecom::send_markdown(host, &webhook, &md).await {
+                        Ok(()) => {
+                            self.control.wecom_state.last_digest_at = Some(now());
+                            self.control.wecom_state.last_error = None;
+                            self.control.wecom_state.sent_total =
+                                self.control.wecom_state.sent_total.saturating_add(1);
+                        }
+                        Err(e) => {
+                            self.control.wecom_state.last_error = Some(e.message);
+                        }
+                    }
+                }
             }
             Err(e) => {
                 self.control.wecom_state.last_error = Some(e.message);
@@ -2670,28 +2746,12 @@ impl Manager {
         let _ = self.save(host).await;
     }
 
-    pub async fn wecom_preview(
-        &mut self,
-        host: &HostClient,
-        draft: Option<crate::wecom::WeComConfig>,
-    ) -> Result<Value, PluginFault> {
-        let (markdown, vars) = self.build_wecom_digest(host, draft.as_ref()).await?;
-        Ok(json!({
-            "markdown": markdown,
-            "vars": vars,
-            "presets": {
-                "brief": crate::wecom::PRESET_BRIEF,
-                "standard": crate::wecom::PRESET_STANDARD,
-            },
-            "state": self.control.wecom_state,
-        }))
-    }
-
     pub async fn wecom_send_test(
         &mut self,
         host: &HostClient,
         draft: Option<crate::wecom::WeComConfig>,
         kind: &str,
+        slot_id: Option<&str>,
     ) -> Result<Value, PluginFault> {
         let active_cfg = draft
             .clone()
@@ -2701,11 +2761,12 @@ impl Manager {
             return Err(fault("请先填写企业微信机器人 Webhook 地址"));
         }
         let (markdown, _) = if kind == "digest" {
-            self.build_wecom_digest(host, Some(&active_cfg)).await?
+            self.build_wecom_digest(host, Some(&active_cfg), slot_id, false)
+                .await?
         } else {
             let vars = BTreeMap::new();
             let text = format!(
-                "### 🔔 CPR 哨兵 · 企微通道连通测试\n\n> 状态：<font color=\"info\">**Webhook 连接正常**</font>\n> 版本：`v{}`\n> 说明：实时降智/复活告警与定时汇总通知已就绪。",
+                "### 🔔 CPR 哨兵 · 企微通道连通测试\n\n> 状态：<font color=\"info\">**Webhook 连接正常**</font>\n> 版本：`v{}`\n> 说明：实时降智/复活告警与多条定时日报通知已就绪。",
                 env!("CARGO_PKG_VERSION")
             );
             (text, vars)
@@ -3156,6 +3217,7 @@ impl Manager {
         self.jobs[i].0.message = format!("第{}轮，正在检测", self.jobs[i].0.rounds.len() + 1);
         self.save_job(host, i).await?;
         self.progress.phase(&self.jobs[i].0.id,"requesting",json!({"round":self.jobs[i].0.rounds.len()+1,"attempt":self.jobs[i].0.round_attempts,"challenge":idx+1,"challengeCount":self.jobs[i].0.challenges.len(),"expectedCount":challenge.expected_count}));
+        let jitter_ms = sample_jitter_ms(self.control.config.probe_jitter_max_ms);
         Ok(Some(ProbeTask {
             job: self.jobs[i].0.clone(),
             prompt: challenge.prompt,
@@ -3164,6 +3226,7 @@ impl Manager {
             host: host.clone(),
             deadline: self.deadline.map(|d| d.checked_sub(reserve).unwrap_or(d)),
             target_window: desired,
+            jitter_ms,
             progress: self.progress.clone(),
         }))
     }
@@ -3473,6 +3536,17 @@ impl Manager {
     }
 }
 
+fn sample_jitter_ms(max_ms: u32) -> u64 {
+    if max_ms == 0 {
+        return 0;
+    }
+    let mut bytes = [0u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        return 0;
+    }
+    u64::from(u32::from_le_bytes(bytes)) % (u64::from(max_ms) + 1)
+}
+
 /// One in-flight model probe. The task owns only network work: it never
 /// touches jobs, host state or the scoring worker, so several of them can run
 /// at the same time inside a single maintenance callback.
@@ -3484,10 +3558,24 @@ struct ProbeTask {
     host: HostClient,
     deadline: Option<tokio::time::Instant>,
     target_window: std::time::Duration,
+    jitter_ms: u64,
     progress: Arc<Progress>,
 }
 impl ProbeTask {
     async fn run(self) -> (String, Result<ExecutionResult, Box<ExecutionError>>) {
+        if self.jitter_ms > 0 {
+            let wait = std::time::Duration::from_millis(self.jitter_ms);
+            let capped = self
+                .deadline
+                .map(|d| {
+                    d.saturating_duration_since(tokio::time::Instant::now())
+                        .saturating_sub(std::time::Duration::from_secs(2))
+                })
+                .map_or(wait, |avail| wait.min(avail));
+            if !capped.is_zero() {
+                tokio::time::sleep(capped).await;
+            }
+        }
         let outcome = host::execute(
             &self.host,
             &self.job,

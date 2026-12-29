@@ -35,7 +35,7 @@ impl Default for TimelineConfig {
         Self {
             tolerant_errors: 2,
             recover_runs: 1,
-            streak_ignore_hours: 2,
+            streak_ignore_hours: 0,
         }
     }
 }
@@ -633,7 +633,6 @@ pub fn advance_recovery(
         return RecoveryOutcome::Unchanged;
     }
     let observe_ms = u64::from(cfg.observe_hours) * 3_600_000;
-    let min_rounds = cfg.min_pass_rounds.max(1);
     match state.phase {
         LifecyclePhase::Normal => {
             if is_degraded {
@@ -661,7 +660,7 @@ pub fn advance_recovery(
             if is_normal {
                 state.pass_rounds = state.pass_rounds.saturating_add(1);
                 let elapsed = at.saturating_sub(state.entered_at.unwrap_or(at));
-                if elapsed >= observe_ms && state.pass_rounds >= min_rounds {
+                if elapsed >= observe_ms {
                     state.phase = LifecyclePhase::Normal;
                     state.entered_at = Some(at);
                     state.pass_rounds = 0;

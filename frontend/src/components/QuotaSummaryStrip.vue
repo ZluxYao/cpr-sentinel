@@ -59,7 +59,9 @@ function pct(n: number, total: number): number {
 function accountState(a: Account, countBy: 'verdict' | 'group'): { state: 'normal' | 'degraded' | 'unknown'; recovering: boolean } {
   const h = props.healthAccounts[a.id]
   const recovering = h?.recovery?.phase === 'recovering'
+  const recoveringNormal = recovering && h?.currentState === 'normal' && (h?.recovery?.passRounds ?? 0) >= 3
   const fallbackVerdict = (): 'normal' | 'degraded' | 'unknown' => {
+    if (recoveringNormal) return 'normal'
     if (h?.recovery?.phase === 'degraded' || recovering || h?.currentState === 'degraded') return 'degraded'
     if (h?.currentState === 'normal') return 'normal'
     const job = props.latestJobs.get(a.id)
@@ -67,6 +69,7 @@ function accountState(a: Account, countBy: 'verdict' | 'group'): { state: 'norma
     if (job?.status === 'completed' && job.verdict === 'no_match') return 'normal'
     return 'unknown'
   }
+  if (recoveringNormal) return { state: 'normal', recovering }
   if (countBy === 'group') {
     const targetId = props.config?.targetGroupId
     const pendingId = props.config?.pendingGroupId
@@ -159,8 +162,8 @@ const stats = computed(() => {
       }
     }
 
-    // Quota estimate follows non-degraded accounts (normal or untested normal-group).
-    const isDegraded = st === 'degraded' || recovering
+    // Quota estimate follows non-degraded accounts (normal, including recovering accounts with >=3 passes).
+    const isDegraded = st === 'degraded'
     if (isDegraded) continue
     let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
     const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : 0

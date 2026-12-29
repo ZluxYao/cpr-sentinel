@@ -142,8 +142,7 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <div class="tl-head">
         <span class="pill dot" :class="`tone-${phaseBadge.tone}`">{{ phaseBadge.text }}</span>
         <span v-if="detail.recovery?.phase === 'recovering'" class="tl-rec-chip tabular">
-          观察 {{ formatDurMs(Math.max(0, now - (detail.recovery.enteredAt || now))) }} / {{ observeHours ?? 24 }}h
-          · 通过 {{ detail.recovery.passRounds }}/{{ minPassRounds ?? 3 }} 轮
+          持续正常 {{ formatDurMs(Math.max(0, now - (detail.recovery.enteredAt || now))) }} / {{ observeHours ?? 24 }}h
           <template v-if="detail.recovery.errorBlips"> · 容错 {{ detail.recovery.errorBlips }}</template>
         </span>
         <span v-if="loading" class="tl-loading"><LoaderCircle :size="13" class="spin" /> 同步完整历史…</span>
@@ -211,22 +210,22 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 
       <section v-if="detail.bars.length" class="tl-section">
         <div class="tl-sec-head">
-          <h4>探针最近 30 轮色条</h4>
-          <span class="tl-hint">点击任意色格查看该轮完整回复或报错详情</span>
+          <h4>探针最近 30 轮色条（左新右旧）</h4>
+          <span class="tl-hint">最左为最新一轮，点击任意色格查看完整回复或报错详情</span>
         </div>
         <div class="tl-bars">
           <div v-for="series in detail.bars" :key="series.key" class="tl-bar-row">
             <span class="tl-bar-name">{{ series.name }}</span>
             <span class="tl-bar-strip">
               <button
-                v-for="(bar, idx) in series.items"
-                :key="`${series.key}-${idx}-${bar.at}`"
+                v-for="(bar, revIdx) in [...series.items].reverse()"
+                :key="`${series.key}-${series.items.length - 1 - revIdx}-${bar.at}`"
                 type="button"
                 class="tl-pill"
-                :class="[`is-${bar.outcome}`, { active: activeBar?.series.key === series.key && activeBar?.idx === idx }]"
+                :class="[`is-${bar.outcome}`, { active: activeBar?.series.key === series.key && activeBar?.idx === series.items.length - 1 - revIdx }]"
                 :title="barTitle(series.name, bar)"
-                :aria-label="`${series.name} 第 ${idx + 1} 轮`"
-                @click="selectedBarRef = { seriesKey: series.key, barIndex: idx }"
+                :aria-label="`${series.name} 第 ${series.items.length - revIdx} 轮`"
+                @click="selectedBarRef = { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx }"
               />
             </span>
             <span class="tl-bar-count tabular">{{ series.items.length }} 次</span>

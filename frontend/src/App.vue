@@ -248,6 +248,7 @@ const resultCategory = (job?: Job) => job?.status === 'completed' && ['degraded'
 function accountResultCategory(a: Account): 'degraded' | 'no_match' | 'other' {
   const h = healthOf(a)
   if (h) {
+    if (h.recovery?.phase === 'recovering' && h.currentState === 'normal' && (h.recovery.passRounds ?? 0) >= 3) return 'no_match'
     if (h.recovery?.phase === 'degraded' || h.recovery?.phase === 'recovering' || h.currentState === 'degraded') return 'degraded'
     if (h.currentState === 'normal') return 'no_match'
   }

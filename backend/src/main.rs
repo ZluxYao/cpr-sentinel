@@ -173,6 +173,55 @@ async fn handle(
             json!({"accounts":accounts,"nextOffset":if end<rows.len(){Some(end)}else{None}}),
         );
     }
+    if route == ("POST", "api/wecom/preview") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let draft: Option<wecom::WeComConfig> = body
+            .get("wecom")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|_| host::fault("企微配置格式无效"))?;
+        let slot_id = body["slotId"].as_str().map(str::to_owned);
+        let force_refresh = body["forceRefresh"].as_bool().unwrap_or(false);
+        let (cfg, monitor, health_map, total_output_usd, wecom_state) = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.wecom_preview_snapshot(h, draft).await?
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let max_age = if force_refresh { 0 } else { 60_000 };
+        let (accounts_res, usage_pair) = tokio::join!(
+            monitor.accounts_cached(h, max_age, ts),
+            wecom::fetch_usage_pair(h, &cfg.wecom.digest_timezone, ts),
+        );
+        let accounts = accounts_res?;
+        let slot = cfg.wecom.slot_by_id(slot_id.as_deref());
+        let vars = wecom::build_digest_vars(
+            &cfg,
+            &accounts,
+            &health_map,
+            total_output_usd,
+            &usage_pair,
+            &slot,
+            ts,
+        );
+        let markdown = wecom::render_digest_markdown(&cfg.wecom, &slot, &vars);
+        return Ok(json!({
+            "markdown": markdown,
+            "vars": vars,
+            "presets": {
+                "brief": wecom::PRESET_BRIEF,
+                "standard": wecom::PRESET_STANDARD,
+            },
+            "state": wecom_state,
+        }));
+    }
     if route == ("GET", "api/health") {
         let mut m = runtime.state.lock().await;
         m.load(h).await?;
@@ -362,15 +411,6 @@ async fn handle_locked(
             };
             m.set_account_renew(h, account_id, will_renew).await
         }
-        ("POST", "api/wecom/preview") => {
-            let draft: Option<wecom::WeComConfig> = body
-                .get("wecom")
-                .filter(|v| !v.is_null())
-                .map(|v| serde_json::from_value(v.clone()))
-                .transpose()
-                .map_err(|_| host::fault("企微配置格式无效"))?;
-            m.wecom_preview(h, draft).await
-        }
         ("POST", "api/wecom/test") => {
             let draft: Option<wecom::WeComConfig> = body
                 .get("wecom")
@@ -379,7 +419,8 @@ async fn handle_locked(
                 .transpose()
                 .map_err(|_| host::fault("企微配置格式无效"))?;
             let kind = body["kind"].as_str().unwrap_or("test");
-            m.wecom_send_test(h, draft, kind).await
+            let slot_id = body["slotId"].as_str();
+            m.wecom_send_test(h, draft, kind, slot_id).await
         }
         ("POST", "api/naming/apply") => {
             let ids: Option<Vec<String>> = body

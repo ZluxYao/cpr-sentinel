@@ -271,6 +271,9 @@ pub struct DetectionConfig {
     pub target_group_id: String,
     #[serde(default = "default_max_concurrency")]
     pub max_concurrency: u32,
+    /// 随机错峰延迟上限（毫秒，0–30000，默认 1500ms），避免高并发全量启动时同一毫秒集中冲击上游。
+    #[serde(default = "default_probe_jitter_max_ms")]
+    pub probe_jitter_max_ms: u32,
     /// lm-detector challenges per round (1–3). Three valid replies give a calibrated confidence; fewer give a
     /// ranking only.
     #[serde(default = "default_challenges_per_round")]
@@ -283,7 +286,10 @@ fn default_challenges_per_round() -> u32 {
     1
 }
 fn default_max_concurrency() -> u32 {
-    4
+    12
+}
+fn default_probe_jitter_max_ms() -> u32 {
+    1500
 }
 fn default_retention_per_account() -> u32 {
     DEFAULT_RETENTION_PER_ACCOUNT
@@ -325,7 +331,8 @@ impl Default for DetectionConfig {
             auto_move_group: false,
             only_move_from_normal_groups: false,
             target_group_id: String::new(),
-            max_concurrency: 4,
+            max_concurrency: default_max_concurrency(),
+            probe_jitter_max_ms: default_probe_jitter_max_ms(),
             challenges_per_round: default_challenges_per_round(),
         }
     }
@@ -702,7 +709,10 @@ impl Config {
             return Err("每轮挑战数须为1至3".into());
         }
         if !(1..=16).contains(&self.max_concurrency) {
-            return Err("并行检测数须为1至16".into());
+            return Err("并行检测数须为1至16（受宿主单次回调最大并发流限制）".into());
+        }
+        if self.probe_jitter_max_ms > 30_000 {
+            return Err("随机错峰延迟须为0至30000毫秒".into());
         }
         if let Some(p) = &self.passive {
             p.validate()?;

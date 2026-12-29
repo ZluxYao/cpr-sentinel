@@ -73,8 +73,10 @@ function normalizeFilters(config: Config) {
   config.detectionMethod ??= 'fingerprint'
   config.probeModel = (config.probeModel ?? 'gpt-6.3-astra').trim() || 'gpt-6.3-astra'
   config.probeCases ??= []
-  config.timeline ??= { tolerantErrors: 2, recoverRuns: 1, streakIgnoreHours: 2 }
-  config.recovery ??= { enabled: false, observeHours: 24, minPassRounds: 3, observeTolerantErrors: 1, autoEnableOnRestore: true, autoRestoreGroup: true }
+  config.timeline ??= { tolerantErrors: 2, recoverRuns: 1, streakIgnoreHours: 0 }
+  config.timeline.streakIgnoreHours = 0
+  config.recovery ??= { enabled: false, observeHours: 24, minPassRounds: 1, observeTolerantErrors: 1, autoEnableOnRestore: true, autoRestoreGroup: true }
+  config.probeJitterMaxMs ??= 1500
   config.naming ??= {
     enabled: false, format: '{状态码}-{档位码}-{套餐}-{邮箱}', normalCode: '0', recoveringCode: '1', degradedCode: '2',
     tiers: {
@@ -97,13 +99,43 @@ function normalizeFilters(config: Config) {
     notifyOnRestored: true,
     digestEnabled: false,
     digestKind: 'daily',
-    digestTime: '09:00',
+    digestTime: '08:30',
     digestIntervalMinutes: 360,
     digestTimezone: 'Asia/Shanghai',
     reportMode: 'standard',
     customTemplate: '',
     expiringDays: 7,
     upgradeStreakDays: 7,
+    digestSchedules: [
+      { id: 'morning', name: '早报 · 昨日总结', enabled: true, kind: 'daily', time: '08:30', intervalMinutes: 360, usageWindow: 'yesterday', reportMode: 'standard', customTemplate: '' },
+      { id: 'evening', name: '晚报 · 今日播报', enabled: true, kind: 'daily', time: '19:30', intervalMinutes: 360, usageWindow: 'today', reportMode: 'standard', customTemplate: '' },
+    ],
+  }
+  if (!config.wecom.digestSchedules?.length) {
+    config.wecom.digestSchedules = [
+      {
+        id: 'morning',
+        name: '早报 · 昨日总结',
+        enabled: true,
+        kind: config.wecom.digestKind || 'daily',
+        time: config.wecom.digestTime || '08:30',
+        intervalMinutes: config.wecom.digestIntervalMinutes || 360,
+        usageWindow: 'yesterday',
+        reportMode: config.wecom.reportMode || 'standard',
+        customTemplate: '',
+      },
+      {
+        id: 'evening',
+        name: '晚报 · 今日播报',
+        enabled: true,
+        kind: 'daily',
+        time: '19:30',
+        intervalMinutes: 360,
+        usageWindow: 'today',
+        reportMode: config.wecom.reportMode || 'standard',
+        customTemplate: '',
+      },
+    ]
   }
   config.triggerPlans ??= []
   config.triggerGroups ??= []
@@ -254,12 +286,18 @@ const wecomError = computed(() => {
   const url = (w.webhookUrl || '').trim()
   if (w.enabled && !url) return '开启企业微信通知前，请先填写 Webhook 地址。'
   if (url && !/^https:\/\/\S+/.test(url)) return 'Webhook 地址须为有效的 HTTPS URL。'
-  if (!['daily', 'interval'].includes(w.digestKind)) return '定时通知周期方式无效。'
-  if (!Number.isInteger(w.digestIntervalMinutes) || w.digestIntervalMinutes < 15 || w.digestIntervalMinutes > 43200) return '定时通知间隔须为 15–43200 分钟。'
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(w.digestTime || '')) return '每日推送时刻须为 HH:MM（00:00–23:59）。'
-  if (w.enabled && w.digestEnabled && w.reportMode === 'custom' && !w.customTemplate.trim()) return '选择自定义模板时，请填写模板内容或先载入预设。'
   if (!Number.isInteger(w.expiringDays) || w.expiringDays < 1 || w.expiringDays > 365) return '到期提醒天数须为 1–365 天。'
   if (!Number.isInteger(w.upgradeStreakDays) || w.upgradeStreakDays < 1 || w.upgradeStreakDays > 365) return '可升级连续正常天数须为 1–365 天。'
+  const slots = w.digestSchedules ?? []
+  if (slots.length > 12) return '企微定时日报最多配置 12 条计划。'
+  for (const s of slots) {
+    if (!s.name.trim()) return '企微定时日报名称不能为空。'
+    if (s.kind === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.time || '')) return `定时日报「${s.name}」的时刻须为 HH:MM。`
+    if (s.kind === 'interval' && (!Number.isInteger(s.intervalMinutes) || s.intervalMinutes < 15 || s.intervalMinutes > 43200)) return `定时日报「${s.name}」的间隔须为 15–43200 分钟。`
+    if (w.enabled && w.digestEnabled && s.enabled && s.reportMode === 'custom' && !(s.customTemplate || '').trim() && !w.customTemplate.trim()) {
+      return `定时日报「${s.name}」选择了自定义模板，请先填写模板内容。`
+    }
+  }
   return ''
 })
 const wecomReportModes = [
@@ -267,9 +305,20 @@ const wecomReportModes = [
   { value: 'standard', label: '标准运营汇总' },
   { value: 'custom', label: '自定义模板' },
 ]
+const wecomUsageWindowOptions = [
+  { value: 'yesterday', label: '昨日全天使用量' },
+  { value: 'today', label: '今日截至当前使用量' },
+]
 const wecomTemplateVars = [
+  { key: 'slot_name', label: '计划名称' },
   { key: 'now_date', label: '日期' },
   { key: 'now_time', label: '时间' },
+  { key: 'usage_window_label', label: '用量周期' },
+  { key: 'usage_usd', label: '当期消费' },
+  { key: 'usage_requests', label: '当期请求' },
+  { key: 'usage_tokens', label: '当期Token' },
+  { key: 'yesterday_usd', label: '昨日消费' },
+  { key: 'today_usd', label: '今日消费' },
   { key: 'paid_total', label: '付费总数' },
   { key: 'normal_rate', label: '正常率' },
   { key: 'normal_total', label: '正常数' },
@@ -292,15 +341,46 @@ const wecomTemplateVars = [
   { key: 'total_output_usd', label: '累计产额' },
 ]
 const wecomPreviewText = ref('')
+const wecomVars = ref<Record<string, string> | null>(null)
 const wecomPresets = ref<{ brief: string; standard: string } | null>(null)
+const wecomPreviewSlotId = ref('')
 const wecomBusy = ref('')
 const showWebhook = ref(false)
-async function loadWeComPreview() {
+const activeWeComSlot = computed(() => {
+  const slots = cfg.value.wecom?.digestSchedules ?? []
+  return slots.find(s => s.id === wecomPreviewSlotId.value) ?? slots.find(s => s.enabled) ?? slots[0] ?? null
+})
+const wecomRenderedPreview = computed(() => {
+  const vars = wecomVars.value
+  const presets = wecomPresets.value
+  const w = cfg.value.wecom
+  const slot = activeWeComSlot.value
+  if (!vars || !presets || !w || !slot) return wecomPreviewText.value
+  const merged: Record<string, string> = {
+    ...vars,
+    slot_name: slot.name || '定时汇总',
+    expiring_days: String(w.expiringDays ?? 7),
+    upgrade_days: String(w.upgradeStreakDays ?? 7),
+    usage_window_label: slot.usageWindow === 'yesterday' ? (vars.yesterday_label || '昨日全天') : (vars.today_label || '今日截至当前'),
+    usage_usd: slot.usageWindow === 'yesterday' ? (vars.yesterday_usd || '—') : (vars.today_usd || '—'),
+    usage_tokens: slot.usageWindow === 'yesterday' ? (vars.yesterday_tokens || '—') : (vars.today_tokens || '—'),
+    usage_requests: slot.usageWindow === 'yesterday' ? (vars.yesterday_requests || '—') : (vars.today_requests || '—'),
+  }
+  const tpl = slot.reportMode === 'brief'
+    ? presets.brief
+    : slot.reportMode === 'custom'
+      ? ((slot.customTemplate || '').trim() || w.customTemplate.trim() || presets.standard)
+      : presets.standard
+  return tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => merged[k] ?? m)
+})
+async function loadWeComPreview(forceRefresh = false) {
   if (wecomBusy.value) return
   wecomBusy.value = 'preview'
   try {
-    const r = await api.wecomPreview(cfg.value.wecom)
+    const slotId = activeWeComSlot.value?.id
+    const r = await api.wecomPreview(cfg.value.wecom, { slotId, forceRefresh })
     wecomPreviewText.value = r.markdown
+    wecomVars.value = r.vars
     wecomPresets.value = r.presets
     emit('wecomState', r.state)
   } catch (e) {
@@ -309,19 +389,50 @@ async function loadWeComPreview() {
     wecomBusy.value = ''
   }
 }
-async function sendWeCom(kind: 'test' | 'digest') {
+watch(currentSection, section => {
+  if (section === 'wecom' && !wecomVars.value && !wecomBusy.value) {
+    loadWeComPreview(false)
+  }
+})
+function addWeComSlot() {
+  const w = cfg.value.wecom
+  if (!w) return
+  const list = w.digestSchedules ??= []
+  if (list.length >= 12) return
+  const id = `slot-${Date.now().toString(36)}`
+  list.push({
+    id,
+    name: `定时日报 ${list.length + 1}`,
+    enabled: true,
+    kind: 'daily',
+    time: '12:00',
+    intervalMinutes: 360,
+    usageWindow: 'today',
+    reportMode: 'standard',
+    customTemplate: '',
+  })
+  wecomPreviewSlotId.value = id
+}
+function removeWeComSlot(id: string) {
+  const w = cfg.value.wecom
+  if (!w?.digestSchedules || w.digestSchedules.length <= 1) return
+  w.digestSchedules = w.digestSchedules.filter(s => s.id !== id)
+  if (wecomPreviewSlotId.value === id) wecomPreviewSlotId.value = w.digestSchedules[0]?.id || ''
+}
+async function sendWeCom(kind: 'test' | 'digest', slotId?: string) {
   if (wecomBusy.value) return
   const url = (cfg.value.wecom?.webhookUrl || '').trim()
   if (!url) {
     emit('error', '请先填写企业微信机器人 Webhook 地址。')
     return
   }
-  wecomBusy.value = kind
+  const targetSlot = slotId || activeWeComSlot.value?.id
+  wecomBusy.value = slotId ? `digest:${slotId}` : kind
   try {
-    const r = await api.wecomTest(cfg.value.wecom, kind)
+    const r = await api.wecomTest(cfg.value.wecom, kind, targetSlot)
     wecomPreviewText.value = r.markdown
     emit('wecomState', r.state)
-    emit('notice', kind === 'digest' ? '已向企业微信发送当前实时汇总播报。' : '企微测试通知发送成功，请查收群消息。')
+    emit('notice', kind === 'digest' ? '已向企业微信发送当前汇总播报。' : '企微测试通知发送成功，请查收群消息。')
   } catch (e) {
     emit('error', (e as Error).message)
   } finally {
@@ -329,7 +440,7 @@ async function sendWeCom(kind: 'test' | 'digest') {
   }
 }
 async function loadWeComPreset(mode: 'brief' | 'standard') {
-  if (!wecomPresets.value) await loadWeComPreview()
+  if (!wecomPresets.value) await loadWeComPreview(false)
   if (wecomPresets.value && cfg.value.wecom) {
     cfg.value.wecom.customTemplate = wecomPresets.value[mode]
   }
@@ -342,8 +453,7 @@ function insertWeComVar(key: string) {
 const recoveryNamingError = computed(() => {
   const rec = cfg.value.recovery
   if (rec) {
-    if (!Number.isInteger(rec.observeHours) || rec.observeHours < 1 || rec.observeHours > 720) return '复活观察时长须为 1–720 小时。'
-    if (!Number.isInteger(rec.minPassRounds) || rec.minPassRounds < 1 || rec.minPassRounds > 100) return '观察期最少通过轮数须为 1–100。'
+    if (!Number.isInteger(rec.observeHours) || rec.observeHours < 1 || rec.observeHours > 720) return '复活持续正常时长须为 1–720 小时。'
     if (!Number.isInteger(rec.observeTolerantErrors) || rec.observeTolerantErrors < 0 || rec.observeTolerantErrors > 5) return '观察期偶发容错次数须为 0–5。'
   }
   const n = cfg.value.naming
@@ -456,7 +566,7 @@ const dirty = computed(() => {
   return !mapping || snapshot(cfg.value, mapping) !== savedSnapshot.value
 })
 
-type NumberKey = 'challengesPerRound' | 'maxOutputTokens' | 'timeoutSeconds' | 'maxConcurrency' | 'lowConfidencePercent' | 'degradedPercent' | 'confirmationRounds' | 'lowConfidenceRetries' | 'failureRetries' | 'retryDelaySeconds' | 'retentionPerAccount' | 'triggerCooldownMinutes' | 'updateIntervalHours'
+type NumberKey = 'challengesPerRound' | 'maxOutputTokens' | 'timeoutSeconds' | 'maxConcurrency' | 'probeJitterMaxMs' | 'lowConfidencePercent' | 'degradedPercent' | 'confirmationRounds' | 'lowConfidenceRetries' | 'failureRetries' | 'retryDelaySeconds' | 'retentionPerAccount' | 'triggerCooldownMinutes' | 'updateIntervalHours'
 interface NumberField { key: NumberKey; label: string; min: number; max?: number; step?: number; help: string; detail?: string }
 function number(event:Event,key:NumberKey) {
   cfg.value[key]=Number((event.target as HTMLInputElement).value)
@@ -473,8 +583,9 @@ const requestNumbers: NumberField[] = [
   { key: 'timeoutSeconds', label: '单次请求超时（秒）', min: 0, step: 1, help: '默认 120 秒，0 表示仅受宿主调用预算限制。',
     detail: '执行时会提前预留校验和保存时间；页面即时执行预算为 170 秒，后台维护预算为 180 秒，默认 120 秒请求可完整等待，更长请求仍受本次剩余预算约束。预算内收到的部分正文通过样本校验后可接纳；仅推理内容不能作为样本。' },
   { key: 'triggerCooldownMinutes', label: '检测冷却时间（分钟）', min: 0, max: 1440, step: 1, help: '被动检测与日志触发按账户共用，手动和定时不受限制。默认 30，设为 0 关闭冷却。' },
-  { key: 'maxConcurrency', label: '并行检测数（批内同时探测账户数）', min: 1, max: 16, step: 1, help: '默认 4，最多 16；过大可能触发计量 Key 限流。',
-    detail: '同一后台回调内最多并行检测的账户数，可提升批量检测整体速度；宿主限制单次回调最多 16 路并发流，过大也可能触发计量 Key 限流而浪费重试。' },
+  { key: 'maxConcurrency', label: '并行检测数（批内同时探测账户数）', min: 1, max: 16, step: 1, help: '默认 12，上限 16（CPR 宿主单次回调最大并发流限制）；调到 16 可大幅缩短批量排队时间。',
+    detail: '同一后台回调内最多并行检测的账户数；CPR 宿主硬限制单次回调最多 16 路并发流。40+ 账号设为 16 搭配随机错峰，通常 10 秒内即可全部测完，避免长时间排队。' },
+  { key: 'probeJitterMaxMs', label: '随机错峰延迟（毫秒）', min: 0, max: 30000, step: 100, help: '默认 1500ms（0–30000）；每个探测在 0~N 毫秒内随机错峰发出，避免高并发同毫秒扎堆。' },
 ]
 const ruleNumbers: NumberField[] = [
   { key: 'confirmationRounds', label: '连续确认轮数', min: 1, max: 5, help: '每种方法独立计算连续命中轮数（1–5）。' },
@@ -980,11 +1091,6 @@ function save() {
             <input :id="id('tl-rec')" v-model.number="cfg.timeline.recoverRuns" class="control" type="number" min="1" max="10" step="1">
             <span class="help">默认 1。切入降智段后，连续几轮正常切回正常段。</span>
           </div>
-          <div class="field">
-            <label class="field-label" :for="id('tl-ign')">短降智忽略时长（小时）</label>
-            <input :id="id('tl-ign')" v-model.number="cfg.timeline.streakIgnoreHours" class="control" type="number" min="0" max="168" step="1">
-            <span class="help">默认 2。短于该时长的降智段不打断「连续正常」，设为 0 表示不忽略。</span>
-          </div>
         </div>
       </div>
 
@@ -1135,23 +1241,18 @@ function save() {
         <div class="action-box">
           <div class="action-row">
             <ZSwitch v-model="cfg.recovery.enabled" label="启用复活观察期" />
-            <span class="help">降智号首次测出正常后先进入「复活观察中」，继续复测满观察时长和轮数后才正式回归正常。</span>
+            <span class="help">降智号首次测出正常后先进入「复活观察中」，持续正常满设定时长后才正式回归正常。</span>
           </div>
           <div class="grid">
             <div class="field">
-              <label class="field-label" :for="id('rec-hours')">观察时长（小时）</label>
+              <label class="field-label" :for="id('rec-hours')">持续正常时长（小时）</label>
               <input :id="id('rec-hours')" v-model.number="cfg.recovery.observeHours" class="control" type="number" min="1" max="720" step="1">
-              <span class="help">默认 24 小时（1 天）。</span>
+              <span class="help">默认 24 小时（1 天）；按持续正常时长判断转正，不设额外轮数门槛。</span>
             </div>
             <div class="field">
-              <label class="field-label" :for="id('rec-rounds')">最少通过轮数</label>
-              <input :id="id('rec-rounds')" v-model.number="cfg.recovery.minPassRounds" class="control" type="number" min="1" max="100" step="1">
-              <span class="help">观察期内至少通过几轮检测（默认 3 轮）。</span>
-            </div>
-            <div class="field">
-              <label class="field-label" :for="id('rec-blips')">观察期偶发容错</label>
+              <label class="field-label" :for="id('rec-blips')">观察期偶发容错（次）</label>
               <input :id="id('rec-blips')" v-model.number="cfg.recovery.observeTolerantErrors" class="control" type="number" min="0" max="5" step="1">
-              <span class="help">允许的概率误判次数（默认 1），超出则打回降智隔离。</span>
+              <span class="help">允许的概率误判次数（默认 1），超出则打回降智隔离重新计时。</span>
             </div>
           </div>
           <div class="action-row">
@@ -1358,24 +1459,14 @@ function save() {
         </div>
       </div>
 
-      <div class="subhead">定时汇总通知</div>
+      <div class="subhead-row">
+        <div class="subhead">定时日报计划（{{ cfg.wecom.digestSchedules?.length ?? 0 }} / 12）</div>
+        <ZButton size="small" :disabled="(cfg.wecom.digestSchedules?.length ?? 0) >= 12" @click="addWeComSlot"><template #icon><Plus :size="13" /></template>新增定时日报</ZButton>
+      </div>
       <div class="grid">
         <div class="field span-all">
-          <ZSwitch v-model="cfg.wecom.digestEnabled" label="开启定时汇总播报" />
-          <span class="help">后台维护巡检到点自动发送当前号池正常/降智数、7 天额度容量、快到期提醒与累计产额。</span>
-        </div>
-        <div class="field">
-          <span class="field-label">推送周期</span>
-          <ZSelect v-model="cfg.wecom.digestKind" :options="kindOptions" aria-label="企微定时方式" />
-        </div>
-        <div v-if="cfg.wecom.digestKind === 'daily'" class="field">
-          <label class="field-label" :for="id('wecom-time')">每日推送时刻</label>
-          <input :id="id('wecom-time')" v-model="cfg.wecom.digestTime" class="control" type="time" required>
-        </div>
-        <div v-else class="field">
-          <label class="field-label" :for="id('wecom-interval')">推送间隔（分钟）</label>
-          <input :id="id('wecom-interval')" v-model.number="cfg.wecom.digestIntervalMinutes" class="control" type="number" min="15" max="43200" step="1">
-          <span class="help">范围 15–43200 分钟（如 360 = 每 6 小时）。</span>
+          <ZSwitch v-model="cfg.wecom.digestEnabled" label="开启定时日报播报" />
+          <span class="help">可配多条独立时刻，例如 08:30 发昨日全天使用量 + 当前号池，19:30 发今日截至当前使用量 + 当前号池。</span>
         </div>
         <div class="field">
           <span class="field-label">时区（IANA）</span>
@@ -1389,31 +1480,69 @@ function save() {
           <label class="field-label" :for="id('wecom-upg')">可升级连续正常天数</label>
           <input :id="id('wecom-upg')" v-model.number="cfg.wecom.upgradeStreakDays" class="control" type="number" min="1" max="365" step="1">
         </div>
-        <div class="field span-all">
-          <span class="field-label">汇总模板风格</span>
-          <ZSegmented v-model="cfg.wecom.reportMode" :options="wecomReportModes" aria-label="企微汇总模板" />
-        </div>
-        <div v-if="cfg.wecom.reportMode === 'custom'" class="field span-all">
-          <div class="field-row">
-            <label class="field-label" :for="id('wecom-tpl')">自定义 Markdown 模板</label>
-            <ZButton size="small" @click="loadWeComPreset('brief')">载入精简预设</ZButton>
-            <ZButton size="small" @click="loadWeComPreset('standard')">载入标准预设</ZButton>
-          </div>
-          <div class="wecom-vars">
-            <button v-for="v in wecomTemplateVars" :key="v.key" type="button" class="wecom-var-chip" :title="`点击插入 {{${v.key}}}`" @click="insertWeComVar(v.key)">{{ v.label }}</button>
-          </div>
-          <textarea :id="id('wecom-tpl')" v-model="cfg.wecom.customTemplate" class="control mono" rows="7" placeholder="输入企业微信 Markdown 模板，点击上方标签插入变量" spellcheck="false" />
-        </div>
       </div>
 
-      <div class="subhead">实时预览</div>
+      <div class="wecom-slots">
+        <article
+          v-for="slot in cfg.wecom.digestSchedules"
+          :key="slot.id"
+          class="wecom-slot"
+          :class="{ disabled: !slot.enabled, active: activeWeComSlot?.id === slot.id }"
+        >
+          <div class="wecom-slot-head">
+            <ZSwitch v-model="slot.enabled" :label="slot.enabled ? '已启用' : '已停用'" />
+            <ZInput v-model="slot.name" class="wecom-slot-name" placeholder="计划名称" aria-label="定时日报名称" />
+            <div class="wecom-slot-actions">
+              <ZButton size="small" :type="activeWeComSlot?.id === slot.id ? 'primary' : 'default'" @click="wecomPreviewSlotId = slot.id">预览</ZButton>
+              <ZButton size="small" :disabled="busy || !!wecomBusy" :loading="wecomBusy===`digest:${slot.id}`" @click="sendWeCom('digest', slot.id)">立即发</ZButton>
+              <ZButton size="small" variant="text" :disabled="(cfg.wecom.digestSchedules?.length ?? 0) <= 1" title="删除此条定时日报" @click="removeWeComSlot(slot.id)"><Trash2 :size="14" /></ZButton>
+            </div>
+          </div>
+          <div class="grid wecom-slot-grid">
+            <div class="field">
+              <span class="field-label">使用量统计范围</span>
+              <ZSelect v-model="slot.usageWindow" :options="wecomUsageWindowOptions" aria-label="使用量统计范围" />
+            </div>
+            <div class="field">
+              <span class="field-label">推送周期</span>
+              <ZSelect v-model="slot.kind" :options="kindOptions" aria-label="推送周期" />
+            </div>
+            <div v-if="slot.kind === 'daily'" class="field">
+              <label class="field-label" :for="id(`slot-time-${slot.id}`)">每日时刻</label>
+              <input :id="id(`slot-time-${slot.id}`)" v-model="slot.time" class="control" type="time" required>
+            </div>
+            <div v-else class="field">
+              <label class="field-label" :for="id(`slot-int-${slot.id}`)">间隔（分钟）</label>
+              <input :id="id(`slot-int-${slot.id}`)" v-model.number="slot.intervalMinutes" class="control" type="number" min="15" max="43200" step="1">
+            </div>
+            <div class="field">
+              <span class="field-label">模板风格</span>
+              <ZSelect v-model="slot.reportMode" :options="wecomReportModes" aria-label="模板风格" />
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div v-if="cfg.wecom.digestSchedules?.some(s => s.reportMode === 'custom')" class="field span-all wecom-custom-box">
+        <div class="field-row">
+          <label class="field-label" :for="id('wecom-tpl')">自定义 Markdown 模板（供选择「自定义模板」的计划使用）</label>
+          <ZButton size="small" @click="loadWeComPreset('brief')">载入精简预设</ZButton>
+          <ZButton size="small" @click="loadWeComPreset('standard')">载入标准预设</ZButton>
+        </div>
+        <div class="wecom-vars">
+          <button v-for="v in wecomTemplateVars" :key="v.key" type="button" class="wecom-var-chip" :title="`点击插入 {{${v.key}}}`" @click="insertWeComVar(v.key)">{{ v.label }}</button>
+        </div>
+        <textarea :id="id('wecom-tpl')" v-model="cfg.wecom.customTemplate" class="control mono" rows="7" placeholder="输入企业微信 Markdown 模板，点击上方标签插入变量" spellcheck="false" />
+      </div>
+
+      <div class="subhead">实时预览<span v-if="activeWeComSlot" class="subhead-tag"> · {{ activeWeComSlot.name }}</span></div>
       <div class="wecom-preview-box">
         <div class="field-row">
-          <span class="help">按当前真实账号池与上方表单草稿实时渲染。</span>
-          <ZButton size="small" :loading="wecomBusy==='preview'" :disabled="!!wecomBusy" @click="loadWeComPreview"><template #icon><RefreshCw :size="13" /></template>刷新实时预览</ZButton>
+          <span class="help">切换计划、用量范围或模板时本地即时渲染；点击右侧按钮重新拉取最新号池与消费数据。</span>
+          <ZButton size="small" :loading="wecomBusy==='preview'" :disabled="!!wecomBusy" @click="loadWeComPreview(true)"><template #icon><RefreshCw :size="13" /></template>刷新实时预览</ZButton>
         </div>
-        <pre v-if="wecomPreviewText" class="wecom-preview-pre">{{ wecomPreviewText }}</pre>
-        <p v-else class="help">点击「刷新实时预览」查看将要发送给企业微信的 Markdown 内容。</p>
+        <pre v-if="wecomRenderedPreview" class="wecom-preview-pre" :class="{ loading: wecomBusy === 'preview' }">{{ wecomRenderedPreview }}</pre>
+        <p v-else class="help">{{ wecomBusy === 'preview' ? '正在拉取号池与使用量快照…' : '点击「刷新实时预览」查看将要发送给企业微信的 Markdown 内容。' }}</p>
       </div>
     </section>
 
@@ -1723,6 +1852,18 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .probe-id { font-size: 11.5px; color: var(--label-3); }
 .probe-card-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .wecom-stats { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
+.subhead-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; margin-bottom: 8px; }
+.subhead-row .subhead { margin: 0; }
+.subhead-tag { font-weight: 500; color: var(--label-3); }
+.wecom-slots { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.wecom-slot { padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-fill); border: 1px solid var(--separator); display: flex; flex-direction: column; gap: 10px; transition: border-color 0.14s ease; }
+.wecom-slot.active { border-color: rgba(37, 99, 235, 0.45); }
+.wecom-slot.disabled { opacity: 0.72; }
+.wecom-slot-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wecom-slot-name { flex: 1 1 180px; min-width: 140px; }
+.wecom-slot-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.wecom-slot-grid { margin-top: 0; }
+.wecom-custom-box { margin-top: 12px; }
 .wecom-vars { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
 .wecom-var-chip {
   height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--separator-strong);
@@ -1731,7 +1872,8 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .wecom-var-chip:hover { border-color: var(--accent); color: var(--accent-text); background: var(--accent-tint); }
 .wecom-preview-box { padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-fill); display: flex; flex-direction: column; gap: 10px; }
 .wecom-preview-box .field-row { justify-content: space-between; }
-.wecom-preview-pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--separator); font-family: var(--font-mono); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--label); }
+.wecom-preview-pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--separator); font-family: var(--font-mono); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--label); transition: opacity 0.14s ease; }
+.wecom-preview-pre.loading { opacity: 0.55; }
 
 /* ---------- Trigger status ---------- */
 .stats { display: grid; gap: 6px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface-fill); font-size: var(--text-footnote); }

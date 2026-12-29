@@ -78,8 +78,18 @@ export const api = {
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),
-  wecomPreview: (wecom?: WeComConfig) => request<WeComPreview>('POST', 'api/wecom/preview', wecom ? { wecom } : {}),
-  wecomTest: (wecom?: WeComConfig, kind: 'test' | 'digest' = 'test') => request<{ ok: boolean; sentAt: number; markdown: string; state: WeComState }>('POST', 'api/wecom/test', { ...(wecom ? { wecom } : {}), kind }),
+  wecomPreview: (wecom?: WeComConfig, opts?: { slotId?: string; forceRefresh?: boolean }) =>
+    request<WeComPreview>('POST', 'api/wecom/preview', {
+      ...(wecom ? { wecom } : {}),
+      ...(opts?.slotId ? { slotId: opts.slotId } : {}),
+      ...(opts?.forceRefresh ? { forceRefresh: true } : {}),
+    }),
+  wecomTest: (wecom?: WeComConfig, kind: 'test' | 'digest' = 'test', slotId?: string) =>
+    request<{ ok: boolean; sentAt: number; markdown: string; state: WeComState }>('POST', 'api/wecom/test', {
+      ...(wecom ? { wecom } : {}),
+      kind,
+      ...(slotId ? { slotId } : {}),
+    }),
   lifecycle: () => request<LifecycleResponse>('GET', 'api/lifecycle'),
   syncLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/sync', {}),
   updateLifecycle: (patch: Record<string, unknown>) => request<{ profile: LifecycleProfileView }>('POST', 'api/lifecycle/update', patch),

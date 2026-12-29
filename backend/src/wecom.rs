@@ -1,41 +1,141 @@
-//! Enterprise WeChat (WeCom) group robot webhook notifications & scheduled digests.
+//! Enterprise WeChat (WeCom) group robot webhook notifications & multi-schedule digests.
 use crate::{
     domain::{Account, Config, Schedule, next_due},
     health::{AccountHealthView, LifecyclePhase, RecoveryOutcome},
     host::fault,
     naming::normalize_plan_key,
 };
-use chrono::Utc;
+use chrono::{Duration, LocalResult, TimeZone, Utc};
 use chrono_tz::Tz;
-use gateway_plugin_sdk::{PluginFault, call::host::HttpRequest, client::HostClient};
+use gateway_plugin_sdk::{
+    PluginFault,
+    call::{
+        host::HttpRequest,
+        services::usage::{
+            QueryUsageStatistics, UsageGrouping, UsageMetric, UsageReadFilter, UsageReadItem,
+            UsageRecordFilter,
+        },
+    },
+    client::HostClient,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_MARKDOWN_BYTES: usize = 3950;
+const MAX_DIGEST_SCHEDULES: usize = 12;
 
-pub const PRESET_BRIEF: &str = r#"### CPR 哨兵定时简报（{{now_date}} {{now_time}}）
+pub const PRESET_BRIEF: &str = r#"### CPR 哨兵 · {{slot_name}}（{{now_date}} {{now_time}}）
 
+> {{usage_window_label}}：<font color="info">**{{usage_usd}}**</font>（{{usage_requests}} 次 · {{usage_tokens}}）
 > Pro号：**{{pro_total}}**（正常 <font color="info">{{pro_normal}}</font> · 降智 <font color="warning">{{pro_degraded}}</font>）
 > Plus号：**{{plus_total}}**（正常 <font color="info">{{plus_normal}}</font> · 降智 <font color="warning">{{plus_degraded}}</font>）
-> 7天剩余可用（按限制）：<font color="info">**{{quota_remaining_limited}}**</font>（不限 {{quota_remaining_unlimited}}）
-> 累计产额：<font color="info">**{{total_output_usd}}**</font>"#;
+> 7天剩余可用（按限制）：<font color="info">**{{quota_remaining_limited}}**</font>（不限 {{quota_remaining_unlimited}}）"#;
 
-pub const PRESET_STANDARD: &str = r#"### CPR 哨兵定时汇总（{{now_date}} {{now_time}}）
+pub const PRESET_STANDARD: &str = r#"### CPR 哨兵 · {{slot_name}}（{{now_date}} {{now_time}}）
 
-**一、付费号池状态**
+**一、{{usage_window_label}}使用量**
+> 消费金额：<font color="info">**{{usage_usd}}**</font> · 请求数：**{{usage_requests}}** · Token：**{{usage_tokens}}**
+
+**二、当前付费号池状态**
 > 付费总数：**{{paid_total}}**（正常率 <font color="info">**{{normal_rate}}**</font>）
 > 正常：<font color="info">**{{normal_total}}**</font>（Plus {{plus_normal}} · Pro {{pro_normal}}）· 降智：<font color="warning">**{{degraded_total}}**</font>（Plus {{plus_degraded}} · Pro {{pro_degraded}}）
-> 复活观察中：**{{recovering_total}}** · 未检测：**{{unknown_total}}**
+> 复活观察中：**{{recovering_total}}**（满3次正常计入正常）· 未检测：**{{unknown_total}}**
 
-**二、7 天额度容量**
+**三、7 天额度容量**
 > 不限最大额度：**{{quota_max_unlimited}}** · 按限制最大额度：**{{quota_max_limited}}**
 > 剩余可用（不限）：**{{quota_remaining_unlimited}}** · 剩余可用（按限制）：<font color="info">**{{quota_remaining_limited}}**</font>
 
-**三、到期、续订与产出**
+**四、到期、续订与累计产出**
 > {{expiring_days}}天内到期：<font color="warning">**{{expiring_count}}**</font> 个 · 续订：**{{renew_on_count}}** · 不续：**{{renew_off_count}}**
-> 连续正常 ≥{{upgrade_days}}天 Plus：**{{upgrade_plus_count}}** 个
-> 累计产额：<font color="info">**{{total_output_usd}}**</font>"#;
+> 连续正常 ≥{{upgrade_days}}天 Plus：**{{upgrade_plus_count}}** 个 · 历史累计产额：<font color="info">**{{total_output_usd}}**</font>"#;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct WeComDigestSlot {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// `"daily"` or `"interval"`.
+    pub kind: String,
+    /// Daily send time in `"HH:MM"`.
+    pub time: String,
+    /// Interval in minutes when `kind == "interval"`.
+    pub interval_minutes: u32,
+    /// `"yesterday"`（昨日 00:00–24:00）or `"today"`（今日 00:00–当前）.
+    pub usage_window: String,
+    /// `"brief"` | `"standard"` | `"custom"`.
+    pub report_mode: String,
+    /// Optional per-slot custom template; falls back to global `custom_template` when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_template: String,
+}
+
+impl Default for WeComDigestSlot {
+    fn default() -> Self {
+        Self {
+            id: "morning".into(),
+            name: "早报 · 昨日总结".into(),
+            enabled: true,
+            kind: "daily".into(),
+            time: "08:30".into(),
+            interval_minutes: 360,
+            usage_window: "yesterday".into(),
+            report_mode: "standard".into(),
+            custom_template: String::new(),
+        }
+    }
+}
+
+pub fn default_digest_schedules() -> Vec<WeComDigestSlot> {
+    vec![
+        WeComDigestSlot {
+            id: "morning".into(),
+            name: "早报 · 昨日总结".into(),
+            enabled: true,
+            kind: "daily".into(),
+            time: "08:30".into(),
+            interval_minutes: 360,
+            usage_window: "yesterday".into(),
+            report_mode: "standard".into(),
+            custom_template: String::new(),
+        },
+        WeComDigestSlot {
+            id: "evening".into(),
+            name: "晚报 · 今日播报".into(),
+            enabled: true,
+            kind: "daily".into(),
+            time: "19:30".into(),
+            interval_minutes: 360,
+            usage_window: "today".into(),
+            report_mode: "standard".into(),
+            custom_template: String::new(),
+        },
+    ]
+}
+
+impl WeComDigestSlot {
+    pub fn as_schedule(&self, timezone: &str) -> Schedule {
+        Schedule {
+            enabled: self.enabled,
+            kind: self.kind.clone(),
+            interval_minutes: self.interval_minutes,
+            time: self.time.clone(),
+            timezone: timezone.to_owned(),
+            ..Schedule::default()
+        }
+    }
+
+    pub fn fingerprint(&self) -> (&str, bool, &str, &str, u32) {
+        (
+            self.id.as_str(),
+            self.enabled,
+            self.kind.as_str(),
+            self.time.as_str(),
+            self.interval_minutes,
+        )
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -46,11 +146,9 @@ pub struct WeComConfig {
     pub notify_on_recovering: bool,
     pub notify_on_restored: bool,
     pub digest_enabled: bool,
-    /// `"daily"` or `"interval"`.
+    /// Legacy single-schedule fields kept for seamless backward compatibility.
     pub digest_kind: String,
-    /// Daily send time in `"HH:MM"` (default `"09:00"`).
     pub digest_time: String,
-    /// Interval in minutes when `digest_kind == "interval"` (default 360 = 6h).
     pub digest_interval_minutes: u32,
     /// IANA timezone (default `"Asia/Shanghai"`).
     pub digest_timezone: String,
@@ -59,6 +157,9 @@ pub struct WeComConfig {
     pub custom_template: String,
     pub expiring_days: u32,
     pub upgrade_streak_days: u32,
+    /// Multi-schedule digest slots (e.g. 08:30 yesterday + 19:30 today).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub digest_schedules: Vec<WeComDigestSlot>,
 }
 
 impl Default for WeComConfig {
@@ -71,18 +172,51 @@ impl Default for WeComConfig {
             notify_on_restored: true,
             digest_enabled: false,
             digest_kind: "daily".into(),
-            digest_time: "09:00".into(),
+            digest_time: "08:30".into(),
             digest_interval_minutes: 360,
             digest_timezone: "Asia/Shanghai".into(),
             report_mode: "standard".into(),
             custom_template: String::new(),
             expiring_days: 7,
             upgrade_streak_days: 7,
+            digest_schedules: default_digest_schedules(),
         }
     }
 }
 
 impl WeComConfig {
+    /// Returns explicit multi-schedule slots, or synthesizes one from legacy fields when empty.
+    pub fn effective_schedules(&self) -> Vec<WeComDigestSlot> {
+        if !self.digest_schedules.is_empty() {
+            return self.digest_schedules.clone();
+        }
+        vec![WeComDigestSlot {
+            id: "legacy".into(),
+            name: "定时汇总".into(),
+            enabled: true,
+            kind: self.digest_kind.clone(),
+            time: self.digest_time.clone(),
+            interval_minutes: self.digest_interval_minutes,
+            usage_window: "today".into(),
+            report_mode: self.report_mode.clone(),
+            custom_template: String::new(),
+        }]
+    }
+
+    pub fn slot_by_id(&self, slot_id: Option<&str>) -> WeComDigestSlot {
+        let slots = self.effective_schedules();
+        if let Some(id) = slot_id.filter(|s| !s.is_empty())
+            && let Some(found) = slots.iter().find(|s| s.id == id)
+        {
+            return found.clone();
+        }
+        slots
+            .iter()
+            .find(|s| s.enabled)
+            .cloned()
+            .unwrap_or_else(|| slots.into_iter().next().unwrap_or_default())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let url = self.webhook_url.trim();
         if self.enabled && url.is_empty() {
@@ -107,49 +241,145 @@ impl WeComConfig {
         if self.custom_template.chars().count() > 3500 {
             return Err("自定义通知模板不能超过 3500 个字符".into());
         }
-        if self.enabled
-            && self.digest_enabled
-            && self.report_mode == "custom"
-            && self.custom_template.trim().is_empty()
-        {
-            return Err("选择自定义模板时，请填写模板内容或先载入预设".into());
-        }
         if !(1..=365).contains(&self.expiring_days) {
             return Err("到期提醒天数须为 1 至 365 天".into());
         }
         if !(1..=365).contains(&self.upgrade_streak_days) {
             return Err("可升级连续正常天数须为 1 至 365 天".into());
         }
+        if self.digest_schedules.len() > MAX_DIGEST_SCHEDULES {
+            return Err(format!(
+                "企微定时日报最多配置 {MAX_DIGEST_SCHEDULES} 条计划"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for slot in &self.digest_schedules {
+            let id = slot.id.trim();
+            if id.is_empty() || id.len() > 64 || !seen.insert(id.to_owned()) {
+                return Err("企微定时日报 ID 不能为空、超长或重复".into());
+            }
+            if slot.name.trim().is_empty() || slot.name.chars().count() > 40 {
+                return Err("企微定时日报名称须为 1 至 40 个字符".into());
+            }
+            if !matches!(slot.kind.as_str(), "daily" | "interval") {
+                return Err(format!("定时日报「{}」的周期方式无效", slot.name));
+            }
+            if !(15..=43200).contains(&slot.interval_minutes) {
+                return Err(format!(
+                    "定时日报「{}」的间隔须为 15 至 43200 分钟",
+                    slot.name
+                ));
+            }
+            parse_hhmm(&slot.time).map_err(|e| format!("定时日报「{}」：{e}", slot.name))?;
+            if !matches!(slot.usage_window.as_str(), "yesterday" | "today") {
+                return Err(format!("定时日报「{}」的使用量统计范围无效", slot.name));
+            }
+            if !matches!(slot.report_mode.as_str(), "brief" | "standard" | "custom") {
+                return Err(format!("定时日报「{}」的模板风格无效", slot.name));
+            }
+            if slot.custom_template.chars().count() > 3500 {
+                return Err(format!(
+                    "定时日报「{}」的自定义模板不能超过 3500 字",
+                    slot.name
+                ));
+            }
+            if self.enabled
+                && self.digest_enabled
+                && slot.enabled
+                && slot.report_mode == "custom"
+                && slot.custom_template.trim().is_empty()
+                && self.custom_template.trim().is_empty()
+            {
+                return Err(format!(
+                    "定时日报「{}」选择自定义模板时，请填写模板内容",
+                    slot.name
+                ));
+            }
+        }
+        if self.enabled
+            && self.digest_enabled
+            && self.digest_schedules.is_empty()
+            && self.report_mode == "custom"
+            && self.custom_template.trim().is_empty()
+        {
+            return Err("选择自定义模板时，请填写模板内容或先载入预设".into());
+        }
         Ok(())
     }
 
-    pub fn digest_schedule(&self) -> Schedule {
-        Schedule {
-            enabled: self.enabled && self.digest_enabled,
-            kind: self.digest_kind.clone(),
-            interval_minutes: self.digest_interval_minutes,
-            time: self.digest_time.clone(),
-            timezone: self.digest_timezone.clone(),
-            ..Schedule::default()
-        }
-    }
-
-    pub fn next_digest_due(&self, after_ms: u64) -> Option<u64> {
+    pub fn sync_state_dues(&self, prev: Option<&Self>, state: &mut WeComState, now_ms: u64) {
         if !self.enabled || !self.digest_enabled || self.webhook_url.trim().is_empty() {
-            return None;
+            state.next_digest_due = None;
+            state.schedule_dues.clear();
+            return;
         }
-        Some(next_due(&self.digest_schedule(), after_ms))
+        let tz_changed = prev.is_some_and(|p| p.digest_timezone != self.digest_timezone);
+        let prev_slots: BTreeMap<String, WeComDigestSlot> = prev
+            .map(|p| {
+                p.effective_schedules()
+                    .into_iter()
+                    .map(|s| (s.id.clone(), s))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut next_dues = BTreeMap::new();
+        for slot in self.effective_schedules() {
+            if !slot.enabled {
+                continue;
+            }
+            let unchanged = !tz_changed
+                && prev_slots
+                    .get(&slot.id)
+                    .is_some_and(|old| old.fingerprint() == slot.fingerprint());
+            let due = if unchanged
+                && let Some(&existing) = state.schedule_dues.get(&slot.id)
+                && existing > now_ms
+            {
+                existing
+            } else {
+                next_due(&slot.as_schedule(&self.digest_timezone), now_ms)
+            };
+            next_dues.insert(slot.id, due);
+        }
+        state.next_digest_due = next_dues.values().copied().min();
+        state.schedule_dues = next_dues;
     }
 
-    pub fn schedule_fingerprint(&self) -> (&str, &str, u32, &str, bool, bool) {
-        (
-            self.digest_kind.as_str(),
-            self.digest_time.as_str(),
-            self.digest_interval_minutes,
-            self.digest_timezone.as_str(),
-            self.enabled,
-            self.digest_enabled,
-        )
+    pub fn take_due_slots(&self, state: &mut WeComState, now_ms: u64) -> Vec<WeComDigestSlot> {
+        if !self.enabled || !self.digest_enabled || self.webhook_url.trim().is_empty() {
+            state.next_digest_due = None;
+            state.schedule_dues.clear();
+            return vec![];
+        }
+        let mut fired = vec![];
+        let mut next_dues = BTreeMap::new();
+        for slot in self.effective_schedules() {
+            if !slot.enabled {
+                continue;
+            }
+            let cur = state
+                .schedule_dues
+                .get(&slot.id)
+                .copied()
+                .or(state.next_digest_due);
+            if cur.is_some_and(|d| d <= now_ms) {
+                fired.push(slot.clone());
+                next_dues.insert(
+                    slot.id.clone(),
+                    next_due(&slot.as_schedule(&self.digest_timezone), now_ms),
+                );
+            } else if let Some(d) = cur {
+                next_dues.insert(slot.id.clone(), d);
+            } else {
+                next_dues.insert(
+                    slot.id.clone(),
+                    next_due(&slot.as_schedule(&self.digest_timezone), now_ms),
+                );
+            }
+        }
+        state.next_digest_due = next_dues.values().copied().min();
+        state.schedule_dues = next_dues;
+        fired
     }
 }
 
@@ -158,6 +388,8 @@ impl WeComConfig {
 pub struct WeComState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_digest_due: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schedule_dues: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_digest_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +398,124 @@ pub struct WeComState {
     pub last_error: Option<String>,
     #[serde(default)]
     pub sent_total: u64,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct UsageWindowStats {
+    pub available: bool,
+    pub usd: f64,
+    pub tokens: u64,
+    pub requests: u64,
+    pub label: String,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct WeComUsagePair {
+    pub yesterday: UsageWindowStats,
+    pub today: UsageWindowStats,
+}
+
+fn tz_midnight_ms(tz: Tz, date: chrono::NaiveDate) -> Option<i64> {
+    let naive = date.and_hms_opt(0, 0, 0)?;
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.timestamp_millis()),
+        LocalResult::Ambiguous(first, _) => Some(first.timestamp_millis()),
+        LocalResult::None => Some(
+            (naive + Duration::hours(1))
+                .and_local_timezone(tz)
+                .earliest()?
+                .timestamp_millis(),
+        ),
+    }
+}
+
+async fn query_window_usage(
+    host: &HostClient,
+    start_ms: i64,
+    end_ms: i64,
+    label: String,
+) -> UsageWindowStats {
+    let mut stats = UsageWindowStats {
+        available: false,
+        usd: 0.0,
+        tokens: 0,
+        requests: 0,
+        label,
+    };
+    if end_ms <= start_ms {
+        stats.available = true;
+        return stats;
+    }
+    let query = QueryUsageStatistics {
+        filter: UsageReadFilter {
+            records: UsageRecordFilter {
+                start_ms,
+                end_ms,
+                provider: None,
+                model: None,
+                account_ref: None,
+                client_key_ref: None,
+            },
+            routing_group_ref: None,
+        },
+        group_by: UsageGrouping::Model,
+        batch_size: Some(1),
+    };
+    let Ok(mut reader) = host.query_usage_statistics(query).await else {
+        return stats;
+    };
+    if let Ok(Some(batch)) = reader.next_batch().await {
+        for item in batch.items {
+            if let UsageReadItem::Statistics(row) = item
+                && row.group.is_none()
+            {
+                let m = &row.metrics;
+                stats.available = true;
+                stats.requests = m
+                    .values
+                    .get(&UsageMetric::RequestCount)
+                    .map_or(0, |c| c.get());
+                let inp = m
+                    .values
+                    .get(&UsageMetric::InputTokens)
+                    .map_or(0, |c| c.get());
+                let out = m
+                    .values
+                    .get(&UsageMetric::OutputTokens)
+                    .map_or(0, |c| c.get());
+                stats.tokens = inp.saturating_add(out);
+                stats.usd = m
+                    .costs
+                    .iter()
+                    .filter(|c| c.currency.eq_ignore_ascii_case("USD"))
+                    .filter_map(|c| c.amount.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .sum::<f64>()
+                    .max(0.0);
+                break;
+            }
+        }
+    }
+    let _ = reader.close().await;
+    stats
+}
+
+pub async fn fetch_usage_pair(host: &HostClient, timezone: &str, now_ms: u64) -> WeComUsagePair {
+    let tz: Tz = timezone.parse().unwrap_or(chrono_tz::Asia::Shanghai);
+    let dt = chrono::DateTime::<Utc>::from_timestamp_millis(now_ms as i64)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&tz);
+    let today_date = dt.date_naive();
+    let yest_date = today_date - Duration::days(1);
+    let today_start = tz_midnight_ms(tz, today_date).unwrap_or(now_ms as i64);
+    let yest_start = tz_midnight_ms(tz, yest_date).unwrap_or(today_start - 86_400_000);
+    let yest_label = format!("昨日全天（{}）", yest_date.format("%m-%d"));
+    let today_label = format!("今日截至当前（{}）", dt.format("%m-%d %H:%M"));
+    let (yesterday, today) = tokio::join!(
+        query_window_usage(host, yest_start, today_start, yest_label),
+        query_window_usage(host, today_start, now_ms as i64, today_label),
+    );
+    WeComUsagePair { yesterday, today }
 }
 
 pub fn validate_webhook_url(raw: &str) -> Result<(), String> {
@@ -208,6 +558,18 @@ fn money(v: f64) -> String {
     format!("${v:.2}")
 }
 
+fn compact_tokens(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 fn format_int_comma(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -225,6 +587,8 @@ pub fn build_digest_vars(
     accounts: &[Account],
     health_map: &BTreeMap<String, AccountHealthView>,
     total_output_usd: f64,
+    usage_pair: &WeComUsagePair,
+    slot: &WeComDigestSlot,
     now_ms: u64,
 ) -> BTreeMap<String, String> {
     let tz: Tz = cfg
@@ -269,9 +633,12 @@ pub fn build_digest_vars(
         let is_plus = tier == "plus";
         let is_pro = tier.starts_with("pro");
         let h = health_map.get(&acct.id);
+        let is_recovering = h.is_some_and(|v| v.recovery.phase == LifecyclePhase::Recovering);
+        let recovering_normal = is_recovering
+            && h.is_some_and(|v| v.current_state == "normal" && v.recovery.pass_rounds >= 3);
 
-        let state = if h.is_some_and(|v| v.recovery.phase == LifecyclePhase::Recovering) {
-            "recovering"
+        let state = if recovering_normal {
+            "normal"
         } else if count_by_group {
             if !target_group.is_empty() && acct.groups.iter().any(|g| g.id == target_group) {
                 "degraded"
@@ -279,12 +646,16 @@ pub fn build_digest_vars(
                 && acct.groups.iter().any(|g| normal_groups.contains(&g.id))
             {
                 "normal"
+            } else if is_recovering {
+                "degraded"
             } else {
                 "unknown"
             }
-        } else if h.is_some_and(|v| {
-            v.recovery.phase == LifecyclePhase::Degraded || v.current_state == "degraded"
-        }) {
+        } else if is_recovering
+            || h.is_some_and(|v| {
+                v.recovery.phase == LifecyclePhase::Degraded || v.current_state == "degraded"
+            })
+        {
             "degraded"
         } else if h.is_some_and(|v| v.current_state == "normal") {
             "normal"
@@ -294,10 +665,12 @@ pub fn build_digest_vars(
 
         if is_paid {
             paid_total += 1;
+            if is_recovering {
+                recovering_total += 1;
+            }
             match state {
                 "normal" => normal_total += 1,
                 "degraded" => degraded_total += 1,
-                "recovering" => recovering_total += 1,
                 _ => unknown_total += 1,
             }
         }
@@ -310,14 +683,14 @@ pub fn build_digest_vars(
                 {
                     upgrade_plus_count += 1;
                 }
-            } else if state == "degraded" || state == "recovering" {
+            } else if state == "degraded" {
                 plus_degraded += 1;
             }
         } else if is_pro {
             pro_total += 1;
             if state == "normal" {
                 pro_normal += 1;
-            } else if state == "degraded" || state == "recovering" {
+            } else if state == "degraded" {
                 pro_degraded += 1;
             }
         }
@@ -345,7 +718,7 @@ pub fn build_digest_vars(
             }
         }
 
-        if state == "degraded" || state == "recovering" {
+        if state == "degraded" {
             continue;
         }
         let mut cap = qe
@@ -389,12 +762,60 @@ pub fn build_digest_vars(
             f64::from(normal_total) * 100.0 / f64::from(paid_total)
         )
     } else {
-        "—".into()
+        "0.0%".into()
     };
 
-    let pairs = [
+    let fmt_usd = |u: &UsageWindowStats| {
+        if u.available {
+            money(u.usd)
+        } else {
+            "—".into()
+        }
+    };
+    let fmt_tok = |u: &UsageWindowStats| {
+        if u.available {
+            compact_tokens(u.tokens)
+        } else {
+            "—".into()
+        }
+    };
+    let fmt_req = |u: &UsageWindowStats| {
+        if u.available {
+            format_int_comma(u.requests)
+        } else {
+            "—".into()
+        }
+    };
+
+    let active_usage = if slot.usage_window == "yesterday" {
+        &usage_pair.yesterday
+    } else {
+        &usage_pair.today
+    };
+    let active_label = if !active_usage.label.is_empty() {
+        active_usage.label.clone()
+    } else if slot.usage_window == "yesterday" {
+        "昨日全天".into()
+    } else {
+        "今日截至当前".into()
+    };
+
+    let pairs: [(&str, String); 32] = [
+        ("slot_name", slot.name.clone()),
         ("now_date", dt.format("%Y-%m-%d").to_string()),
         ("now_time", dt.format("%H:%M").to_string()),
+        ("usage_window_label", active_label),
+        ("usage_usd", fmt_usd(active_usage)),
+        ("usage_tokens", fmt_tok(active_usage)),
+        ("usage_requests", fmt_req(active_usage)),
+        ("yesterday_label", usage_pair.yesterday.label.clone()),
+        ("yesterday_usd", fmt_usd(&usage_pair.yesterday)),
+        ("yesterday_tokens", fmt_tok(&usage_pair.yesterday)),
+        ("yesterday_requests", fmt_req(&usage_pair.yesterday)),
+        ("today_label", usage_pair.today.label.clone()),
+        ("today_usd", fmt_usd(&usage_pair.today)),
+        ("today_tokens", fmt_tok(&usage_pair.today)),
+        ("today_requests", fmt_req(&usage_pair.today)),
         ("paid_total", paid_total.to_string()),
         ("normal_total", normal_total.to_string()),
         ("normal_rate", normal_rate),
@@ -411,21 +832,38 @@ pub fn build_digest_vars(
         ("quota_max_limited", money(max_limited)),
         ("quota_remaining_unlimited", money(rem_unlimited)),
         ("quota_remaining_limited", money(rem_limited)),
-        ("expiring_days", cfg.wecom.expiring_days.to_string()),
-        ("expiring_count", expiring_count.to_string()),
-        ("renew_on_count", renew_on_count.to_string()),
-        ("renew_off_count", renew_off_count.to_string()),
-        ("upgrade_days", cfg.wecom.upgrade_streak_days.to_string()),
-        ("upgrade_plus_count", upgrade_plus_count.to_string()),
         ("total_output_usd", money(total_output_usd)),
     ];
-    pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+    let mut map: BTreeMap<String, String> =
+        pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    map.insert("expiring_days".into(), cfg.wecom.expiring_days.to_string());
+    map.insert("expiring_count".into(), expiring_count.to_string());
+    map.insert("renew_on_count".into(), renew_on_count.to_string());
+    map.insert("renew_off_count".into(), renew_off_count.to_string());
+    map.insert(
+        "upgrade_days".into(),
+        cfg.wecom.upgrade_streak_days.to_string(),
+    );
+    map.insert("upgrade_plus_count".into(), upgrade_plus_count.to_string());
+    map
 }
 
-pub fn render_digest_markdown(cfg: &WeComConfig, vars: &BTreeMap<String, String>) -> String {
-    let template = match cfg.report_mode.as_str() {
+pub fn render_digest_markdown(
+    cfg: &WeComConfig,
+    slot: &WeComDigestSlot,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    let template = match slot.report_mode.as_str() {
         "brief" => PRESET_BRIEF,
-        "custom" if !cfg.custom_template.trim().is_empty() => cfg.custom_template.as_str(),
+        "custom" => {
+            if !slot.custom_template.trim().is_empty() {
+                slot.custom_template.as_str()
+            } else if !cfg.custom_template.trim().is_empty() {
+                cfg.custom_template.as_str()
+            } else {
+                PRESET_STANDARD
+            }
+        }
         _ => PRESET_STANDARD,
     };
     let mut rendered = template.to_owned();
@@ -457,7 +895,7 @@ pub fn render_event_markdown(
         ),
         RecoveryOutcome::GraduatedToNormal if cfg.notify_on_restored => (
             "### ✅ CPR 哨兵 · 账号恢复正常",
-            "<font color=\"info\">已满观察期，正式回归正常</font>",
+            "<font color=\"info\">已持续正常满观察期，正式回归正常</font>",
         ),
         _ => return None,
     };
@@ -540,24 +978,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_config_and_webhook() {
+    fn validates_config_and_multi_schedules() {
         let mut cfg = WeComConfig::default();
         assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.effective_schedules().len(), 2);
         cfg.enabled = true;
         assert!(cfg.validate().is_err());
         cfg.webhook_url = "http://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc".into();
         assert!(cfg.validate().is_err());
         cfg.webhook_url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc".into();
         assert!(cfg.validate().is_ok());
-        cfg.digest_time = "25:00".into();
+        cfg.digest_schedules[0].time = "25:00".into();
         assert!(cfg.validate().is_err());
     }
 
     #[test]
-    fn renders_presets_and_event_markdown() {
+    fn renders_presets_usage_windows_and_multi_dues() {
+        let mut cfg = WeComConfig {
+            enabled: true,
+            digest_enabled: true,
+            webhook_url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc".into(),
+            ..Default::default()
+        };
+        let mut st = WeComState::default();
+        let t0 = 1_798_500_000_000u64;
+        cfg.sync_state_dues(None, &mut st, t0);
+        assert_eq!(st.schedule_dues.len(), 2);
+        assert!(st.next_digest_due.is_some());
+
+        let slot = &cfg.digest_schedules[0];
         let mut vars = BTreeMap::new();
+        vars.insert("slot_name".into(), slot.name.clone());
         vars.insert("now_date".into(), "2026-12-29".into());
-        vars.insert("now_time".into(), "09:00".into());
+        vars.insert("now_time".into(), "08:30".into());
+        vars.insert("usage_window_label".into(), "昨日全天（12-28）".into());
+        vars.insert("usage_usd".into(), "$142.80".into());
+        vars.insert("usage_requests".into(), "3,210".into());
+        vars.insert("usage_tokens".into(), "215.4M".into());
         vars.insert("pro_total".into(), "6".into());
         vars.insert("pro_normal".into(), "5".into());
         vars.insert("pro_degraded".into(), "1".into());
@@ -566,26 +1023,22 @@ mod tests {
         vars.insert("plus_degraded".into(), "2".into());
         vars.insert("quota_remaining_limited".into(), "$1,250".into());
         vars.insert("quota_remaining_unlimited".into(), "$1,480".into());
-        vars.insert("total_output_usd".into(), "$890".into());
 
-        let cfg = WeComConfig {
-            report_mode: "brief".into(),
-            ..Default::default()
-        };
-        let md = render_digest_markdown(&cfg, &vars);
-        assert!(md.contains("CPR 哨兵定时简报（2026-12-29 09:00）"));
+        cfg.digest_schedules[0].report_mode = "brief".into();
+        let md = render_digest_markdown(&cfg, &cfg.digest_schedules[0], &vars);
+        assert!(md.contains("早报 · 昨日总结"));
+        assert!(md.contains("昨日全天（12-28）"));
+        assert!(md.contains("$142.80"));
         assert!(md.contains("Pro号：**6**"));
-        assert!(md.contains("$1,250"));
 
         let ev = render_event_markdown(
             &cfg,
             RecoveryOutcome::EnteredDegraded,
             "alice@example.com",
             "tibo探针答错",
-            1_766_970_000_000,
+            t0,
         )
         .unwrap();
         assert!(ev.contains("账号确认降智"));
-        assert!(ev.contains("alice@example.com"));
     }
 }

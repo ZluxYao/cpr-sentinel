@@ -29,10 +29,9 @@ const recoveryProgress = computed(() => {
   const rec = props.health.recovery
   if (!rec || rec.phase !== 'recovering') return ''
   const targetH = props.observeHours ?? 24
-  const minRounds = props.minPassRounds ?? 3
   const elapsed = formatDuration(rec.enteredAt, props.now)
   const blips = rec.errorBlips > 0 ? ` · 容错${rec.errorBlips}` : ''
-  return `观察 ${elapsed}/${targetH}h · ${rec.passRounds}/${minRounds}轮${blips}`
+  return `观察 ${elapsed}/${targetH}h${blips}`
 })
 
 const headline = computed(() => {
@@ -122,16 +121,16 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
     <div v-if="health.bars.length" class="hc-bars">
       <div v-for="series in health.bars" :key="series.key" class="hc-bar-row">
         <span class="hc-bar-label" :title="series.name">{{ series.name }}</span>
-        <span class="hc-strip" :aria-label="`${series.name} 最近 ${series.items.length} 次结果`">
+        <span class="hc-strip" :aria-label="`${series.name} 最近 ${series.items.length} 次结果（左新右旧）`">
           <button
-            v-for="(bar, idx) in series.items"
-            :key="`${series.key}-${idx}-${bar.at}`"
+            v-for="(bar, revIdx) in [...series.items].reverse()"
+            :key="`${series.key}-${series.items.length - 1 - revIdx}-${bar.at}`"
             type="button"
             class="hc-pill"
             :class="`is-${bar.outcome}`"
             :title="barTitle(series.name, bar)"
-            :aria-label="`${series.name} 第 ${idx + 1} 轮详情`"
-            @click.stop="emit('openTimeline', { seriesKey: series.key, barIndex: idx })"
+            :aria-label="`${series.name} 第 ${series.items.length - revIdx} 轮详情`"
+            @click.stop="emit('openTimeline', { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx })"
           />
         </span>
       </div>

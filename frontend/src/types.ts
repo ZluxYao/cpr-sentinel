@@ -40,6 +40,17 @@ export interface QuotaEstimateConfig {
   useLimit?: boolean; countBy?: 'verdict' | 'group'
   planQuota: Record<string, number>
 }
+export interface WeComDigestSlot {
+  id: string
+  name: string
+  enabled: boolean
+  kind: 'daily' | 'interval'
+  time: string
+  intervalMinutes: number
+  usageWindow: 'yesterday' | 'today'
+  reportMode: 'brief' | 'standard' | 'custom'
+  customTemplate?: string
+}
 export interface WeComConfig {
   enabled: boolean
   webhookUrl: string
@@ -55,9 +66,11 @@ export interface WeComConfig {
   customTemplate: string
   expiringDays: number
   upgradeStreakDays: number
+  digestSchedules?: WeComDigestSlot[]
 }
 export interface WeComState {
   nextDigestDue?: number | null
+  scheduleDues?: Record<string, number>
   lastDigestAt?: number | null
   lastEventAt?: number | null
   lastError?: string | null
@@ -204,7 +217,7 @@ export interface Config {
   lowConfidenceRetries: number; failureRetries: number; requestRejectedAction: 'continue' | 'disable'; retryDelaySeconds: number; autoDisable: boolean; autoMoveGroup: boolean; onlyMoveFromNormalGroups?: boolean; targetGroupId: string; retentionDays: number; retentionPerAccount: number;
   schedules?: SchedulePlan[]; reviewScheduleActions?: boolean; skipDetectConfirm?: boolean; manualRestoreOriginal?: boolean;
   schedule: { enabled: boolean; kind: string; intervalMinutes: number; time: string; timezone: string; scope: string; accountIds: string[]; filter: Filter };
-  autoCheckUpdates: boolean; updateIntervalHours: number; mirrorPrefix: string; maxConcurrency: number; challengesPerRound: number;
+  autoCheckUpdates: boolean; updateIntervalHours: number; mirrorPrefix: string; maxConcurrency: number; probeJitterMaxMs?: number; challengesPerRound: number;
 }
 export type DetectionConfig = Pick<Config, 'requestModel' | 'probeModel' | 'detectionMethod' | 'detectionMethods' | 'confirmationMethod'>
 export interface SchedulePlan {
