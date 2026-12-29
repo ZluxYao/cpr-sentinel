@@ -1,5 +1,28 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.11`：生命周期永久沉淀、每充值周期产额与回本分析、全新「账号生命周期档案」
+
+- **需求**：参考 `sub2api-z`「账号生命周期档案」升级生命周期页与详情弹窗；增加每个账号**每个充值周期产生的额度与回本分析**；确保账号从 CPR 删除后生命周期数据永不删除、持续沉淀，只区分「正常使用中」与「已删除归档」。
+- **改动**：
+  - 后端：
+    - `backend/src/lifecycle.rs`：
+      - 扩展 `LifecycleProfile` 永久沉淀快照字段（`registered_at`、`first_used_at`、`last_used_at`、`billing_region`、`snapshot_proxy_name`、`snapshot_groups`、`recent_bars`、`billing_period`、`billing_cycles`、`daily_stats`），删号仅置 `stage = archived` 永不删除，分片瘦身优先裁剪旧日表/事件而不丢弃周期与产出。
+      - 升级 `UsageAccumulator` 按 `(account_id, Asia/Shanghai YYYY-MM-DD)` 采集全终态（产额、Input/Output/CacheRead/CacheWrite/Total Token、成功/失败/取消、401/403/429/503/5xx/Other 错误拆解、TTFT/总耗时），并由 `sync_accounts` 同步每日智商探测轮次与 30 格色条。
+      - 新增 `BillingCycle` 自动建期与续费滚动（`ensure_billing_cycles`）、`query_account_usage` 对接 CPR `host.query_usage_statistics(account_ref, [start_ms, end_ms))` 拉取单账号窗口权威产额并结合本地日表兜底、`refresh_profile_cycles` / `refresh_active_current_cycles`、回本倍数（CNY 按 7.2 折算 USD）、双轨日历 `build_daily_health`、主线 `<1h` 抖动合并 `merge_mainline_segments`、套餐阶段产额 `build_plan_journey`、区间统计 `build_range_stats` 与同邮箱历史关联 `relatedProfiles`；新增 2 项单元测试。
+      - 扩展 `ProfileUpdatePatch` 支持整条套餐历程替换（`replacePlanHistory`）、充值周期增删改（`upsertCycle` / `deleteCycleId`）、注册日期与账单地区更新。
+    - `backend/src/manager.rs`、`backend/src/main.rs`：在 `finish_tick` 空闲维护加入每 10 分钟自动 `auto_sync_lifecycle` 防止漏沉淀；手动「同步账户与周期」并发刷新活跃账号当前周期产额；新增无锁管理路由 `POST api/lifecycle/detail` 并加入 `fn registration()` 与路由覆盖单测；修改账单地区时同步写入生命周期档案。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补充周期回本、双轨日历、主线分段、区间统计与同邮箱关联类型及 `api.lifecycleDetail()`。
+    - `frontend/src/components/LifecycleView.vue`：
+      - 列表页升级为「全部沉淀档案（正常使用中 / 已删除归档永不删除）」「累计总产出」「综合回本倍数」「已删除沉淀 / 正常率」四卡概览，新增「地区筛选」与「充值周期 & 回本」主表列。
+      - 重构「账号生命周期档案」弹窗：顶部身份与 6 格里程碑（无截断 `YYYY-MM-DD HH:mm`）、核心「充值周期产额与回本分析」卡片（进度条、倍数、净盈亏、刷新产额与行内增删改周期表单）、「全生命周期轨迹」（套餐升级历程行内编辑 + 双轨日历视图 + 主线/原始分段切换 + 30 格 0ms 悬浮色条）、同邮箱历史服役切换、`今日 / 近 7 天 / 近 30 天 / 全生命周期 / 自定义` 区间 4 卡统计（官方标准产额、Token 构成与缓存命中率、有效成功率与 TTFT、上游错误拆解）、分类事件时间线与复盘备注编辑。
+  - 版本与发布：递增补丁版本至 `0.1.11`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.11.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（65 项单元测试含周期回本/抖动合并/路由注册断言 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证了列表页四卡与「正常使用中 / 已删除归档」两态沉淀、点开活跃号与已删除归档号档案弹窗、新增第 3 期充值周期并即时计算 `1.53x` 回本与综合 `3.23x`、套餐升级历程卡片、双轨日历悬停读数联动、主线/原始分段切换、切换「近 7 天」更新 4 张区间统计卡、零控制台报错、零失败请求与零横向溢出；并根据截图复核进一步优化了 6 格里程碑日期格式消除省略号截断及周期标题按钮排版。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `query_usage_statistics(account_ref)` 按账号周期窗口返回数据与后台 10 分钟自动归档实测待推送 `v0.1.11` 并更新后验证。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.10`：「地区」正式对齐为充值账单地区（自动识别账单币种 + 手动快选覆盖 + 动态地区筛选）
 
 - **需求**：澄清「地区」应为订阅**充值账单地区**（延续此前 `sub2api-z` 的 `美区 / 菲区 / 智利 / 埃及 / 土区 / 印度 / 巴西 / 尼日利亚` + 自定义输入与「全部地区」筛选设计），而非出口代理所在国家；出口代理仍可在账户设置中独立配置。

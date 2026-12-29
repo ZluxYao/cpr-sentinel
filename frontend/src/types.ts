@@ -143,6 +143,90 @@ export interface LifetimeOutput {
   cprUsd: number; cprTokens: number; cprRequests: number
   observedUsd: number; observedTokens: number; observedRequests: number
 }
+export interface BillingCycle {
+  id: string
+  plan: string
+  region?: string
+  startAt: number
+  endAt: number
+  cost?: number | null
+  costCurrency: string
+  outputUsd: number
+  tokens: number
+  requests: number
+  succeededRequests: number
+  failedRequests: number
+  note?: string
+  auto: boolean
+  syncedAt?: number | null
+}
+export interface BillingCycleSummary extends BillingCycle {
+  index: number
+  costUsd?: number | null
+  roiMultiple?: number | null
+  netUsd?: number | null
+  isCurrent: boolean
+}
+export interface DailyHealthCell {
+  date: string
+  label: string
+  planType: string
+  status: 'normal' | 'mixed' | 'degraded' | 'none'
+  normalRuns: number
+  degradedRuns: number
+  usd: number
+  requests: number
+}
+export interface MainlineSegment {
+  state: 'normal' | 'degraded'
+  start: number
+  end?: number | null
+  last: number
+  rounds: number
+  blips: number
+  absorbedJitters: number
+}
+export interface PlanStageSummary {
+  plan: string
+  at: number
+  end?: number | null
+  durationMs: number
+  outputUsd: number
+  source: string
+  note?: string
+  isCurrent: boolean
+}
+export interface RangeStatsView {
+  range: string
+  startMs: number
+  endMs: number
+  usd: number
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cacheHitRate?: number | null
+  requests: number
+  succeeded: number
+  failed: number
+  cancelled: number
+  effectiveSuccessRate?: number | null
+  totalSuccessRate?: number | null
+  avgTtftMs?: number | null
+  avgLatencyMs?: number | null
+  errors: { e401: number; e403: number; e429: number; e503: number; e5xx: number; other: number }
+  source: string
+}
+export interface RelatedProfileSummary {
+  id: string
+  accountName: string
+  stage: LifecycleStage
+  archiveReason?: string
+  currentPlan: string
+  survivalDays: number
+  totalUsd: number
+}
 export interface LifecycleProfileView {
   id: string
   cprAccountId?: string | null
@@ -155,16 +239,25 @@ export interface LifecycleProfileView {
   planHistory: PlanStep[]
   firstSeenAt: number
   lastSeenAt: number
+  registeredAt?: number | null
+  firstUsedAt?: number | null
+  lastUsedAt?: number | null
   archivedAt?: number | null
   archiveReason?: string
   sourceBatch?: string
   notes?: string
+  billingRegion?: string | null
+  snapshotProxyName?: string
+  snapshotGroups?: string[]
   monthlyCost?: number | null
   monthlyCostCurrency: string
   subscriptionExpiresAt?: string | null
   subscriptionWillRenew?: boolean | null
+  billingPeriod?: string | null
   output: LifetimeOutput
   segments: TimelineSegment[]
+  recentBars?: ProbeBar[]
+  billingCycles?: BillingCycle[]
   events: LifecycleEvent[]
   totalUsd: number
   cprUsd: number
@@ -174,14 +267,36 @@ export interface LifecycleProfileView {
   totalDegradedMs: number
   normalRatio?: number | null
   switchCount: number
+  survivalDays: number
+  activeDays: number
+  currentHealthState: 'normal' | 'recovering' | 'degraded' | 'unknown'
+  probePassRate?: number | null
+  currentStreakMs: number
+  lastDegradedAt?: number | null
+  totalCostUsd: number
+  overallRoi?: number | null
+  currentCycle?: BillingCycleSummary | null
+}
+export interface LifecycleDetailResponse {
+  profile: LifecycleProfileView
+  dailyHealth: DailyHealthCell[]
+  mergedSegments: MainlineSegment[]
+  rawSegments: TimelineSegment[]
+  planJourney: PlanStageSummary[]
+  cycles: BillingCycleSummary[]
+  rangeStats: RangeStatsView
+  relatedProfiles: RelatedProfileSummary[]
+  cnyPerUsd: number
 }
 export interface LifecycleResponse {
   profiles: LifecycleProfileView[]
   summary: {
     total: number; active: number; archived: number
-    totalOutputUsd: number; totalTokens: number; totalRequests: number
+    totalOutputUsd: number; totalCostUsd?: number; overallRoi?: number | null
+    totalTokens: number; totalRequests: number
     avgNormalRatio?: number | null
   }
+  cnyPerUsd?: number
 }
 export interface MigrationPreview {
   totalAccounts: number; matchedActive: number; archivedOnly: number

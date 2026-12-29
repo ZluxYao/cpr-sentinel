@@ -134,6 +134,7 @@ pub struct Manager {
     deadline: Option<tokio::time::Instant>,
     request_window: std::time::Duration,
     last_job_source: Option<String>,
+    last_lifecycle_sync_at: u64,
     /// Host instance ID, used to ignore this plugin's own probe failures.
     pub instance_id: String,
 }
@@ -155,6 +156,7 @@ impl Manager {
             deadline: None,
             request_window: std::time::Duration::ZERO,
             last_job_source: None,
+            last_lifecycle_sync_at: 0,
             instance_id: String::new(),
         }
     }
@@ -262,6 +264,10 @@ impl Manager {
         self.health
             .set_region_overrides(host, &clean, region.clone())
             .await?;
+        let _ = self
+            .lifecycle
+            .set_billing_regions(host, &clean, region.clone())
+            .await;
         self.progress.set_health_revision(self.health.revision());
         Ok(json!({
             "ok": true,
@@ -1925,6 +1931,11 @@ impl Manager {
                 if !deltas.is_empty() {
                     let _ = self.lifecycle.flush_usage(host, deltas, now()).await;
                 }
+                if self.remaining() >= Duration::from_secs(12)
+                    && now().saturating_sub(self.last_lifecycle_sync_at) >= 10 * 60_000
+                {
+                    let _ = self.auto_sync_lifecycle(host).await;
+                }
                 if self.remaining() >= Duration::from_secs(15) {
                     let _ = self.sync_stale_subscriptions(host, 5).await;
                 }
@@ -2683,7 +2694,7 @@ impl Manager {
         self.health.load(host).await?;
         self.lifecycle.load(host).await?;
         let health_map = self.health.snapshot(&cfg.timeline);
-        let lc = self.lifecycle.snapshot(now());
+        let lc = self.lifecycle.snapshot(Some(&self.health), now());
         let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
         Ok((
             cfg,
@@ -2716,7 +2727,7 @@ impl Manager {
         self.health.load(host).await?;
         self.lifecycle.load(host).await?;
         let health_map = self.health.snapshot(&cfg.timeline);
-        let lc = self.lifecycle.snapshot(ts);
+        let lc = self.lifecycle.snapshot(Some(&self.health), ts);
         let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
         let vars = crate::wecom::build_digest_vars(
             &cfg,
@@ -2753,7 +2764,7 @@ impl Manager {
                 let _ = self.health.load(host).await;
                 let _ = self.lifecycle.load(host).await;
                 let health_map = self.health.snapshot(&cfg.timeline);
-                let lc = self.lifecycle.snapshot(ts);
+                let lc = self.lifecycle.snapshot(Some(&self.health), ts);
                 let total_output_usd = lc["summary"]["totalOutputUsd"].as_f64().unwrap_or(0.0);
                 for slot in &fired {
                     let vars = crate::wecom::build_digest_vars(
@@ -3138,14 +3149,33 @@ impl Manager {
         if !deltas.is_empty() {
             self.lifecycle.flush_usage(host, deltas, now()).await?;
         }
+        self.health.load(host).await?;
         self.lifecycle.load(host).await?;
-        Ok(self.lifecycle.snapshot(now()))
+        Ok(self.lifecycle.snapshot(Some(&self.health), now()))
+    }
+
+    async fn auto_sync_lifecycle(&mut self, host: &HostClient) -> Result<(), PluginFault> {
+        let ts = now();
+        let accounts = self.passive.accounts_cached(host, 60_000, ts).await?;
+        self.health.load(host).await?;
+        self.lifecycle
+            .sync_accounts(
+                host,
+                &accounts,
+                &self.health,
+                &self.control.config.timeline,
+                ts,
+            )
+            .await?;
+        self.last_lifecycle_sync_at = ts;
+        Ok(())
     }
 
     pub async fn sync_lifecycle(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let ts = now();
         let deltas = self.usage_acc.take();
         if !deltas.is_empty() {
-            self.lifecycle.flush_usage(host, deltas, now()).await?;
+            self.lifecycle.flush_usage(host, deltas, ts).await?;
         }
         let accounts = host::accounts(host).await?;
         self.health.load(host).await?;
@@ -3155,10 +3185,26 @@ impl Manager {
                 &accounts,
                 &self.health,
                 &self.control.config.timeline,
-                now(),
+                ts,
             )
             .await?;
-        Ok(self.lifecycle.snapshot(now()))
+        let _ = self.lifecycle.refresh_active_current_cycles(host, ts).await;
+        self.last_lifecycle_sync_at = ts;
+        Ok(self.lifecycle.snapshot(Some(&self.health), ts))
+    }
+
+    pub async fn lifecycle_detail(
+        &mut self,
+        host: &HostClient,
+        req: crate::lifecycle::LifecycleDetailRequest,
+    ) -> Result<Value, PluginFault> {
+        let ts = now();
+        let deltas = self.usage_acc.take();
+        if !deltas.is_empty() {
+            self.lifecycle.flush_usage(host, deltas, ts).await?;
+        }
+        self.health.load(host).await?;
+        self.lifecycle.detail(host, &self.health, req, ts).await
     }
 
     pub async fn update_lifecycle(

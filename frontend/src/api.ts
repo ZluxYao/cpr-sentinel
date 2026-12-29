@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, OutboundProxy, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, OutboundProxy, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -105,6 +105,8 @@ export const api = {
       ...(slotId ? { slotId } : {}),
     }),
   lifecycle: () => request<LifecycleResponse>('GET', 'api/lifecycle'),
+  lifecycleDetail: (payload: { id: string; range?: string; startMs?: number; endMs?: number; refreshCycles?: boolean }) =>
+    request<LifecycleDetailResponse>('POST', 'api/lifecycle/detail', payload),
   syncLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/sync', {}),
   updateLifecycle: (patch: Record<string, unknown>) => request<{ profile: LifecycleProfileView }>('POST', 'api/lifecycle/update', patch),
   previewMigration: (bundle: unknown) => request<MigrationPreview>('POST', 'api/migration/preview', bundle),

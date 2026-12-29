@@ -63,6 +63,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/health/renew"),
         ("POST", "api/health/region"),
         ("GET", "api/lifecycle"),
+        ("POST", "api/lifecycle/detail"),
         ("POST", "api/lifecycle/sync"),
         ("POST", "api/lifecycle/update"),
         ("POST", "api/migration/preview"),
@@ -730,6 +731,11 @@ async fn handle_locked(
             m.sync_subscriptions(h, ids.as_deref()).await
         }
         ("GET", "api/lifecycle") => m.lifecycle_snapshot(h).await,
+        ("POST", "api/lifecycle/detail") => {
+            let req: lifecycle::LifecycleDetailRequest =
+                serde_json::from_value(body).map_err(|_| host::fault("档案详情参数无效"))?;
+            m.lifecycle_detail(h, req).await
+        }
         ("POST", "api/lifecycle/sync") => m.sync_lifecycle(h).await,
         ("POST", "api/lifecycle/update") => {
             let patch: lifecycle::ProfileUpdatePatch =
@@ -1061,6 +1067,9 @@ mod tests {
             ("POST", "api/move-original"),
             ("POST", "api/health/renew"),
             ("POST", "api/health/region"),
+            ("POST", "api/lifecycle/detail"),
+            ("POST", "api/lifecycle/sync"),
+            ("POST", "api/lifecycle/update"),
             ("POST", "api/wecom/preview"),
             ("POST", "api/wecom/test"),
         ] {
