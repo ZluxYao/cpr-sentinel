@@ -213,6 +213,93 @@ pub async fn refresh_account_token(
     }
     Ok(v["data"].clone())
 }
+pub async fn update_accounts_limits(
+    host: &HostClient,
+    account_ids: &[String],
+    concurrency_limit: Option<Option<u64>>,
+    rpm_limit: Option<Option<u32>>,
+) -> Result<Vec<String>, PluginFault> {
+    if account_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut updated = Vec::with_capacity(account_ids.len());
+    for chunk in account_ids.chunks(1000) {
+        let mut payload = serde_json::Map::new();
+        payload.insert("accountIds".into(), json!(chunk));
+        if let Some(limit) = concurrency_limit {
+            payload.insert(
+                "concurrencyLimit".into(),
+                match limit {
+                    Some(v) => json!(v),
+                    None => Value::Null,
+                },
+            );
+        }
+        if let Some(limit) = rpm_limit {
+            payload.insert(
+                "rpmLimit".into(),
+                match limit {
+                    Some(v) => json!(v),
+                    None => Value::Null,
+                },
+            );
+        }
+        let body = HttpBody::from_bytes(serde_json::to_vec(&Value::Object(payload)).unwrap());
+        let mut r = host
+            .dispatch_http(DispatchRequest {
+                settings: Value::Null,
+                method: "POST".into(),
+                uri: "/api/admin/accounts/batch-update".into(),
+                version: Version::Http11,
+                headers: vec![MiddlewareHeader {
+                    name: "content-type".into(),
+                    value: b"application/json".to_vec(),
+                }],
+                timeout_ms: Some(20_000),
+                body,
+            })
+            .await?;
+        let mut bytes = vec![];
+        while let Some(frame) = r.body.read().await? {
+            if let HttpFrame::Data(c) = frame {
+                if bytes.len() + c.len() > 2 * 1024 * 1024 {
+                    let _ = r.body.close().await;
+                    return Err(fault("批量更新并发接口响应过大"));
+                }
+                bytes.extend(c);
+            }
+        }
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+        let host_msg = parsed
+            .as_ref()
+            .and_then(|v| v["message"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !(200..300).contains(&r.status) {
+            return Err(fault(match (r.status, host_msg.as_deref()) {
+                (_, Some(msg)) => format!("修改并发/RPM 失败：{msg}"),
+                (408 | 504, None) => format!("修改并发/RPM 超时（HTTP {}）", r.status),
+                (_, None) => format!("修改并发/RPM 失败（HTTP {}）", r.status),
+            }));
+        }
+        let v = parsed.ok_or_else(|| fault("批量更新并发接口返回格式无效"))?;
+        if v["code"] != 200 {
+            let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
+            return Err(fault(format!("修改并发/RPM 失败：{msg}")));
+        }
+        if let Some(ids) = v["data"]["accountIds"].as_array() {
+            for id in ids {
+                if let Some(s) = id.as_str() {
+                    updated.push(s.to_owned());
+                }
+            }
+        } else {
+            updated.extend(chunk.iter().cloned());
+        }
+    }
+    Ok(updated)
+}
 pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
     let mut result = vec![];
     let mut seen = BTreeSet::new();

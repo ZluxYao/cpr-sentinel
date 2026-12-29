@@ -498,12 +498,35 @@
 /* Status & live load (concurrency / sessions / RPM) cell */
 .status-load-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
 .load-metrics { display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.3; color: var(--label-3); width: 100%; }
+.load-metrics-btn {
+  padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px;
+  background: transparent; font: inherit; color: inherit; text-align: left;
+  cursor: pointer; transition: background-color 0.14s ease;
+}
+.load-metrics-btn:hover { background: var(--fill-1, rgba(120, 120, 128, 0.08)); }
 .lm-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; white-space: nowrap; max-width: 96px; }
 .lm-k { color: var(--label-3); font-weight: 400; }
 .lm-row b { font-weight: 600; color: var(--label-2); }
 .lm-row.tone-active b { color: var(--tint, #2563eb); }
 .lm-row.tone-danger b { color: #dc2626; }
 .account-table .row-actions { gap: 4px; }
+.limits-dlg { display: flex; flex-direction: column; gap: 14px; }
+.limits-scope, .limits-seg {
+  display: flex; gap: 4px; padding: 3px; border-radius: 8px;
+  background: var(--fill-1, rgba(120, 120, 128, 0.08));
+}
+.limits-seg-btn {
+  flex: 1; height: 28px; padding: 0 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--label-2); font-size: 12px; font-weight: 500;
+  cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.limits-seg-btn:hover { color: var(--label); }
+.limits-seg-btn.active {
+  background: var(--surface, #fff); color: var(--label); font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+.limits-field { display: flex; flex-direction: column; gap: 8px; }
+.limits-label { font-size: 12.5px; font-weight: 600; color: var(--label); }
 @media(max-width: 760px) {
   .status-load-cell { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
   .load-metrics { flex-direction: row; flex-wrap: wrap; gap: 4px 10px; width: auto; }

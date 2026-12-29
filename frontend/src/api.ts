@@ -76,6 +76,7 @@ export const api = {
   retryGroup: (id: string) => request('POST', 'api/retry-group', { id }),
   moveAccountGroup: (accountId: string, group: 'normal' | 'degraded') => request<{ moved: boolean; name?: string }>('POST', `api/move-${group}`, { accountId }),
   refreshAccountToken: (accountId: string) => request<{ ok: boolean; accountId: string; status?: string | null; enabled?: boolean | null; accessTokenExpiresAt?: string | null; accessTokenExpiresAtDisplay?: string | null }>('POST', 'api/accounts/refresh', { accountId }),
+  updateAccountsLimits: (payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null }) => request<{ ok: boolean; updatedIds: string[] }>('POST', 'api/accounts/limits', payload),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),

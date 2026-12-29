@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -773,7 +773,9 @@ const restoreLabel = (c: Config, original?: string[]) => c.restoreOriginal
 const inGroups = (a: Account, ids: string[]) => a.groups.length === ids.length && a.groups.every(g => ids.includes(g.id))
 const moveHint = (a: Account, ids: string[]) => `${inGroups(a, ids) ? '已在' : '移入'}「${groupNames(ids)}」`
 const processingAccounts = computed(() => new Set(jobs.value.filter(j => !historyDeletable(j)).map(j => j.accountId)))
-const canMoveGroup = (a: Account, ids?: string[]) => a.supported && !busy.value && !processingAccounts.value.has(a.id) && (!ids || !inGroups(a, ids))
+const movingAccounts = ref<Record<string, 'normal' | 'degraded'>>({})
+const canMoveGroup = (a: Account, ids?: string[]) => a.supported && !busy.value && !movingAccounts.value[a.id] && !processingAccounts.value.has(a.id) && (!ids || !inGroups(a, ids))
+const canMoveRow = (a: Account, ids?: string[]) => a.supported && !movingAccounts.value[a.id] && !processingAccounts.value.has(a.id) && (!ids || !inGroups(a, ids))
 type MoveGroup = 'normal' | 'degraded' | 'original'
 const moveOpen = ref(false)
 useVisibleArea(computed(() => !!error.value || !!notice.value))
@@ -884,6 +886,7 @@ function loadTooltip(a: Account): string {
     `并发：${used} / ${total ?? '∞'}（CPR 实时占用槽位 / 上限）`,
     `会话：${sessions}（近 15 分钟活跃会话，哨兵实时观测）`,
     `RPM：${rpm} / ${rpmLim ?? '∞'}（近 60 秒请求数 / 上限）`,
+    '点击此处可单独修改该账户并发 / RPM 上限',
   ]
   if (a.accessTokenExpiresAt) lines.push(`令牌到期：${date(a.accessTokenExpiresAt)}`)
   return lines.join('\n')
@@ -916,8 +919,105 @@ async function refreshAccountToken(a: Account) {
     refreshingTokens.value = next
   }
 }
-async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
+const limitsOpen = ref(false)
+const limitsSingleAccount = ref<Account | null>(null)
+const limitsScope = ref<'selected' | 'filtered'>('filtered')
+const limitsConcurrencyMode = ref<'keep' | 'set' | 'clear'>('set')
+const limitsConcurrencyValue = ref('5')
+const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
+const limitsRpmValue = ref('')
+const limitsError = ref('')
+const limitsTargetRows = computed(() => {
+  if (limitsSingleAccount.value) return [limitsSingleAccount.value]
+  if (limitsScope.value === 'selected' && selectedAccounts.value.length) return selectedAccounts.value
+  return filtered.value
+})
+function openLimitsDialog(single?: Account) {
+  limitsError.value = ''
+  if (single) {
+    limitsSingleAccount.value = single
+    limitsConcurrencyMode.value = 'set'
+    limitsConcurrencyValue.value = String(single.concurrencyLimit ?? single.capacityTotal ?? 5)
+    limitsRpmMode.value = 'keep'
+    limitsRpmValue.value = single.rpmLimit != null ? String(single.rpmLimit) : ''
+  } else {
+    limitsSingleAccount.value = null
+    limitsScope.value = selectedAccounts.value.length ? 'selected' : 'filtered'
+    limitsConcurrencyMode.value = 'set'
+    const sample = (selectedAccounts.value[0] ?? filtered.value[0])
+    limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
+    limitsRpmMode.value = 'keep'
+    limitsRpmValue.value = ''
+  }
+  limitsOpen.value = true
+}
+async function submitLimits() {
+  limitsError.value = ''
+  const rows = limitsTargetRows.value
+  if (!rows.length) {
+    limitsError.value = '没有可修改的目标账户。'
+    return
+  }
+  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep') {
+    limitsError.value = '请至少修改「并发上限」或「RPM 上限」中的一项。'
+    return
+  }
+  const payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null } = {
+    accountIds: rows.map(a => a.id),
+  }
+  const parts: string[] = []
+  if (limitsConcurrencyMode.value === 'set') {
+    const n = Number(limitsConcurrencyValue.value.trim())
+    if (!Number.isInteger(n) || n < 1 || n > 100000) {
+      limitsError.value = '并发上限须为大于 0 的整数（例如 3、5、10）。'
+      return
+    }
+    payload.concurrencyLimit = n
+    parts.push(`并发上限设为 ${n}`)
+  } else if (limitsConcurrencyMode.value === 'clear') {
+    payload.concurrencyLimit = null
+    parts.push('并发上限恢复全局默认')
+  }
+  if (limitsRpmMode.value === 'set') {
+    const n = Number(limitsRpmValue.value.trim())
+    if (!Number.isInteger(n) || n < 0 || n > 1000000) {
+      limitsError.value = 'RPM 上限须为大于等于 0 的整数（0 表示不限）。'
+      return
+    }
+    payload.rpmLimit = n
+    parts.push(n === 0 ? 'RPM 上限设为不限' : `RPM 上限设为 ${n}`)
+  } else if (limitsRpmMode.value === 'clear') {
+    payload.rpmLimit = null
+    parts.push('RPM 上限恢复全局默认')
+  }
   await action(async () => {
+    const res = await api.updateAccountsLimits(payload)
+    const updatedSet = new Set(res.updatedIds)
+    for (const acct of accounts.value) {
+      if (!updatedSet.has(acct.id)) continue
+      if (payload.concurrencyLimit !== undefined) {
+        acct.concurrencyLimit = payload.concurrencyLimit
+        if (payload.concurrencyLimit !== null) acct.capacityTotal = payload.concurrencyLimit
+      }
+      if (payload.rpmLimit !== undefined) {
+        acct.rpmLimit = payload.rpmLimit
+      }
+    }
+    limitsOpen.value = false
+    if (payload.concurrencyLimit === null || payload.rpmLimit === null) {
+      void loadAccounts('verify')
+    }
+    const label = limitsSingleAccount.value
+      ? (limitsSingleAccount.value.email || limitsSingleAccount.value.name)
+      : `${res.updatedIds.length} 个账户`
+    notice.value = `已将 ${label} 的${parts.join('、')}。`
+  }, 'update-limits')
+}
+async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
+  if (movingAccounts.value[a.id]) return
+  error.value = ''
+  movingAccounts.value = { ...movingAccounts.value, [a.id]: group }
+  try {
     const { moved, name: nextName } = await api.moveAccountGroup(a.id, group)
     const nextGroups = ids.map(id => ({ id, name: groupName(id) }))
     const target = accounts.value.find(item => item.id === a.id)
@@ -938,7 +1038,13 @@ async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: s
     void loadHealth()
     const label = a.email || nextName || a.name
     notice.value = moved ? `已将 ${label} 移入「${groupNames(ids)}」。` : `${label} 已在「${groupNames(ids)}」。`
-  }, `move:${a.id}:${group}`)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    const next = { ...movingAccounts.value }
+    delete next[a.id]
+    movingAccounts.value = next
+  }
 }
 async function retryGroup(id:string) { await action(async () => { await api.retryGroup(id); await refreshJobs(); await loadAccounts('verify'); if(report.value?.id===id) report.value=await api.report(id) }, 'retry-group') }
 // The toolbar shows its separator only once content scrolls beneath it.
@@ -1063,6 +1169,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 :title="option.hint" :disabled="busy || !option.rows.length"
                 @click="openMove(option.group, option.target, option.rows)">{{ option.label }}</ZButton>
             </div></Transition>
+            <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限与 RPM 上限" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -1130,11 +1237,11 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #status="{row}">
             <div class="status-load-cell" :title="loadTooltip(row)">
               <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
-              <div class="load-metrics tabular">
+              <button type="button" class="load-metrics load-metrics-btn tabular" :aria-label="`修改 ${row.email || row.name} 的并发和 RPM 上限`" @click.stop="openLimitsDialog(row)">
                 <span class="lm-row" :class="concurrencyTone(row)"><span class="lm-k">并发</span><b>{{ row.capacityUsed ?? 0 }}/{{ effectiveConcurrencyTotal(row) ?? '∞' }}</b></span>
                 <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
                 <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
-              </div>
+              </button>
             </div>
           </template>
           <template #result="{row}">
@@ -1164,8 +1271,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <div class="row-actions">
               <ZButton size="small" :disabled="!canDetect(row) || busy" @click="openSubmit([row.id])">检测</ZButton>
               <ZButton v-if="manualOriginal" size="small" :disabled="!canMoveGroup(row, row.originalGroupIds)" :title="row.originalGroupIds ? '移回原分组「' + originalName(row.originalGroupIds) + '」' : '无历史原分组信息'" @click="openMove('original', [], [row], true)">回原组</ZButton>
-              <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveGroup(row, normalTargets)" :loading="pending===`move:${row.id}:normal`" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">回正常</ZButton>
-              <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveGroup(row, degradedTargets)" :loading="pending===`move:${row.id}:degraded`" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>
+              <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveRow(row, normalTargets)" :loading="movingAccounts[row.id]==='normal'" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">回正常</ZButton>
+              <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveRow(row, degradedTargets)" :loading="movingAccounts[row.id]==='degraded'" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>
               <ZButton v-else-if="row.supported" size="small" :disabled="busy" title="尚未配置降智隔离分组，点击前往「参数配置 → 降智处理」设置" @click="promptIsolateSetup">移隔离</ZButton>
               <ZButton v-if="row.canRefreshToken" size="small" :disabled="!!refreshingTokens[row.id]" :loading="!!refreshingTokens[row.id]" :title="tokenRefreshTitle(row)" @click="refreshAccountToken(row)">刷令牌</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
@@ -1288,6 +1395,48 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         <div><dt>命中时间</dt><dd>{{ date(lastHit.matchedAt) }}</dd></div>
       </dl>
       <template #footer><ZButton @click="hitOpen=false">关闭</ZButton></template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="limitsOpen" :title="limitsSingleAccount ? `修改并发 / RPM · ${limitsSingleAccount.email || limitsSingleAccount.name}` : '批量修改并发 / RPM'" width="32rem" :close-on-click-modal="!busy">
+      <div class="dlg limits-dlg">
+        <div v-if="!limitsSingleAccount && selectedAccounts.length" class="limits-scope">
+          <button type="button" class="limits-seg-btn" :class="{ active: limitsScope==='selected' }" @click="limitsScope='selected'">已选账户（{{ selectedAccounts.length }}）</button>
+          <button type="button" class="limits-seg-btn" :class="{ active: limitsScope==='filtered' }" @click="limitsScope='filtered'">当前筛选全部（{{ filtered.length }}）</button>
+        </div>
+        <p class="dlg-lead">将修改 <b>{{ limitsTargetRows.length }}</b> 个账户的速率限制。</p>
+        <div v-if="!limitsSingleAccount && limitsTargetRows.length" class="dlg-accounts">
+          <span v-for="a in limitsTargetRows.slice(0, 6)" :key="a.id" class="pill group-pill">{{ a.email || a.name }}</span>
+          <span v-if="limitsTargetRows.length > 6" class="pill tone-neutral">另 {{ limitsTargetRows.length - 6 }} 个</span>
+        </div>
+
+        <div class="limits-field">
+          <label class="limits-label">并发上限（同时处理请求槽位数）</label>
+          <div class="limits-seg" role="radiogroup" aria-label="并发上限操作">
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='keep' }" @click="limitsConcurrencyMode='keep'">不修改</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='set' }" @click="limitsConcurrencyMode='set'">设为固定值</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='clear' }" @click="limitsConcurrencyMode='clear'">恢复全局默认</button>
+          </div>
+          <ZInput v-if="limitsConcurrencyMode==='set'" v-model="limitsConcurrencyValue" type="number" min="1" placeholder="输入正整数，例如 3、5、10" aria-label="并发上限数值" />
+          <p v-if="limitsConcurrencyMode==='clear'" class="help">清除单账户覆盖，改回跟随 CPR 系统设置中的默认并发上限。</p>
+        </div>
+
+        <div class="limits-field">
+          <label class="limits-label">RPM 上限（每分钟最大请求数）</label>
+          <div class="limits-seg" role="radiogroup" aria-label="RPM 上限操作">
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRpmMode==='keep' }" @click="limitsRpmMode='keep'">不修改</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRpmMode==='set' }" @click="limitsRpmMode='set'">设为固定值</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRpmMode==='clear' }" @click="limitsRpmMode='clear'">恢复全局默认</button>
+          </div>
+          <ZInput v-if="limitsRpmMode==='set'" v-model="limitsRpmValue" type="number" min="0" placeholder="输入整数，0 表示不限，例如 20、60" aria-label="RPM 上限数值" />
+          <p v-if="limitsRpmMode==='clear'" class="help">清除单账户覆盖，改回跟随 CPR 系统设置中的默认 RPM 上限。</p>
+        </div>
+
+        <div v-if="limitsError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ limitsError }}</span></div>
+      </div>
+      <template #footer>
+        <ZButton :disabled="busy" @click="limitsOpen=false">取消</ZButton>
+        <ZButton type="primary" :loading="pending==='update-limits'" :disabled="busy || !limitsTargetRows.length" @click="submitLimits">确认修改（{{ limitsTargetRows.length }}）</ZButton>
+      </template>
     </ViewportDialog>
 
     <ViewportDialog v-model="moveOpen" :title="pendingMove?.single ? '确认移回原分组' : '确认批量移组'" width="32rem" :close-on-click-modal="!busy">

@@ -1,5 +1,27 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.7`：修复刷令牌路由注册、根治「回正常」队列锁阻塞、新增统一「改并发 / RPM」
+
+- **问题与需求（来自 `v0.1.6` 线上实测反馈）**：
+  1. 点击「刷令牌」提示「请求未在当前插件版本中注册」。
+  2. 点击「回正常」依然需要等很久。
+  3. 希望在插件内直接统一批量/单号修改账户并发上限（及 RPM 上限）。
+- **根因**：
+  1. `backend/src/main.rs` 中 `fn registration()` 遗漏声明 `POST api/accounts/refresh`，请求在宿主管理网关层即被拦截。
+  2. `backend/src/main.rs` `handle()` 对除 `api/config` 外的所有 POST 请求默认获取 `runtime.queue.lock().await`，而 `run_queue()` 在整个探测网络等待周期（最长 120s）一直持有 `runtime.queue` 锁（尽管 `probe_ready` 已主动释放 `runtime.state` 锁），导致点击「回正常 / 移隔离」被迫苦等当前探测波次跑完；且前端单行 `moveAccountGroup` 复用全局 `pending` 导致整页按钮灰掉。
+- **改动**：
+  - 后端：
+    - `backend/src/main.rs`：在 `registration()` 注册 `POST api/accounts/refresh` 与 `POST api/accounts/limits`，新增单元测试 `registration_exposes_all_account_and_management_routes` 防止再次遗漏；收窄 `runtime.queue` 锁范围，仅队列/任务/指纹库/导入写操作获取 `runtime.queue`，手动移组、续订开关、改名、生命周期与企微测试仅用 `runtime.state`，彻底消除等待探测波次的阻塞；新增完全无锁路由 `POST api/accounts/limits`。
+    - `backend/src/host.rs`、`backend/src/passive.rs`：新增 `host::update_accounts_limits()`（分批 1000 个调用 CPR `POST /api/admin/accounts/batch-update`，支持设值 / 恢复默认 `null` / 保持不变，透传宿主报错）及 `patch_cached_accounts_limits()` 原地更新内存缓存。
+  - 前端：
+    - `frontend/src/api.ts`、`frontend/src/App.vue`、`frontend/src/style.css`：新增 `api.updateAccountsLimits()`；工具栏新增「**改并发**」按钮，支持选择「已选账户」或「当前筛选全部账户」批量修改并发上限与 RPM 上限（三态分段控件：不修改 / 设为固定值 / 恢复全局默认），同时点击任意账户行「状态 / 负载」内的并发/RPM 区域可单号快改；单行 `moveAccountGroup` 改为行级 `movingAccounts` 状态，连续点击多行不锁整页。
+  - 版本与发布：递增补丁版本至 `0.1.7`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.7.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（62 项单元测试 + 1 项宿主兼容测试，含新增路由注册断言）全部通过。
+  - 浏览器模拟实测（1440×900 与 390×780）：验证了批量「改并发」（统一设并发 8 / RPM 40 即时更新全表）、点击单行负载区单改并发为 3、单行「回正常」即时更新分组、移动端弹窗无横向溢出，零控制台报错与失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机探测进行中点击「回正常」、线上 OAuth 刷令牌与批量 `batch-update` 落库待推送 `v0.1.7` 并在宿主机更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.6`：每号实时并发 / 会话 / RPM 展示与一键「刷令牌」
 
 - **需求**：在账户主表中展示每个账号的并发、活跃会话数与 RPM，并支持直接在哨兵页面一键刷新 OAuth 访问令牌。

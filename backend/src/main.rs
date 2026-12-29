@@ -71,6 +71,8 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/passive"),
         ("POST", "api/passive/reset"),
         ("GET", "api/accounts"),
+        ("POST", "api/accounts/refresh"),
+        ("POST", "api/accounts/limits"),
         ("GET", "api/models"),
         ("GET", "api/jobs"),
         ("GET", "api/progress"),
@@ -218,6 +220,63 @@ async fn handle(
             "accessTokenExpiresAtDisplay": expires_display,
         }));
     }
+    if route == ("POST", "api/accounts/limits") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let raw_ids: Vec<String> = serde_json::from_value(body["accountIds"].clone())
+            .map_err(|_| host::fault("账户列表格式错误"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut account_ids = Vec::with_capacity(raw_ids.len());
+        for id in raw_ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                return Err(host::fault("账户ID无效"));
+            }
+            if seen.insert(trimmed.to_owned()) {
+                account_ids.push(trimmed.to_owned());
+            }
+        }
+        if account_ids.is_empty() {
+            return Err(host::fault("请至少选择一个账户"));
+        }
+        let concurrency_limit = match body.get("concurrencyLimit") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .filter(|&n| n >= 1 && n <= u32::MAX as u64)
+                    .ok_or_else(|| host::fault("并发上限须为大于 0 的整数"))?;
+                Some(Some(n))
+            }
+        };
+        let rpm_limit = match body.get("rpmLimit") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| host::fault("RPM 上限须为非负整数"))?;
+                Some(Some(n))
+            }
+        };
+        if concurrency_limit.is_none() && rpm_limit.is_none() {
+            return Err(host::fault("请至少指定并发上限或 RPM 上限中的一项"));
+        }
+        let updated_ids =
+            host::update_accounts_limits(h, &account_ids, concurrency_limit, rpm_limit).await?;
+        runtime
+            .passive
+            .patch_cached_accounts_limits(&updated_ids, concurrency_limit, rpm_limit);
+        return Ok(json!({
+            "ok": true,
+            "updatedIds": updated_ids,
+        }));
+    }
     if route == ("POST", "api/wecom/preview") {
         let body: Value = if call.payload.is_empty() {
             json!({})
@@ -310,10 +369,33 @@ async fn handle(
         serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求JSON格式无效"))?
     };
     let settings = matches!(route, ("POST", "api/config" | "api/config/preview"));
-    let _queue = if settings {
-        None
-    } else {
+    // Only routes that advance, mutate, or replace the probe queue / banks need
+    // the queue owner lock. Manual group moves, renew toggles, naming, and
+    // lifecycle edits only need `runtime.state`, which `probe_ready` releases
+    // during all upstream model I/O, so UI clicks never block behind a 120s wave.
+    let needs_queue = matches!(
+        route,
+        (
+            "POST",
+            "api/submit"
+                | "api/schedules/run"
+                | "api/cancel"
+                | "api/delete"
+                | "api/retry-disable"
+                | "api/retry-group"
+                | "api/banks/downgrade"
+                | "api/banks/check"
+                | "api/banks/apply"
+                | "api/banks/rollback"
+                | "api/banks/builtin"
+                | "api/migration/import"
+                | "api/snapshot/import"
+        )
+    );
+    let _queue = if needs_queue {
         Some(runtime.queue.lock().await)
+    } else {
+        None
     };
     let mut m = runtime.state.lock().await;
     m.load(h).await?;
@@ -792,4 +874,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| std::io::Error::other(e.message))?;
     result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_exposes_all_account_and_management_routes() {
+        let reg = registration();
+        let has = |method: &str, path: &str| {
+            reg.routes
+                .iter()
+                .any(|r| r.method == method && r.path == path)
+        };
+        for (method, path) in [
+            ("GET", "api/bootstrap"),
+            ("GET", "api/accounts"),
+            ("POST", "api/accounts/refresh"),
+            ("POST", "api/accounts/limits"),
+            ("POST", "api/move-normal"),
+            ("POST", "api/move-degraded"),
+            ("POST", "api/move-original"),
+            ("POST", "api/health/renew"),
+            ("POST", "api/wecom/preview"),
+            ("POST", "api/wecom/test"),
+        ] {
+            assert!(
+                has(method, path),
+                "missing registered route: {method} {path}"
+            );
+        }
+    }
 }

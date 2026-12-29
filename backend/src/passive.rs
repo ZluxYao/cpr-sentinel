@@ -696,6 +696,32 @@ impl Monitor {
         }
     }
 
+    pub fn patch_cached_accounts_limits(
+        &self,
+        account_ids: &[String],
+        concurrency_limit: Option<Option<u64>>,
+        rpm_limit: Option<Option<u32>>,
+    ) {
+        let ids: BTreeSet<&str> = account_ids.iter().map(String::as_str).collect();
+        let mut s = self.state.lock().unwrap();
+        if let Some((_, rows)) = &mut s.cached_accounts {
+            for acct in rows.iter_mut() {
+                if !ids.contains(acct.id.as_str()) {
+                    continue;
+                }
+                if let Some(limit) = concurrency_limit {
+                    acct.concurrency_limit = limit;
+                    if let Some(v) = limit {
+                        acct.capacity_total = Some(v);
+                    }
+                }
+                if let Some(limit) = rpm_limit {
+                    acct.rpm_limit = limit;
+                }
+            }
+        }
+    }
+
     pub async fn flush(&self, host: &HostClient) -> Result<(), PluginFault> {
         let n = self.state.lock().unwrap().buckets.len();
         for i in 0..n {
