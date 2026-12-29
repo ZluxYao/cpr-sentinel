@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -480,7 +480,7 @@ const filtered = computed(() => accounts.value.filter(a => {
     && (!renewFilter.value || (renewFilter.value === 'on' ? ren === true : renewFilter.value === 'off' ? ren === false : ren === null))
     && (!paidFilter.value || matchesPaidFilter(a, paidFilter.value))
 }))
-const accountSort = ref<TableSort>()
+const accountSort = ref<TableSort | undefined>({ key: 'identity', direction: 'asc' })
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const statusOrder = ['normal', 'rate_limited', 'quota_exhausted', 'quota_paused', 'error']
 function accountSortValue(a: Account, key: string) {
@@ -919,9 +919,9 @@ async function syncSubscriptions() {
     notice.value = `订阅到期已同步：成功 ${r.synced} 个${r.refreshed ? `（自动刷令牌 ${r.refreshed} 个）` : ''}${r.missing ? `，无订阅信息 ${r.missing} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}。`
   }, 'sync-subs')
 }
-async function applyNamingAll() {
+async function applyNamingAll(accountIds?: string[]) {
   await action(async () => {
-    const r = await api.applyNaming()
+    const r = await api.applyNaming(accountIds?.length ? accountIds : undefined)
     await loadAccounts()
     notice.value = `批量改名完成：更新 ${r.updated} 个，跳过 ${r.skipped} 个${r.failed ? `，失败 ${r.failed} 个` : ''}。`
     if (r.errors?.length) error.value = r.errors.join('；')
@@ -1139,9 +1139,10 @@ const limitsConcurrencyValue = ref('5')
 const limitsTierConcurrency = ref<Record<string, string>>({})
 const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRpmValue = ref('')
-const limitsQuotaMode = ref<'keep' | 'set' | 'clear'>('keep')
+const limitsQuotaMode = ref<'keep' | 'set' | 'by_tier' | 'clear'>('keep')
 const limitsQuota5hValue = ref('')
 const limitsQuota7dValue = ref('')
+const limitsTierQuota = ref<Record<string, { q5: string; q7: string }>>({})
 const limitsRegionMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRegionValue = ref('')
 const limitsProxyMode = ref<'keep' | 'set' | 'direct'>('keep')
@@ -1152,7 +1153,7 @@ const limitsTargetRows = computed(() => {
   if (limitsScope.value === 'selected' && selectedAccounts.value.length) return selectedAccounts.value
   return filtered.value
 })
-const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go', 'free', 'unknown'] as const
+const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro', 'pro100', 'plus', 'team', 'go', 'free', 'unknown'] as const
 const limitsTierBreakdown = computed(() => {
   const map = new Map<string, Account[]>()
   for (const a of limitsTargetRows.value) {
@@ -1163,7 +1164,11 @@ const limitsTierBreakdown = computed(() => {
   }
   return TIER_LIMIT_ORDER
     .filter(k => map.has(k))
-    .map(k => ({ tier: k, label: k === 'unknown' ? '其他' : planDisplayName(k), accounts: map.get(k)! }))
+    .map(k => {
+      const list = map.get(k)!
+      const has5h = list.some(a => Boolean(a.quota5hKey || a.quota5hUsed != null || a.quota5hLimitPercent != null))
+      return { tier: k, label: k === 'unknown' ? '其他' : planDisplayName(k), accounts: list, has5h }
+    })
 })
 function seedTierConcurrency(rows: Account[]) {
   const next: Record<string, string> = {}
@@ -1175,6 +1180,22 @@ function seedTierConcurrency(rows: Account[]) {
     }
   }
   limitsTierConcurrency.value = next
+}
+function seedTierQuota(rows: Account[]) {
+  const next: Record<string, { q5: string; q7: string }> = {}
+  for (const a of rows) {
+    const k = normalizeTierKey(a.planType) || 'unknown'
+    if (!next[k]) {
+      next[k] = {
+        q5: a.quota5hLimitPercent != null ? String(a.quota5hLimitPercent) : '',
+        q7: a.quota7dLimitPercent != null ? String(a.quota7dLimitPercent) : '',
+      }
+    }
+  }
+  limitsTierQuota.value = next
+}
+function ensureTierQuota(tier: string): { q5: string; q7: string } {
+  return (limitsTierQuota.value[tier] ??= { q5: '', q7: '' })
 }
 function openLimitsDialog(single?: Account) {
   limitsError.value = ''
@@ -1196,6 +1217,7 @@ function openLimitsDialog(single?: Account) {
     limitsScope.value = selectedAccounts.value.length ? 'selected' : 'filtered'
     const rows = limitsTargetRows.value
     seedTierConcurrency(rows)
+    seedTierQuota(rows)
     limitsConcurrencyMode.value = limitsTierBreakdown.value.length > 1 ? 'by_tier' : 'set'
     const sample = (selectedAccounts.value[0] ?? filtered.value[0])
     limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
@@ -1276,6 +1298,7 @@ async function submitLimits() {
   }
   let quota5hPatch: number | null | undefined
   let quota7dPatch: number | null | undefined
+  const tierQuotaValues = new Map<string, { q5?: number; q7?: number }>()
   if (limitsQuotaMode.value === 'set') {
     const raw5 = limitsQuota5hValue.value.trim()
     const raw7 = limitsQuota7dValue.value.trim()
@@ -1303,12 +1326,54 @@ async function submitLimits() {
       qParts.push(`7d=${n}%`)
     }
     parts.push(`使用额度上限设为 ${qParts.join(' / ')}`)
+  } else if (limitsQuotaMode.value === 'by_tier') {
+    const tierQSummary: string[] = []
+    for (const tb of limitsTierBreakdown.value) {
+      const entry = limitsTierQuota.value[tb.tier]
+      const raw5 = tb.has5h ? (entry?.q5 ?? '').trim() : ''
+      const raw7 = (entry?.q7 ?? '').trim()
+      if (!raw5 && !raw7) continue
+      const item: { q5?: number; q7?: number } = {}
+      const segs: string[] = []
+      if (raw5) {
+        const n = Number(raw5)
+        if (!Number.isInteger(n) || n < 1 || n > 100) {
+          limitsError.value = `「${tb.label}」的 5h 额度上限须为 1–100 的整数。`
+          return
+        }
+        item.q5 = n
+        segs.push(`5h=${n}%`)
+      }
+      if (raw7) {
+        const n = Number(raw7)
+        if (!Number.isInteger(n) || n < 1 || n > 100) {
+          limitsError.value = `「${tb.label}」的 7d 额度上限须为 1–100 的整数。`
+          return
+        }
+        item.q7 = n
+        segs.push(`7d=${n}%`)
+      }
+      tierQuotaValues.set(tb.tier, item)
+      tierQSummary.push(`${tb.label}(${segs.join('/')})`)
+    }
+    if (
+      !tierQuotaValues.size
+      && fixedConcurrency === undefined
+      && !tierValues.size
+      && rpmPatch === undefined
+      && limitsRegionMode.value === 'keep'
+      && limitsProxyMode.value === 'keep'
+    ) {
+      limitsError.value = '请至少为一个付费等级填写 5h 或 7d 额度上限（留空的等级保持不变）。'
+      return
+    }
+    if (tierQSummary.length) parts.push(`按等级设限额（${tierQSummary.join('，')}）`)
   } else if (limitsQuotaMode.value === 'clear') {
     quota5hPatch = null
     quota7dPatch = null
     parts.push('使用额度上限清除（不限制）')
   }
-  const hasQuotaPatch = quota5hPatch !== undefined || quota7dPatch !== undefined
+  const hasQuotaPatch = quota5hPatch !== undefined || quota7dPatch !== undefined || tierQuotaValues.size > 0
   let nextRegion: string | null | undefined
   if (limitsRegionMode.value === 'set') {
     const r = limitsRegionValue.value.trim()
@@ -1336,7 +1401,13 @@ async function submitLimits() {
     parts.push('出口代理改为直连')
   }
   await action(async () => {
-    const applyLocalCprPatch = (ids: string[], concVal: number | null | undefined, quotaIds?: string[]) => {
+    const applyLocalCprPatch = (
+      ids: string[],
+      concVal: number | null | undefined,
+      q5Val: number | null | undefined,
+      q7Val: number | null | undefined,
+      quotaIds?: string[],
+    ) => {
       const updatedSet = new Set(ids)
       const quotaSet = quotaIds ? new Set(quotaIds) : updatedSet
       const nextProxy = proxyPatch ? allProxies.value.find(p => p.id === proxyPatch) : undefined
@@ -1347,12 +1418,12 @@ async function submitLimits() {
           if (concVal !== null) acct.capacityTotal = concVal
         }
         if (rpmPatch !== undefined) acct.rpmLimit = rpmPatch
-        if (hasQuotaPatch && quotaSet.has(acct.id)) {
-          if (quota5hPatch !== undefined && (quota5hPatch === null || acct.quota5hKey || acct.quota5hUsed != null)) {
-            acct.quota5hLimitPercent = quota5hPatch
+        if ((q5Val !== undefined || q7Val !== undefined) && quotaSet.has(acct.id)) {
+          if (q5Val !== undefined && (q5Val === null || acct.quota5hKey || acct.quota5hUsed != null)) {
+            acct.quota5hLimitPercent = q5Val
           }
-          if (quota7dPatch !== undefined && (quota7dPatch === null || acct.quota7dKey || acct.quota7dUsed != null)) {
-            acct.quota7dLimitPercent = quota7dPatch
+          if (q7Val !== undefined && (q7Val === null || acct.quota7dKey || acct.quota7dUsed != null)) {
+            acct.quota7dLimitPercent = q7Val
           }
         }
         if (proxyPatch !== undefined) {
@@ -1382,26 +1453,41 @@ async function submitLimits() {
     let updatedCount = 0
     let skippedQuotaCount = 0
     const failedNotes: string[] = []
-    if (limitsConcurrencyMode.value === 'by_tier') {
-      const groupsByConc = new Map<string, { label: string; conc: number | undefined; ids: string[] }>()
+    const isByTier = limitsConcurrencyMode.value === 'by_tier' || limitsQuotaMode.value === 'by_tier'
+    if (isByTier) {
+      type BatchSpec = {
+        label: string
+        conc: number | null | undefined
+        q5: number | null | undefined
+        q7: number | null | undefined
+        ids: string[]
+      }
+      const grouped = new Map<string, BatchSpec>()
       for (const a of rows) {
         const tier = normalizeTierKey(a.planType) || 'unknown'
-        const conc = tierValues.get(tier)
-        if (conc === undefined && rpmPatch === undefined && proxyPatch === undefined && !hasQuotaPatch) continue
-        const key = conc === undefined ? '__no_conc__' : `c:${conc}`
-        const g = groupsByConc.get(key) || { label: conc === undefined ? '其他限制' : `并发=${conc}`, conc, ids: [] }
+        const conc = limitsConcurrencyMode.value === 'by_tier' ? tierValues.get(tier) : fixedConcurrency
+        const tq = limitsQuotaMode.value === 'by_tier' ? tierQuotaValues.get(tier) : undefined
+        const q5 = limitsQuotaMode.value === 'by_tier' ? tq?.q5 : quota5hPatch
+        const q7 = limitsQuotaMode.value === 'by_tier' ? tq?.q7 : quota7dPatch
+        if (conc === undefined && rpmPatch === undefined && proxyPatch === undefined && q5 === undefined && q7 === undefined) continue
+        const key = `c:${conc === undefined ? '_' : String(conc)}|5:${q5 === undefined ? '_' : String(q5)}|7:${q7 === undefined ? '_' : String(q7)}`
+        const segs: string[] = []
+        if (conc !== undefined) segs.push(`并发=${conc ?? '默认'}`)
+        if (q5 !== undefined) segs.push(`5h=${q5 == null ? '不限' : q5 + '%'}`)
+        if (q7 !== undefined) segs.push(`7d=${q7 == null ? '不限' : q7 + '%'}`)
+        const g = grouped.get(key) || { label: segs.join('/') || '其他限制', conc, q5, q7, ids: [] }
         g.ids.push(a.id)
-        groupsByConc.set(key, g)
+        grouped.set(key, g)
       }
-      const batches = Array.from(groupsByConc.values())
+      const batches = Array.from(grouped.values())
       const settled = await Promise.allSettled(batches.map(async b => {
         const res = await api.updateAccountsLimits({
           accountIds: b.ids,
           ...(b.conc !== undefined ? { concurrencyLimit: b.conc } : {}),
           ...(rpmPatch !== undefined ? { rpmLimit: rpmPatch } : {}),
           ...(proxyPatch !== undefined ? { outboundProxyId: proxyPatch } : {}),
-          ...(quota5hPatch !== undefined ? { quota5hLimitPercent: quota5hPatch } : {}),
-          ...(quota7dPatch !== undefined ? { quota7dLimitPercent: quota7dPatch } : {}),
+          ...(b.q5 !== undefined ? { quota5hLimitPercent: b.q5 } : {}),
+          ...(b.q7 !== undefined ? { quota7dLimitPercent: b.q7 } : {}),
         })
         return { batch: b, res }
       }))
@@ -1410,7 +1496,7 @@ async function submitLimits() {
         if (r.status === 'fulfilled') {
           updatedCount += r.value.res.updatedIds.length
           skippedQuotaCount += r.value.res.skippedQuotaIds?.length ?? 0
-          applyLocalCprPatch(r.value.res.updatedIds, r.value.batch.conc, r.value.res.quotaUpdatedIds)
+          applyLocalCprPatch(r.value.res.updatedIds, r.value.batch.conc, r.value.batch.q5, r.value.batch.q7, r.value.res.quotaUpdatedIds)
         } else {
           failedNotes.push(`${batches[i]!.label}（${(r.reason as Error)?.message || '失败'}）`)
         }
@@ -1429,7 +1515,7 @@ async function submitLimits() {
       })
       updatedCount = res.updatedIds.length
       skippedQuotaCount = res.skippedQuotaIds?.length ?? 0
-      applyLocalCprPatch(res.updatedIds, fixedConcurrency, res.quotaUpdatedIds)
+      applyLocalCprPatch(res.updatedIds, fixedConcurrency, quota5hPatch, quota7dPatch, res.quotaUpdatedIds)
     } else {
       updatedCount = rows.length
     }
@@ -1859,6 +1945,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 @click="openMove(option.group, option.target, option.rows)">{{ option.label }}</ZButton>
             </div></Transition>
             <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限、RPM 上限、使用额度上限、充值地区与出口代理" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发/限额</ZButton>
+            <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-naming'" :title="selectedAccounts.length ? `按三态命名规则批量重命名已选的 ${selectedAccounts.length} 个账户` : '按三态命名规则一键批量重命名全部 OpenAI 账户'" @click="applyNamingAll(selectedAccounts.length ? selectedAccounts.map(a => a.id) : undefined)"><template #icon><Tag :size="15" /></template>{{ selectedAccounts.length ? `一键改名（${selectedAccounts.length}）` : '一键改名' }}</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -2185,7 +2272,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <label class="limits-label">使用额度上限（5h / 7d 调度上限 %）</label>
           <div class="limits-seg" role="radiogroup" aria-label="使用额度上限操作">
             <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='keep' }" @click="limitsQuotaMode='keep'">不修改</button>
-            <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='set' }" @click="limitsQuotaMode='set'">设为上限 %</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='set' }" @click="limitsQuotaMode='set'">统一上限 %</button>
+            <button v-if="!limitsSingleAccount" type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='by_tier' }" @click="limitsQuotaMode='by_tier'; seedTierQuota(limitsTargetRows)">按付费等级</button>
             <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='clear' }" @click="limitsQuotaMode='clear'">不限制（清除）</button>
           </div>
           <div v-if="limitsQuotaMode==='set'" class="quota-limit-box">
@@ -2204,6 +2292,37 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <button v-for="p in ['80', '85', '90', '95']" :key="p" type="button" class="acct-group-chip sm" :class="{ active: limitsQuota7dValue.trim() === p }" @click="limitsQuota7dValue = p">{{ p }}%</button>
             </div>
             <p class="help">留空的窗口保持不变；Pro 等无 5h 窗口的账号会自动跳过 5h，已配置的预热模型完整保留。达到上限后 CPR 会暂停该号调度（含探针检测）直至窗口重置。</p>
+          </div>
+          <div v-else-if="limitsQuotaMode==='by_tier'" class="quota-limit-box">
+            <div class="tier-quota-head">
+              <span>付费等级</span>
+              <span>5h 上限 (%)</span>
+              <span>7d 上限 (%)</span>
+            </div>
+            <div v-for="tb in limitsTierBreakdown" :key="tb.tier" class="tier-quota-row">
+              <div class="tier-limit-meta">
+                <span class="pill sm plan-pill" :class="planTierClass(tb.tier)" :style="planStyle(tb.tier)">{{ tb.label }}</span>
+                <small class="tabular">{{ tb.accounts.length }} 个</small>
+              </div>
+              <ZInput
+                v-model="ensureTierQuota(tb.tier).q5"
+                type="number"
+                min="1"
+                max="100"
+                :disabled="!tb.has5h"
+                :placeholder="tb.has5h ? '留空不改' : '无 5h'"
+                :aria-label="`${tb.label} 5h 额度上限`"
+              />
+              <ZInput
+                v-model="ensureTierQuota(tb.tier).q7"
+                type="number"
+                min="1"
+                max="100"
+                placeholder="留空不改"
+                :aria-label="`${tb.label} 7d 额度上限`"
+              />
+            </div>
+            <p class="help">为不同套餐单独设置 5h / 7d 调度上限（留空项保持原值不变），已配置的预热模型完整保留。</p>
           </div>
           <p v-if="limitsQuotaMode==='clear'" class="help">清除 5h 与 7d 窗口的使用额度百分比上限（恢复不限制，已配置的预热模型保留）。</p>
         </div>

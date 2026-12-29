@@ -709,6 +709,8 @@
 .acct-set-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .acct-set-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .quota-limit-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface-fill); border: 1px solid var(--separator); }
+.tier-quota-head { display: grid; grid-template-columns: minmax(100px, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; font-size: 11px; font-weight: 600; color: var(--label-3); padding: 0 2px; }
+.tier-quota-row { display: grid; grid-template-columns: minmax(100px, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
 .limits-sub-label { font-size: 11.5px; font-weight: 600; color: var(--label-2); }
 .quota-quick-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--label-3); }
 .acct-group-chip.sm { height: 24px; padding: 0 8px; font-size: 11.5px; }
