@@ -1282,31 +1282,36 @@ impl Manager {
         host: &HostClient,
         account_id: &str,
         destination: Destination,
-    ) -> Result<bool, PluginFault> {
-        let groups = self.manual_groups(destination)?;
+    ) -> Result<(bool, Option<String>), PluginFault> {
+        let groups = self.manual_groups(destination)?.to_vec();
         if self.account_busy(account_id) {
             return Err(fault("该账户正在检测或处理中，请稍后再移组"));
         }
-        let a = host::runtime(host, account_id).await?;
+        let (runtime_res, current_res) = tokio::join!(
+            host::runtime(host, account_id),
+            host::account_groups(host, account_id),
+        );
+        let a = runtime_res?;
         if a.account_id != account_id || a.provider_id != "openai" {
             return Err(fault("账户不存在或提供方不受支持"));
         }
-        let current = host::account_groups(host, account_id).await?;
-        if group_set(&current) == group_set(groups) {
-            return Ok(false);
+        let current = current_res?;
+        if group_set(&current) == group_set(&groups) {
+            return Ok((false, None));
         }
         Self::write_groups(
             host,
             &self.control.config,
             vec![(account_id.to_owned(), current)],
-            groups,
+            &groups,
             destination,
             false,
         )
         .await?;
-        self.after_manual_move(host, &[account_id.to_owned()], destination)
+        let renamed = self
+            .after_manual_move(host, &[account_id.to_owned()], destination)
             .await;
-        Ok(true)
+        Ok((true, renamed.get(account_id).cloned()))
     }
 
     async fn after_manual_move(
@@ -1314,9 +1319,10 @@ impl Manager {
         host: &HostClient,
         moved_ids: &[String],
         destination: Destination,
-    ) {
+    ) -> BTreeMap<String, String> {
+        let mut renamed = BTreeMap::new();
         if moved_ids.is_empty() {
-            return;
+            return renamed;
         }
         let (phase, kind, title) = match destination {
             Destination::Degraded => (
@@ -1334,7 +1340,7 @@ impl Manager {
                 "restored",
                 "手动移回原分组",
             ),
-            Destination::Pending => return,
+            Destination::Pending => return renamed,
         };
         let ts = now();
         if self
@@ -1350,10 +1356,13 @@ impl Manager {
                 .lifecycle
                 .record_manual_event(host, id, kind, title, "", ts)
                 .await;
-            if self.control.config.naming.enabled {
-                let _ = self.rename_single_account(host, id).await;
+            if self.control.config.naming.enabled
+                && let Ok(Some(next_name)) = self.rename_single_account(host, id).await
+            {
+                renamed.insert(id.clone(), next_name);
             }
         }
+        renamed
     }
 
     async fn write_groups(
@@ -2830,10 +2839,10 @@ impl Manager {
         &self,
         host: &HostClient,
         account_id: &str,
-    ) -> Result<bool, PluginFault> {
-        let accounts = self.passive.accounts(host).await?;
+    ) -> Result<Option<String>, PluginFault> {
+        let accounts = self.passive.accounts_cached(host, 120_000, now()).await?;
         let Some(acct) = accounts.iter().find(|a| a.id == account_id && a.supported) else {
-            return Ok(false);
+            return Ok(None);
         };
         let phase = self.health.phase_of(account_id);
         let Some(next) = crate::naming::render_name(
@@ -2843,9 +2852,15 @@ impl Manager {
             acct.email.as_deref(),
             &acct.name,
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
-        host::rename_account(host, account_id, &next).await
+        if host::rename_account(host, account_id, &next).await? {
+            self.passive
+                .patch_cached_account(account_id, None, Some(&next));
+            Ok(Some(next))
+        } else {
+            Ok(None)
+        }
     }
 
     pub async fn apply_naming(

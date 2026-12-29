@@ -512,8 +512,12 @@ async fn handle_locked(
             if id.is_empty() || id.len() > 128 {
                 return Err(host::fault("账户ID无效"));
             }
-            let moved = m.move_account_group(h, id, destination).await?;
-            Ok(json!({"moved":moved}))
+            let (moved, name) = m.move_account_group(h, id, destination).await?;
+            let mut resp = json!({"moved": moved});
+            if let Some(next_name) = name {
+                resp["name"] = json!(next_name);
+            }
+            Ok(resp)
         }
         ("POST", "api/banks/check") => {
             m.check_update(h).await?;

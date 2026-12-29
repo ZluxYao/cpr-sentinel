@@ -9,3 +9,6 @@ runtime/*.tar.gz
 dist/*
 !dist/.gitkeep
 *.pyc
+config.json
+*cpr-sentinel-config*.json
+*cpr-sentinel-snapshot*.json

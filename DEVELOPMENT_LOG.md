@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.5`：手动「回正常 / 移隔离」与自动改名响应提速
+
+- **问题**：用户点击单行「回正常」后按钮长时间转圈且整页按钮灰掉，响应耗时 5–10 秒以上。
+- **根因**：
+  1. 后端 `after_manual_move` → `rename_single_account` 每次都在全局锁内调用 `self.passive.accounts(host)` 全量扫描 `/api/admin/accounts`（80+ 账号耗时数秒，批量移组甚至循环扫 N 次），且 `move_account_group` 串行调用 `runtime` 与 `account_groups`；
+  2. 前端 `moveAccountGroup` 成功后又阻塞调用 `await loadAccounts('verify')` 再全量拉一次所有账号，期间整页按钮禁用。
+- **改动**：
+  - 后端：
+    - `backend/src/passive.rs`：新增 `patch_cached_account()` 在改名或移组后原地更新内存缓存。
+    - `backend/src/manager.rs`、`backend/src/main.rs`：`rename_single_account` 改为复用 `accounts_cached(host, 120_000, now())` 并返回新名称 `Option<String>`；`move_account_group` 使用 `tokio::join!` 并发核验 `runtime` 与 `account_groups`，并在 `POST api/move-normal` / `move-degraded` 响应中附带可选 `name` 字段。
+  - 前端：
+    - `frontend/src/api.ts`、`frontend/src/App.vue`：`moveAccountGroup` 收到成功响应后原地更新该账号的 `groups`、`name` 与 `healthAccounts[id].recovery.phase`，立即结束加载态释放操作按钮，并在后台静默触发 `loadHealth()`，彻底消除整表阻塞重拉。
+  - 版本与发布：递增补丁版本至 `0.1.5`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.5.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（59 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：点击「回正常」立即本地切换分组与顶部计数且不触发整表 `api/accounts` 重载，零控制台报错。
+- **未验证项 / 限制**：真实 CPR 宿主机延迟改善待推送 `v0.1.5` 并更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.4`：纯按时长复活转正、企微多条定时日报（昨日/今日用量）与秒级预览、随机错峰高并发
 
 - **需求（来自 `v0.1.3` 线上实测反馈）**：

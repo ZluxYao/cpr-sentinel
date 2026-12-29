@@ -654,6 +654,25 @@ impl Monitor {
         self.accounts(host).await
     }
 
+    pub fn patch_cached_account(
+        &self,
+        account_id: &str,
+        groups: Option<Vec<crate::domain::Group>>,
+        name: Option<&str>,
+    ) {
+        let mut s = self.state.lock().unwrap();
+        if let Some((_, rows)) = &mut s.cached_accounts
+            && let Some(acct) = rows.iter_mut().find(|a| a.id == account_id)
+        {
+            if let Some(g) = groups {
+                acct.groups = g;
+            }
+            if let Some(n) = name {
+                acct.name = n.to_owned();
+            }
+        }
+    }
+
     pub async fn flush(&self, host: &HostClient) -> Result<(), PluginFault> {
         let n = self.state.lock().unwrap().buckets.len();
         for i in 0..n {

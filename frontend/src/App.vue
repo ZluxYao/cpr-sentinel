@@ -856,11 +856,26 @@ async function moveSelected() {
 }
 async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
   await action(async () => {
-    const { moved } = await api.moveAccountGroup(a.id, group)
-    await loadAccounts('verify')
-    await loadHealth()
-    const name = a.email || a.name
-    notice.value = moved ? `已将 ${name} 移入「${groupNames(ids)}」。` : `${name} 已在「${groupNames(ids)}」。`
+    const { moved, name: nextName } = await api.moveAccountGroup(a.id, group)
+    const nextGroups = ids.map(id => ({ id, name: groupName(id) }))
+    const target = accounts.value.find(item => item.id === a.id)
+    if (target) {
+      target.groups = nextGroups
+      if (nextName) target.name = nextName
+    }
+    const h = healthAccounts.value[a.id]
+    if (h) {
+      h.recovery = {
+        phase: group === 'degraded' ? 'degraded' : 'normal',
+        enteredAt: Date.now(),
+        passRounds: 0,
+        errorBlips: 0,
+        lastRestoredAt: group === 'normal' ? Date.now() : h.recovery?.lastRestoredAt,
+      }
+    }
+    void loadHealth()
+    const label = a.email || nextName || a.name
+    notice.value = moved ? `已将 ${label} 移入「${groupNames(ids)}」。` : `${label} 已在「${groupNames(ids)}」。`
   }, `move:${a.id}:${group}`)
 }
 async function retryGroup(id:string) { await action(async () => { await api.retryGroup(id); await refreshJobs(); await loadAccounts('verify'); if(report.value?.id===id) report.value=await api.report(id) }, 'retry-group') }
