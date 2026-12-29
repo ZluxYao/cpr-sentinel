@@ -363,6 +363,19 @@ export interface ModelConcurrency {
   schedulableAccounts: number
   cooledAccounts: number
 }
+export interface TodayModelUsage {
+  model: string
+  usd: number
+  sharePct: number
+  requests: number
+  succeeded: number
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cacheHitRate?: number | null
+}
 export interface TodayUsageSummary {
   available: boolean
   usd: number
@@ -374,6 +387,7 @@ export interface TodayUsageSummary {
   cacheWriteTokens: number
   totalTokens: number
   cacheHitRate?: number | null
+  models?: TodayModelUsage[]
   timezone: string
   updatedAt: number
 }

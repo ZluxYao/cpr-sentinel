@@ -316,8 +316,8 @@ async fn handle(
                 },
             )
             .unwrap_or(now_ms as i64);
-        let stats = query_global_usage(h, start_ms, now_ms as i64).await;
-        let payload = format_today_usage_payload(&stats, &timezone, now_ms);
+        let (stats, models) = query_global_usage(h, start_ms, now_ms as i64).await;
+        let payload = format_today_usage_payload(&stats, &models, &timezone, now_ms);
         *runtime.today_usage_cache.lock().unwrap() = Some((now_ms, payload.clone()));
         return Ok(payload);
     }
@@ -1420,15 +1420,20 @@ async fn query_global_usage(
     host: &HostClient,
     start_ms: i64,
     end_ms: i64,
-) -> lifecycle::AccountUsageWindow {
+) -> (
+    lifecycle::AccountUsageWindow,
+    Vec<(String, lifecycle::AccountUsageWindow)>,
+) {
     use gateway_plugin_sdk::call::services::usage::{
         QueryUsageStatistics, UsageGrouping, UsageMetric, UsageReadFilter, UsageReadItem,
-        UsageRecordFilter,
+        UsageRecordFilter, UsageStatisticsMetrics,
     };
     let mut stats = lifecycle::AccountUsageWindow::default();
+    let mut by_model: std::collections::BTreeMap<String, lifecycle::AccountUsageWindow> =
+        std::collections::BTreeMap::new();
     if end_ms <= start_ms {
         stats.available = true;
-        return stats;
+        return (stats, vec![]);
     }
     let query = QueryUsageStatistics {
         filter: UsageReadFilter {
@@ -1443,48 +1448,107 @@ async fn query_global_usage(
             routing_group_ref: None,
         },
         group_by: UsageGrouping::Model,
-        batch_size: Some(1),
+        batch_size: Some(256),
     };
     let Ok(mut reader) = host.query_usage_statistics(query).await else {
-        return stats;
+        return (stats, vec![]);
     };
-    if let Ok(Some(batch)) = reader.next_batch().await {
+    let parse_metrics = |m: &UsageStatisticsMetrics| {
+        let get = |k: UsageMetric| m.values.get(&k).map_or(0, |c| c.get());
+        let input_tokens = get(UsageMetric::InputTokens);
+        let output_tokens = get(UsageMetric::OutputTokens);
+        let total = get(UsageMetric::TotalTokens);
+        let usd = m
+            .costs
+            .iter()
+            .filter(|c| c.currency.eq_ignore_ascii_case("USD"))
+            .filter_map(|c| c.amount.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .sum::<f64>()
+            .max(0.0);
+        lifecycle::AccountUsageWindow {
+            available: true,
+            requests: get(UsageMetric::RequestCount),
+            succeeded: get(UsageMetric::SuccessCount),
+            failed: get(UsageMetric::FailureCount),
+            cancelled: get(UsageMetric::CancelledCount),
+            incomplete: get(UsageMetric::IncompleteCount),
+            input_tokens,
+            output_tokens,
+            cached_tokens: get(UsageMetric::CachedInputTokens),
+            cache_write_tokens: get(UsageMetric::CacheWriteInputTokens),
+            total_tokens: if total > 0 {
+                total
+            } else {
+                input_tokens.saturating_add(output_tokens)
+            },
+            usd,
+        }
+    };
+    for _ in 0..16 {
+        let Ok(Some(batch)) = reader.next_batch().await else {
+            break;
+        };
+        if batch.items.is_empty() {
+            break;
+        }
         for item in batch.items {
-            if let UsageReadItem::Statistics(row) = item
-                && row.group.is_none()
-            {
-                let m = &row.metrics;
-                let get = |k: UsageMetric| m.values.get(&k).map_or(0, |c| c.get());
-                stats.available = true;
-                stats.requests = get(UsageMetric::RequestCount);
-                stats.succeeded = get(UsageMetric::SuccessCount);
-                stats.failed = get(UsageMetric::FailureCount);
-                stats.cancelled = get(UsageMetric::CancelledCount);
-                stats.incomplete = get(UsageMetric::IncompleteCount);
-                stats.input_tokens = get(UsageMetric::InputTokens);
-                stats.output_tokens = get(UsageMetric::OutputTokens);
-                stats.cached_tokens = get(UsageMetric::CachedInputTokens);
-                stats.cache_write_tokens = get(UsageMetric::CacheWriteInputTokens);
-                let total = get(UsageMetric::TotalTokens);
-                stats.total_tokens = if total > 0 {
-                    total
-                } else {
-                    stats.input_tokens.saturating_add(stats.output_tokens)
-                };
-                stats.usd = m
-                    .costs
-                    .iter()
-                    .filter(|c| c.currency.eq_ignore_ascii_case("USD"))
-                    .filter_map(|c| c.amount.parse::<f64>().ok())
-                    .filter(|v| v.is_finite())
-                    .sum::<f64>()
-                    .max(0.0);
-                break;
+            if let UsageReadItem::Statistics(row) = item {
+                let parsed = parse_metrics(&row.metrics);
+                match row.group {
+                    None => {
+                        stats = parsed;
+                    }
+                    Some(g) => {
+                        let model_name = g
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("其他模型")
+                            .to_owned();
+                        let entry = by_model.entry(model_name).or_default();
+                        entry.available = true;
+                        entry.requests = entry.requests.saturating_add(parsed.requests);
+                        entry.succeeded = entry.succeeded.saturating_add(parsed.succeeded);
+                        entry.failed = entry.failed.saturating_add(parsed.failed);
+                        entry.cancelled = entry.cancelled.saturating_add(parsed.cancelled);
+                        entry.incomplete = entry.incomplete.saturating_add(parsed.incomplete);
+                        entry.input_tokens = entry.input_tokens.saturating_add(parsed.input_tokens);
+                        entry.output_tokens =
+                            entry.output_tokens.saturating_add(parsed.output_tokens);
+                        entry.cached_tokens =
+                            entry.cached_tokens.saturating_add(parsed.cached_tokens);
+                        entry.cache_write_tokens = entry
+                            .cache_write_tokens
+                            .saturating_add(parsed.cache_write_tokens);
+                        entry.total_tokens = entry.total_tokens.saturating_add(parsed.total_tokens);
+                        entry.usd += parsed.usd;
+                    }
+                }
             }
         }
     }
     let _ = reader.close().await;
-    stats
+    if !stats.available && !by_model.is_empty() {
+        stats.available = true;
+        for w in by_model.values() {
+            stats.requests = stats.requests.saturating_add(w.requests);
+            stats.succeeded = stats.succeeded.saturating_add(w.succeeded);
+            stats.failed = stats.failed.saturating_add(w.failed);
+            stats.cancelled = stats.cancelled.saturating_add(w.cancelled);
+            stats.incomplete = stats.incomplete.saturating_add(w.incomplete);
+            stats.input_tokens = stats.input_tokens.saturating_add(w.input_tokens);
+            stats.output_tokens = stats.output_tokens.saturating_add(w.output_tokens);
+            stats.cached_tokens = stats.cached_tokens.saturating_add(w.cached_tokens);
+            stats.cache_write_tokens = stats
+                .cache_write_tokens
+                .saturating_add(w.cache_write_tokens);
+            stats.total_tokens = stats.total_tokens.saturating_add(w.total_tokens);
+            stats.usd += w.usd;
+        }
+    }
+    (stats, by_model.into_iter().collect())
 }
 
 fn parse_optional_quota_limit(
@@ -1507,11 +1571,51 @@ fn parse_optional_quota_limit(
 
 fn format_today_usage_payload(
     stats: &lifecycle::AccountUsageWindow,
+    models: &[(String, lifecycle::AccountUsageWindow)],
     timezone: &str,
     now_ms: u64,
 ) -> Value {
     let denom = stats.input_tokens.max(stats.cached_tokens);
     let cache_hit_rate = (denom > 0).then(|| (stats.cached_tokens as f64) * 100.0 / (denom as f64));
+    let mut sorted_models: Vec<&(String, lifecycle::AccountUsageWindow)> = models
+        .iter()
+        .filter(|(_, w)| w.requests > 0 || w.usd > 0.0 || w.total_tokens > 0)
+        .collect();
+    sorted_models.sort_by(|a, b| {
+        b.1.usd
+            .total_cmp(&a.1.usd)
+            .then_with(|| b.1.requests.cmp(&a.1.requests))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let total_usd = stats.usd.max(0.0);
+    let models_json: Vec<Value> = sorted_models
+        .into_iter()
+        .map(|(name, w)| {
+            let m_denom = w.input_tokens.max(w.cached_tokens);
+            let m_cache_rate =
+                (m_denom > 0).then(|| (w.cached_tokens as f64) * 100.0 / (m_denom as f64));
+            let share_pct = if total_usd > 0.0 {
+                (w.usd / total_usd * 100.0).clamp(0.0, 100.0)
+            } else if stats.requests > 0 {
+                (w.requests as f64 / stats.requests as f64 * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            json!({
+                "model": name,
+                "usd": w.usd,
+                "sharePct": share_pct,
+                "requests": w.requests,
+                "succeeded": w.succeeded,
+                "inputTokens": w.input_tokens,
+                "outputTokens": w.output_tokens,
+                "cachedTokens": w.cached_tokens,
+                "cacheWriteTokens": w.cache_write_tokens,
+                "totalTokens": w.total_tokens,
+                "cacheHitRate": m_cache_rate,
+            })
+        })
+        .collect();
     json!({
         "available": stats.available,
         "usd": stats.usd,
@@ -1523,6 +1627,7 @@ fn format_today_usage_payload(
         "cacheWriteTokens": stats.cache_write_tokens,
         "totalTokens": stats.total_tokens,
         "cacheHitRate": cache_hit_rate,
+        "models": models_json,
         "timezone": timezone,
         "updatedAt": now_ms,
     })
@@ -1659,7 +1764,7 @@ mod tests {
     fn formats_today_usage_and_cache_hit_rate() {
         let stats = lifecycle::AccountUsageWindow {
             available: true,
-            usd: 142.85,
+            usd: 150.0,
             input_tokens: 1_000_000,
             output_tokens: 200_000,
             cached_tokens: 742_000,
@@ -1671,9 +1776,46 @@ mod tests {
             cancelled: 0,
             incomplete: 0,
         };
-        let payload = format_today_usage_payload(&stats, "Asia/Shanghai", 12345);
+        let models = vec![
+            (
+                "gpt-5.6-sol".into(),
+                lifecycle::AccountUsageWindow {
+                    available: true,
+                    usd: 30.0,
+                    input_tokens: 200_000,
+                    output_tokens: 50_000,
+                    cached_tokens: 120_000,
+                    total_tokens: 250_000,
+                    requests: 120,
+                    succeeded: 118,
+                    ..Default::default()
+                },
+            ),
+            (
+                "gpt-6.3-astra".into(),
+                lifecycle::AccountUsageWindow {
+                    available: true,
+                    usd: 120.0,
+                    input_tokens: 800_000,
+                    output_tokens: 150_000,
+                    cached_tokens: 622_000,
+                    total_tokens: 950_000,
+                    requests: 400,
+                    succeeded: 397,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let payload = format_today_usage_payload(&stats, &models, "Asia/Shanghai", 12345);
         assert_eq!(payload["available"], true);
-        assert!((payload["usd"].as_f64().unwrap() - 142.85).abs() < 1e-6);
+        assert!((payload["usd"].as_f64().unwrap() - 150.0).abs() < 1e-6);
         assert!((payload["cacheHitRate"].as_f64().unwrap() - 74.2).abs() < 1e-6);
+        let list = payload["models"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["model"], "gpt-6.3-astra");
+        assert!((list[0]["sharePct"].as_f64().unwrap() - 80.0).abs() < 1e-6);
+        assert!((list[0]["cacheHitRate"].as_f64().unwrap() - 77.75).abs() < 1e-6);
+        assert_eq!(list[1]["model"], "gpt-5.6-sol");
+        assert!((list[1]["sharePct"].as_f64().unwrap() - 20.0).abs() < 1e-6);
     }
 }

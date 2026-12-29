@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.16`：顶部浮层就近锚定定位 + 0ms 即时悬停提示 + 「今日使用明细（按模型）」展开面板
+
+- **需求**：修复点击顶部统计条任意胶囊（如右侧「正常并发」）弹窗都固定出现在最左侧的问题；修复查看「今日使用」信息需要等浏览器原生 `title` 很久的问题（并排查同类慢提示）；点击「今日使用」展开后显示各个模型的使用额度明细。
+- **改动**：
+  - 后端：`backend/src/main.rs` 升级 `query_global_usage`（`batch_size: Some(256)` 单次 `UsageGrouping::Model` 查询遍历完整批次）与 `format_today_usage_payload`，在 `GET api/usage/today` 中除全局统计外同步返回 `models` 数组（`model / usd / sharePct / requests / succeeded / inputTokens / outputTokens / cachedTokens / cacheWriteTokens / totalTokens / cacheHitRate`，按消费金额降序排列）；更新单元测试 `formats_today_usage_and_cache_hit_rate` 校验多模型排序、占比与缓存率。
+  - 前端：`frontend/src/types.ts`、`frontend/src/components/QuotaSummaryStrip.vue`：
+    - 移除 `.qs-popover` / `.qs-popover-conc` 硬编码 `left: 0`，改为按被点击胶囊的 `getBoundingClientRect()` 动态计算 `top` 与 `left`（兼容折行与窗口 resize，右侧自动夹紧不溢出）。
+    - 点击「今日使用」或「缓存率」改为 **0ms 即时展开**「今日使用明细」浮层（3 格 KPI、Token 构成条、带搜索框的按模型使用额度列表与手动刷新按钮），并移除慢速原生 `title`。
+    - 将顶部其余静态胶囊（`不限最大额度 / 按限制最大额度 / 剩余可用 / 观察中 / 快到期`）的原生 `title` 统一替换为 0ms 即时悬停提示 `.qs-hover-tip`。
+  - 版本与文档：递增补丁版本至 `0.1.16`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.16.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（68 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证 `正常 Pro`（`btn.left=246.29 → pop.left=245.91`）、`正常并发`（`btn.left=25.91 → pop.left=25.91`）、`今日使用`（`btn.left=157.20 → pop.left=156.91, top=144.00`）全部精准锚定在所点胶囊正下方且零右溢出；验证 `剩余可用（按限制）` 0ms 悬停卡片即时弹出；验证「今日使用明细」展示 3 格 KPI、Token 条与 6 个模型使用额度且输入 `sol` 实时筛出 2 个模型，零控制台报错与零失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `UsageGrouping::Model` 多模型返回名称与金额在推送更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.15`：批量 & 单号统一修改「使用额度上限（5h / 7d %）」+ 额度条上限标记 + 核实 85% 上限探针行为
 
 - **需求**：在插件中支持批量与单号一起修改账户使用额度上限（CPR 额度桶 `limitPercent`，如 85%）；核实账户设置 85% 并达到 85% 后探针能否继续工作。

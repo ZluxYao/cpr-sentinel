@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
 import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse, TodayUsageSummary } from '../types'
@@ -16,15 +16,21 @@ const emit = defineEmits<{
   filter: [payload: { plan?: string; result?: string }]
 }>()
 
-type PopKey = 'paid' | 'normal.plus' | 'normal.pro' | 'degraded.plus' | 'degraded.pro' | 'concurrency'
+type PopKey = 'paid' | 'normal.plus' | 'normal.pro' | 'degraded.plus' | 'degraded.pro' | 'concurrency' | 'todayUsage'
 const openKey = ref<PopKey | null>(null)
 const stripEl = ref<HTMLElement>()
+const popEl = ref<HTMLElement>()
+let activeAnchorEl: HTMLElement | null = null
+const popPos = ref<{ left: number; top: number }>({ left: 0, top: 38 })
+const hoverTip = ref<{ title: string; detail: string; left: number; top: number } | null>(null)
 const modelConcLoading = ref(false)
 const modelConcError = ref('')
 const modelConcData = ref<NormalConcurrencyResponse | null>(null)
 const modelSearch = ref('')
+const usageModelSearch = ref('')
 const todayUsage = ref<TodayUsageSummary | null>(null)
 const todayUsageLoading = ref(false)
+const todayUsageError = ref('')
 let todayTimer: ReturnType<typeof setInterval> | null = null
 
 function fmtCompactTok(n: number): string {
@@ -34,29 +40,50 @@ function fmtCompactTok(n: number): string {
   return String(n)
 }
 
+function fmtCompactCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
+  return n.toLocaleString('en-US')
+}
+
+function fmtUsdExact(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return '$0.00'
+  if (v >= 1000) return `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  if (v >= 1) return `$${v.toFixed(2)}`
+  if (v >= 0.01) return `$${v.toFixed(2)}`
+  return `$${v.toFixed(4)}`
+}
+
 async function loadTodayUsage(refresh = false) {
   if (todayUsageLoading.value) return
   todayUsageLoading.value = true
+  todayUsageError.value = ''
   try {
     todayUsage.value = await api.todayUsage(refresh)
-  } catch {
-    // Keep last known reading on transient error
+  } catch (e) {
+    todayUsageError.value = (e as Error).message || '加载今日使用量失败'
   } finally {
     todayUsageLoading.value = false
   }
 }
 
-const todayUsageTitle = computed(() => {
+const filteredUsageModels = computed(() => {
+  const list = todayUsage.value?.models ?? []
+  const kw = usageModelSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(m => m.model.toLowerCase().includes(kw))
+})
+
+const todaySuccessRate = computed(() => {
   const u = todayUsage.value
-  if (!u || !u.available) return '今日使用额度（来自 CPR 用量统计，点击刷新）'
-  const rate = u.cacheHitRate != null ? `${u.cacheHitRate.toFixed(1)}%` : '—'
-  return [
-    `今日使用（${u.timezone || 'Asia/Shanghai'}）：$${u.usd.toFixed(2)}`,
-    `请求：${u.requests.toLocaleString()} 次（成功 ${u.succeeded.toLocaleString()}）`,
-    `Token：${fmtCompactTok(u.totalTokens)}（输入 ${fmtCompactTok(u.inputTokens)} / 输出 ${fmtCompactTok(u.outputTokens)} / 缓存读取 ${fmtCompactTok(u.cachedTokens)}）`,
-    `缓存命中率：${rate}`,
-    '点击立即刷新今日数据',
-  ].join('\n')
+  if (!u || !u.requests) return null
+  return Math.round((u.succeeded / u.requests) * 1000) / 10
+})
+
+const todayUpdatedText = computed(() => {
+  const ts = todayUsage.value?.updatedAt
+  if (!ts) return ''
+  return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
 
 const cacheRateTone = computed(() => {
@@ -66,6 +93,35 @@ const cacheRateTone = computed(() => {
   if (r >= 30) return 'tone-info'
   return ''
 })
+
+function updatePopoverPos(anchor: HTMLElement | null, key: PopKey | null) {
+  if (!anchor || !stripEl.value || !key) return
+  const stripRect = stripEl.value.getBoundingClientRect()
+  const anchorRect = anchor.getBoundingClientRect()
+  const estWidth = popEl.value?.offsetWidth || (key === 'concurrency' || key === 'todayUsage' ? 468 : 380)
+  const maxWidth = Math.min(estWidth, Math.max(240, stripRect.width))
+  const desiredLeft = anchorRect.left - stripRect.left
+  const clampedLeft = Math.max(0, Math.min(desiredLeft, Math.max(0, stripRect.width - maxWidth)))
+  const top = Math.max(0, Math.round(anchorRect.bottom - stripRect.top + 6))
+  popPos.value = { left: Math.round(clampedLeft), top }
+}
+
+function showHoverTip(e: MouseEvent | FocusEvent, title: string, detail: string) {
+  if (openKey.value || !stripEl.value) return
+  const target = e.currentTarget as HTMLElement | null
+  if (!target) return
+  const stripRect = stripEl.value.getBoundingClientRect()
+  const rect = target.getBoundingClientRect()
+  const tipWidth = Math.min(340, Math.max(220, stripRect.width))
+  const desiredLeft = rect.left - stripRect.left
+  const left = Math.max(0, Math.min(desiredLeft, Math.max(0, stripRect.width - tipWidth)))
+  const top = Math.max(0, Math.round(rect.bottom - stripRect.top + 6))
+  hoverTip.value = { title, detail, left: Math.round(left), top }
+}
+
+function hideHoverTip() {
+  hoverTip.value = null
+}
 
 const TIER_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go'] as const
 const TIER_LABELS: Record<string, string> = {
@@ -361,7 +417,7 @@ async function loadModelConcurrency(refresh = false) {
 
 const popData = computed(() => {
   const key = openKey.value
-  if (!key || key === 'concurrency') return null
+  if (!key || key === 'concurrency' || key === 'todayUsage') return null
   const s = stats.value
   if (key === 'paid') {
     const tiers = TIER_ORDER
@@ -410,26 +466,45 @@ const popData = computed(() => {
   }
 })
 
-function toggle(key: PopKey) {
+function toggle(key: PopKey, event?: MouseEvent) {
+  hoverTip.value = null
   const next = openKey.value === key ? null : key
   openKey.value = next
+  activeAnchorEl = next ? ((event?.currentTarget as HTMLElement | null) ?? null) : null
+  if (next) {
+    updatePopoverPos(activeAnchorEl, next)
+    void nextTick(() => updatePopoverPos(activeAnchorEl, next))
+  }
   if (next === 'concurrency') {
     void loadModelConcurrency(false)
+  } else if (next === 'todayUsage') {
+    const stale = !todayUsage.value || Date.now() - (todayUsage.value.updatedAt || 0) > 15_000
+    if (stale) void loadTodayUsage(false)
   }
 }
 function applyQuickFilter() {
   if (popData.value?.filterPayload) {
     emit('filter', popData.value.filterPayload)
     openKey.value = null
+    activeAnchorEl = null
   }
 }
 function onPointerDown(e: PointerEvent) {
   if (openKey.value && stripEl.value && !stripEl.value.contains(e.target as Node)) {
     openKey.value = null
+    activeAnchorEl = null
   }
 }
 function onKeyDown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && openKey.value) openKey.value = null
+  if (e.key === 'Escape' && openKey.value) {
+    openKey.value = null
+    activeAnchorEl = null
+  }
+}
+function onResize() {
+  if (openKey.value && activeAnchorEl) {
+    updatePopoverPos(activeAnchorEl, openKey.value)
+  }
 }
 watch(() => props.accounts, () => {
   void loadTodayUsage(false)
@@ -438,12 +513,14 @@ watch(() => props.accounts, () => {
 onMounted(() => {
   document.addEventListener('pointerdown', onPointerDown)
   document.addEventListener('keydown', onKeyDown)
+  window.addEventListener('resize', onResize)
   void loadTodayUsage(false)
   todayTimer = setInterval(() => void loadTodayUsage(false), 60_000)
 })
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onPointerDown)
   document.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('resize', onResize)
   if (todayTimer) clearInterval(todayTimer)
 })
 </script>
@@ -451,27 +528,27 @@ onUnmounted(() => {
 <template>
   <div ref="stripEl" class="qs-wrap">
     <div class="qs-strip" role="region" aria-label="付费账号与7天额度统计">
-      <button type="button" class="qs-pill qs-toggle qs-paid" :class="{ open: openKey === 'paid' }" :aria-expanded="openKey === 'paid'" @click="toggle('paid')">
+      <button type="button" class="qs-pill qs-toggle qs-paid" :class="{ open: openKey === 'paid' }" :aria-expanded="openKey === 'paid'" @click="toggle('paid', $event)">
         <span class="qs-label">付费账号</span>
         <strong class="qs-val tabular">{{ stats.paid.total }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
-      <button type="button" class="qs-pill qs-toggle tone-green" :class="{ open: openKey === 'normal.plus' }" :aria-expanded="openKey === 'normal.plus'" @click="toggle('normal.plus')">
+      <button type="button" class="qs-pill qs-toggle tone-green" :class="{ open: openKey === 'normal.plus' }" :aria-expanded="openKey === 'normal.plus'" @click="toggle('normal.plus', $event)">
         <span class="qs-label">正常 Plus</span>
         <strong class="qs-val tabular">{{ stats.counts.normal.plus }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
-      <button type="button" class="qs-pill qs-toggle tone-green" :class="{ open: openKey === 'normal.pro' }" :aria-expanded="openKey === 'normal.pro'" @click="toggle('normal.pro')">
+      <button type="button" class="qs-pill qs-toggle tone-green" :class="{ open: openKey === 'normal.pro' }" :aria-expanded="openKey === 'normal.pro'" @click="toggle('normal.pro', $event)">
         <span class="qs-label">正常 Pro</span>
         <strong class="qs-val tabular">{{ stats.counts.normal.pro }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
-      <button type="button" class="qs-pill qs-toggle tone-red" :class="{ open: openKey === 'degraded.plus' }" :aria-expanded="openKey === 'degraded.plus'" @click="toggle('degraded.plus')">
+      <button type="button" class="qs-pill qs-toggle tone-red" :class="{ open: openKey === 'degraded.plus' }" :aria-expanded="openKey === 'degraded.plus'" @click="toggle('degraded.plus', $event)">
         <span class="qs-label">降智 Plus</span>
         <strong class="qs-val tabular">{{ stats.counts.degraded.plus }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
-      <button type="button" class="qs-pill qs-toggle tone-red" :class="{ open: openKey === 'degraded.pro' }" :aria-expanded="openKey === 'degraded.pro'" @click="toggle('degraded.pro')">
+      <button type="button" class="qs-pill qs-toggle tone-red" :class="{ open: openKey === 'degraded.pro' }" :aria-expanded="openKey === 'degraded.pro'" @click="toggle('degraded.pro', $event)">
         <span class="qs-label">降智 Pro</span>
         <strong class="qs-val tabular">{{ stats.counts.degraded.pro }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
@@ -479,19 +556,37 @@ onUnmounted(() => {
 
       <span class="qs-divider" aria-hidden="true" />
 
-      <span class="qs-pill" :title="`不计停调/限流限制的 7 天总额度\n${stats.quotaNote}`">
+      <span
+        class="qs-pill"
+        @mouseenter="showHoverTip($event, stats.useLimit ? '不限最大额度' : '7天最大额度', `不计停调/限流限制的 7 天总额度。${stats.quotaNote}`)"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">{{ stats.useLimit ? '不限最大额度' : '7天最大额度' }}</span>
         <strong class="qs-val tabular">{{ stats.priced ? money(stats.maxUnlimited) : '未设置' }}</strong>
       </span>
-      <span v-if="stats.useLimit && stats.priced" class="qs-pill" :title="`仅统计当前可调度账户的 7 天总额度\n${stats.quotaNote}`">
+      <span
+        v-if="stats.useLimit && stats.priced"
+        class="qs-pill"
+        @mouseenter="showHoverTip($event, '按限制最大额度', `仅统计当前可调度账户的 7 天总额度。${stats.quotaNote}`)"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">按限制最大额度</span>
         <strong class="qs-val tabular">{{ money(stats.maxLimited) }}</strong>
       </span>
-      <span v-if="stats.useLimit && stats.priced" class="qs-pill" :title="`不计停调限制的剩余可用额度\n${stats.quotaNote}`">
+      <span
+        v-if="stats.useLimit && stats.priced"
+        class="qs-pill"
+        @mouseenter="showHoverTip($event, '剩余可用（不限）', `不计停调限制的剩余可用额度。${stats.quotaNote}`)"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">剩余可用（不限）</span>
         <strong class="qs-val tabular">{{ money(stats.remainingUnlimited) }}</strong>
       </span>
-      <span class="qs-pill tone-teal" :title="stats.quotaNote">
+      <span
+        class="qs-pill tone-teal"
+        @mouseenter="showHoverTip($event, stats.useLimit ? '剩余可用（按限制）' : '剩余可用', stats.quotaNote)"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">{{ stats.useLimit ? '剩余可用（按限制）' : '剩余可用' }}</span>
         <strong class="qs-val tabular">{{ stats.priced ? money(stats.useLimit ? stats.remainingLimited : stats.remainingUnlimited) : '—' }}</strong>
       </span>
@@ -501,8 +596,7 @@ onUnmounted(() => {
         class="qs-pill qs-toggle"
         :class="[concurrencyTone, { open: openKey === 'concurrency' }]"
         :aria-expanded="openKey === 'concurrency'"
-        :title="`${stats.normalCap.scopeLabel}：空闲可用 ${stats.normalCap.availableSlots} / 总并发 ${stats.normalCap.totalSlots}（已用 ${stats.normalCap.usedSlots}，可调度 ${stats.normalCap.schedulableAccounts}/${stats.normalCap.totalAccounts} 号）\n点击查看各套餐与各模型可用并发`"
-        @click="toggle('concurrency')"
+        @click="toggle('concurrency', $event)"
       >
         <span class="qs-label">正常并发</span>
         <strong class="qs-val tabular">{{ stats.normalCap.availableSlots }}/{{ stats.normalCap.totalSlots }}</strong>
@@ -512,37 +606,65 @@ onUnmounted(() => {
       <button
         type="button"
         class="qs-pill qs-toggle tone-info"
-        :disabled="todayUsageLoading"
-        :title="todayUsageTitle"
-        @click="loadTodayUsage(true)"
+        :class="{ open: openKey === 'todayUsage' }"
+        :aria-expanded="openKey === 'todayUsage'"
+        @click="toggle('todayUsage', $event)"
       >
         <span class="qs-label">今日使用</span>
         <strong class="qs-val tabular">{{ todayUsage?.available ? money(todayUsage.usd) : '—' }}</strong>
+        <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
       </button>
 
       <button
         type="button"
         class="qs-pill qs-toggle"
-        :class="cacheRateTone"
-        :disabled="todayUsageLoading"
-        :title="todayUsageTitle"
-        @click="loadTodayUsage(true)"
+        :class="[cacheRateTone, { open: openKey === 'todayUsage' }]"
+        :aria-expanded="openKey === 'todayUsage'"
+        @click="toggle('todayUsage', $event)"
       >
         <span class="qs-label">缓存率</span>
         <strong class="qs-val tabular">{{ todayUsage?.cacheHitRate != null ? `${todayUsage.cacheHitRate.toFixed(1)}%` : '—' }}</strong>
       </button>
 
-      <span v-if="stats.paid.recovering > 0" class="qs-pill tone-info" title="处于降智复活观察期的账户数">
+      <span
+        v-if="stats.paid.recovering > 0"
+        class="qs-pill tone-info"
+        @mouseenter="showHoverTip($event, '复活观察中', '降智复测正常后正在持续观察期的付费账户数，满设定时长将自动回归正常分组。')"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">观察中</span>
         <strong class="qs-val tabular">{{ stats.paid.recovering }}</strong>
       </span>
-      <span v-if="stats.expiringSoon > 0" class="qs-pill tone-amber" title="距离订阅到期不足提醒天数的账户数">
+      <span
+        v-if="stats.expiringSoon > 0"
+        class="qs-pill tone-amber"
+        @mouseenter="showHoverTip($event, '快到期账户', `距离订阅到期不足 ${props.config?.quotaEstimate?.expiryWarnDays ?? 7} 天的账户数，可在下方快捷筛选条一键筛选。`)"
+        @mouseleave="hideHoverTip"
+      >
         <span class="qs-label">快到期</span>
         <strong class="qs-val tabular">{{ stats.expiringSoon }}</strong>
       </span>
     </div>
 
-    <div v-if="popData" class="qs-popover" role="dialog" :aria-label="`${popData.title} 分布`">
+    <!-- 0ms Instant Hover Tip for static summary pills -->
+    <div
+      v-if="hoverTip && !openKey"
+      class="qs-hover-tip"
+      role="tooltip"
+      :style="{ left: `${hoverTip.left}px`, top: `${hoverTip.top}px` }"
+    >
+      <strong>{{ hoverTip.title }}</strong>
+      <p>{{ hoverTip.detail }}</p>
+    </div>
+
+    <div
+      v-if="popData"
+      ref="popEl"
+      class="qs-popover"
+      role="dialog"
+      :aria-label="`${popData.title} 分布`"
+      :style="{ left: `${popPos.left}px`, top: `${popPos.top}px` }"
+    >
       <div class="qs-pop-head">
         <strong>{{ popData.title }}</strong>
         <span class="qs-pop-total tabular" :class="popData.tone ? `tone-${popData.tone}` : ''">{{ popData.subtitle }}</span>
@@ -583,7 +705,14 @@ onUnmounted(() => {
     </div>
 
     <!-- Normal-group Concurrency & Per-Model Capacity Popover -->
-    <div v-if="openKey === 'concurrency'" class="qs-popover qs-popover-conc" role="dialog" aria-label="正常分组可用并发与模型分布">
+    <div
+      v-if="openKey === 'concurrency'"
+      ref="popEl"
+      class="qs-popover qs-popover-conc"
+      role="dialog"
+      aria-label="正常分组可用并发与模型分布"
+      :style="{ left: `${popPos.left}px`, top: `${popPos.top}px` }"
+    >
       <div class="qs-pop-head">
         <div>
           <strong>正常分组可用并发</strong>
@@ -650,6 +779,90 @@ onUnmounted(() => {
       </div>
 
       <p class="qs-pop-note">仅统计正常分组内当前可调度账号，已结合各账号模型目录、模型黑白名单与单模型限流冷却。</p>
+    </div>
+
+    <!-- Today's Usage & Per-Model Breakdown Popover -->
+    <div
+      v-if="openKey === 'todayUsage'"
+      ref="popEl"
+      class="qs-popover qs-popover-conc"
+      role="dialog"
+      aria-label="今日使用明细与各模型消耗"
+      :style="{ left: `${popPos.left}px`, top: `${popPos.top}px` }"
+    >
+      <div class="qs-pop-head">
+        <div>
+          <strong>今日使用明细</strong>
+          <small class="qs-scope-sub">
+            {{ todayUsage?.timezone || 'Asia/Shanghai' }} · 今日 00:00 至今<template v-if="todayUpdatedText"> · 更新于 {{ todayUpdatedText }}</template>
+          </small>
+        </div>
+        <button type="button" class="qs-refresh-btn" :disabled="todayUsageLoading" @click="loadTodayUsage(true)">
+          <RefreshCw :size="12" :class="{ spin: todayUsageLoading }" />
+          <span>{{ todayUsageLoading ? '刷新中' : '刷新' }}</span>
+        </button>
+      </div>
+
+      <div class="qs-conc-kpis tabular">
+        <div class="qs-conc-kpi is-usage">
+          <span>今日消费额度</span>
+          <b>{{ todayUsage?.available ? fmtUsdExact(todayUsage.usd) : '—' }}</b>
+        </div>
+        <div class="qs-conc-kpi">
+          <span>请求数 / 成功率</span>
+          <b>
+            {{ todayUsage?.available ? fmtCompactCount(todayUsage.requests) : '—' }}
+            <small v-if="todaySuccessRate != null" class="qs-kpi-sub">{{ todaySuccessRate }}%</small>
+          </b>
+        </div>
+        <div class="qs-conc-kpi">
+          <span>缓存命中率</span>
+          <b :class="cacheRateTone">
+            {{ todayUsage?.cacheHitRate != null ? `${todayUsage.cacheHitRate.toFixed(1)}%` : '—' }}
+            <small v-if="todayUsage?.available" class="qs-kpi-sub">{{ fmtCompactTok(todayUsage.totalTokens) }}</small>
+          </b>
+        </div>
+      </div>
+
+      <div v-if="todayUsage?.available" class="qs-tok-strip tabular">
+        <span>输入 <b>{{ fmtCompactTok(todayUsage.inputTokens) }}</b></span>
+        <span>输出 <b>{{ fmtCompactTok(todayUsage.outputTokens) }}</b></span>
+        <span>缓存读取 <b>{{ fmtCompactTok(todayUsage.cachedTokens) }}</b></span>
+        <span v-if="todayUsage.cacheWriteTokens > 0">缓写 <b>{{ fmtCompactTok(todayUsage.cacheWriteTokens) }}</b></span>
+      </div>
+
+      <div class="qs-pop-section">
+        <div class="qs-model-head">
+          <span class="qs-pop-sec-title">按模型使用额度（{{ filteredUsageModels.length }}）</span>
+          <input
+            v-if="(todayUsage?.models?.length || 0) > 5"
+            v-model="usageModelSearch"
+            type="search"
+            class="qs-model-search"
+            placeholder="筛模型，如 6.3 / sol"
+            aria-label="筛选模型今日使用量"
+          >
+        </div>
+        <div v-if="todayUsageLoading && !todayUsage" class="qs-model-state">正在读取今日用量统计…</div>
+        <div v-else-if="todayUsageError && !todayUsage" class="qs-model-state tone-red">{{ todayUsageError }}</div>
+        <div v-else-if="filteredUsageModels.length" class="qs-model-list tabular">
+          <div v-for="m in filteredUsageModels" :key="m.model" class="qs-usage-model-row">
+            <span class="qs-model-name mono" :title="m.model">{{ m.model }}</span>
+            <span class="qs-pop-bar tone-blue-bar">
+              <i :style="{ width: `${Math.max(m.usd > 0 ? 2 : 0, Math.round(m.sharePct))}%` }" />
+            </span>
+            <strong class="tone-info" :title="`占比 ${m.sharePct.toFixed(1)}% · 输入 ${fmtCompactTok(m.inputTokens)} / 输出 ${fmtCompactTok(m.outputTokens)} / 缓存 ${fmtCompactTok(m.cachedTokens)}`">
+              {{ fmtUsdExact(m.usd) }}
+            </strong>
+            <small :title="`请求 ${m.requests.toLocaleString()} 次（成功 ${m.succeeded.toLocaleString()}） · Token ${fmtCompactTok(m.totalTokens)}`">
+              {{ fmtCompactCount(m.requests) }}次<template v-if="m.cacheHitRate != null">·缓{{ Math.round(m.cacheHitRate) }}%</template>
+            </small>
+          </div>
+        </div>
+        <div v-else class="qs-model-state">今日暂无模型消耗记录。</div>
+      </div>
+
+      <p class="qs-pop-note">数据来自 CPR 宿主今日用量统计（15 秒缓存，每 60 秒自动更新）；缓存率 = 缓存读取 ÷ 输入 Token。</p>
     </div>
   </div>
 </template>
@@ -728,8 +941,6 @@ onUnmounted(() => {
 
 .qs-popover {
   position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
   z-index: 40;
   width: min(380px, calc(100vw - 24px));
   padding: 14px 16px;
@@ -741,6 +952,29 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   font-size: 12.5px;
+}
+.qs-hover-tip {
+  position: absolute;
+  z-index: 42;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--separator-strong);
+  box-shadow: var(--shadow-raised);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.qs-hover-tip strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12.5px;
+  color: var(--label);
+}
+.qs-hover-tip p {
+  margin: 0;
+  color: var(--label-2);
 }
 .qs-pop-head {
   display: flex;
@@ -829,9 +1063,55 @@ onUnmounted(() => {
   padding-top: 8px;
 }
 .qs-popover-conc {
-  left: 0;
-  right: auto;
-  width: min(460px, calc(100vw - 24px));
+  width: min(468px, calc(100vw - 24px));
+}
+.qs-conc-kpi.is-usage {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+.qs-conc-kpi.is-usage b {
+  color: #0284c7;
+}
+.qs-kpi-sub {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--label-3);
+}
+.qs-tok-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-fill);
+  font-size: 11.5px;
+  color: var(--label-3);
+}
+.qs-tok-strip b {
+  color: var(--label);
+  font-weight: 600;
+}
+.qs-usage-model-row {
+  display: grid;
+  grid-template-columns: minmax(112px, 162px) minmax(44px, 1fr) 68px 86px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.qs-usage-model-row strong {
+  text-align: right;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.qs-usage-model-row small {
+  text-align: right;
+  font-size: 11px;
+  color: var(--label-3);
+  white-space: nowrap;
+}
+.qs-pop-bar.tone-blue-bar i {
+  background: #0284c7;
 }
 .qs-scope-sub {
   display: block;
@@ -974,10 +1254,6 @@ onUnmounted(() => {
   border-radius: 8px;
 }
 @media (max-width: 760px) {
-  .qs-popover-conc {
-    left: 0;
-    right: auto;
-  }
   .qs-pill {
     height: 30px;
     padding: 0 9px;
