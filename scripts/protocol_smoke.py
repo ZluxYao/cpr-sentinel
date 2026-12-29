@@ -314,6 +314,12 @@ class Host:
                 data={'accountId':account_id,'subscription':None}
             elif uri == '/api/admin/accounts/update':
                 data={}
+            elif uri.startswith('/api/admin/proxies?'):
+                data={'items':[],'total':0}
+            elif uri.startswith('/api/admin/account-groups/models?'):
+                data={'models':[]}
+            elif uri.startswith('/api/admin/accounts/models?'):
+                data={'models':[]}
             elif uri.startswith('/api/admin/accounts?'):
                 data={'items':[{'id':'acct-test','name':'test-account','email':'user@example.com','provider':'openai','authenticationKind':'oauth','enabled':self.enabled,'status':'normal','planType':'plus','groups':[{'id':i,'name':i} for i in self.memberships]}],'total':1}
                 data['items'].extend(self.additional_accounts);data['total']=len(data['items'])

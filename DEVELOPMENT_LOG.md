@@ -1,5 +1,13 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 修复 GitHub Actions `main` 分支校验脚本 `protocol_smoke.py` 缺少 `/api/admin/proxies` 桩接口
+
+- **问题**：`v0.1.9` 起所有 `v*` 发布标签构建均绿灯通过（正常生成并发布 Release），但同步触发的 `main` 分支 CI 构建全部报红。
+- **根因**：`main` 分支构建（`CPR_RELEASE_BUILD=0`）会在 `scripts/verify_artifact.py` 中启动真实二进制对接 `scripts/protocol_smoke.py` 模拟宿主调用 `api/bootstrap`；`v0.1.9` 在 `api/bootstrap` 中接入了 `GET /api/admin/proxies?page=1&pageSize=100`，而模拟宿主未注册该路径导致 `AssertionError: /api/admin/proxies?page=1&pageSize=100`。
+- **改动**：
+  - `scripts/protocol_smoke.py` 模拟宿主补齐 `/api/admin/proxies?`、`/api/admin/account-groups/models?`、`/api/admin/accounts/models?` 三个只读管理接口的桩响应（纯 CI 测试脚本修复，不改动插件代码与版本号 `v0.1.16`）。
+- **验证**：本地直接以真实编译产物 `backend/target/debug/cpr-sentinel` 完整执行 `scripts/verify_artifact.py` 全部运行时注册、bootstrap、配置保存、提交检测与评分断言，输出 `verify_artifact.py runtime check PASSED! models: 84 report: completed no_match`。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.16`：顶部浮层就近锚定定位 + 0ms 即时悬停提示 + 「今日使用明细（按模型）」展开面板
 
 - **需求**：修复点击顶部统计条任意胶囊（如右侧「正常并发」）弹窗都固定出现在最左侧的问题；修复查看「今日使用」信息需要等浏览器原生 `title` 很久的问题（并排查同类慢提示）；点击「今日使用」展开后显示各个模型的使用额度明细。
