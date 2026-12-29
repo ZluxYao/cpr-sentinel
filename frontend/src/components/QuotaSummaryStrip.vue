@@ -56,26 +56,38 @@ function pct(n: number, total: number): number {
   return total > 0 ? Math.round((n / total) * 1000) / 10 : 0
 }
 
-function accountState(a: Account, countBy: 'verdict' | 'group'): 'normal' | 'degraded' | 'recovering' | 'unknown' {
+function accountState(a: Account, countBy: 'verdict' | 'group'): { state: 'normal' | 'degraded' | 'unknown'; recovering: boolean } {
   const h = props.healthAccounts[a.id]
-  if (h?.recovery?.phase === 'recovering') return 'recovering'
+  const recovering = h?.recovery?.phase === 'recovering'
+  const fallbackVerdict = (): 'normal' | 'degraded' | 'unknown' => {
+    if (h?.recovery?.phase === 'degraded' || recovering || h?.currentState === 'degraded') return 'degraded'
+    if (h?.currentState === 'normal') return 'normal'
+    const job = props.latestJobs.get(a.id)
+    if (job?.status === 'completed' && job.verdict === 'degraded') return 'degraded'
+    if (job?.status === 'completed' && job.verdict === 'no_match') return 'normal'
+    return 'unknown'
+  }
   if (countBy === 'group') {
     const targetId = props.config?.targetGroupId
-    if (targetId && a.groups.some(g => g.id === targetId)) return 'degraded'
+    const pendingId = props.config?.pendingGroupId
     const normalIds = props.config?.normalGroupIds?.length
       ? props.config.normalGroupIds
       : props.config?.normalGroupId
         ? [props.config.normalGroupId]
         : []
-    if (normalIds.length && a.groups.some(g => normalIds.includes(g.id))) return 'normal'
-    return 'unknown'
+    if (targetId && a.groups.some(g => g.id === targetId)) return { state: 'degraded', recovering }
+    if (normalIds.length && a.groups.some(g => normalIds.includes(g.id))) return { state: 'normal', recovering }
+    // Account temporarily sitting in pendingGroupId during a queued/running check:
+    // keep its previous group/verdict bucket until the check actually changes state.
+    if (pendingId && a.groups.some(g => g.id === pendingId)) {
+      const orig = a.originalGroupIds ?? []
+      if (targetId && orig.includes(targetId)) return { state: 'degraded', recovering }
+      if (normalIds.length && orig.some(g => normalIds.includes(g))) return { state: 'normal', recovering }
+      return { state: fallbackVerdict(), recovering }
+    }
+    return { state: 'unknown', recovering }
   }
-  if (h?.recovery?.phase === 'degraded' || h?.currentState === 'degraded') return 'degraded'
-  if (h?.currentState === 'normal') return 'normal'
-  const job = props.latestJobs.get(a.id)
-  if (job?.status === 'completed' && job.verdict === 'degraded') return 'degraded'
-  if (job?.status === 'completed' && job.verdict === 'no_match') return 'normal'
-  return 'unknown'
+  return { state: fallbackVerdict(), recovering }
 }
 
 const stats = computed(() => {
@@ -85,7 +97,7 @@ const stats = computed(() => {
   const estimate = qe?.estimateFromUsage ?? true
   const warnDays = qe?.expiryWarnDays ?? 7
   const planQuota: Record<string, number> = qe?.planQuota ?? {
-    plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20,
+    plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30,
   }
 
   const paid = { total: 0, normal: 0, degraded: 0, recovering: 0, unknown: 0 }
@@ -116,7 +128,7 @@ const stats = computed(() => {
     if (!a.supported) continue
     const tier = normalizeTier(a.planType)
     const kind: 'plus' | 'pro' | '' = tier === 'plus' ? 'plus' : tier.startsWith('pro') ? 'pro' : ''
-    const st = accountState(a, countBy)
+    const { state: st, recovering } = accountState(a, countBy)
     const groupLabel = a.groups.length ? a.groups.map(g => g.name).join(' / ') : '未分组'
 
     const sub = props.healthAccounts[a.id]?.subscription
@@ -131,11 +143,11 @@ const stats = computed(() => {
       paid.total++
       tierCounts[tier] = (tierCounts[tier] || 0) + 1
       groupTotals[groupLabel] = (groupTotals[groupLabel] || 0) + 1
+      if (recovering) paid.recovering++
       if (st === 'normal') {
         paid.normal++
         groupNormal[groupLabel] = (groupNormal[groupLabel] || 0) + 1
       } else if (st === 'degraded') paid.degraded++
-      else if (st === 'recovering') paid.recovering++
       else paid.unknown++
     }
 
@@ -147,12 +159,12 @@ const stats = computed(() => {
       }
     }
 
-    // Quota estimate follows non-degraded accounts (normal or recovering/untested normal-group).
-    const isDegraded = st === 'degraded' || st === 'recovering'
+    // Quota estimate follows non-degraded accounts (normal or untested normal-group).
+    const isDegraded = st === 'degraded' || recovering
     if (isDegraded) continue
     let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
     const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : 0
-    if (estimate && share > 0.03 && a.usageCostUsd != null && a.usageCostUsd > 0) {
+    if (estimate && share >= 0.03 && a.usageCostUsd != null && a.usageCostUsd > 0) {
       cap = a.usageCostUsd / share
       estimated++
     }

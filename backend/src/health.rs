@@ -118,6 +118,21 @@ pub struct QuotaEstimateConfig {
 
 pub fn default_plan_quota() -> BTreeMap<String, f64> {
     [
+        ("plus", 70.0),
+        ("team", 70.0),
+        ("pro", 1100.0),
+        ("pro100", 550.0),
+        ("pro200", 1100.0),
+        ("pro500", 2800.0),
+        ("go", 30.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+fn legacy_default_plan_quota() -> BTreeMap<String, f64> {
+    [
         ("plus", 45.0),
         ("team", 50.0),
         ("pro", 250.0),
@@ -145,6 +160,15 @@ impl Default for QuotaEstimateConfig {
 }
 
 impl QuotaEstimateConfig {
+    /// 当历史配置仍停留在旧版未修改的默认套餐基准值时，平滑升级至新版默认值。
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        if self.plan_quota == legacy_default_plan_quota() {
+            self.plan_quota = default_plan_quota();
+            return true;
+        }
+        false
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=365).contains(&self.expiry_warn_days) {
             return Err("快到期提醒天数须为 1 至 365 天".into());
@@ -245,6 +269,8 @@ pub struct ProbeBar {
     pub elapsed_ms: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
@@ -890,8 +916,8 @@ impl HealthStore {
                 let preview = item
                     .error
                     .as_deref()
-                    .map(|e| preview_text(e, 160))
-                    .unwrap_or_else(|| preview_text(&item.answer_preview, 160));
+                    .map(|e| preview_text(e, 600))
+                    .unwrap_or_else(|| preview_text(&item.answer_preview, 600));
                 record.push_bar(
                     &item.case_id,
                     &item.case_name,
@@ -901,6 +927,7 @@ impl HealthStore {
                         model: item.model.clone(),
                         elapsed_ms: item.elapsed_ms,
                         preview,
+                        job_id: Some(job.id.clone()),
                     },
                 );
             }
@@ -954,7 +981,8 @@ impl HealthStore {
                     },
                     model,
                     elapsed_ms,
-                    preview: preview_text(&job.message, 160),
+                    preview: preview_text(&job.message, 600),
+                    job_id: Some(job.id.clone()),
                 },
             );
             record.last_suite_passed = Some(u32::from(run_state == RunState::Normal));
@@ -968,6 +996,90 @@ impl HealthStore {
         self.save_dirty(host).await?;
         self.revision = self.revision.saturating_add(1);
         Ok(outcome)
+    }
+
+    /// 任务因上游报错/超时失败时，仅在探针色条追加报错格供排查，不改变当前正常/降智状态。
+    pub async fn record_error_bar(
+        &mut self,
+        host: &HostClient,
+        job: &Job,
+        at: u64,
+    ) -> Result<(), PluginFault> {
+        if job.status != "failed" {
+            return Ok(());
+        }
+        self.load(host).await?;
+        let shard = shard_of(&job.account_id);
+        let bucket = &mut self.shards[shard];
+        let record = bucket.entries.entry(job.account_id.clone()).or_default();
+
+        let last_attempt = job.attempts.last();
+        let elapsed_ms = last_attempt
+            .and_then(|a| a.diagnostics.as_ref())
+            .map_or(0, |d| d.elapsed_ms);
+        let err_detail = last_attempt
+            .and_then(|a| a.error.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&job.message);
+        let method = job
+            .rounds
+            .last()
+            .and_then(|r| r.method)
+            .unwrap_or(job.config.methods()[0]);
+        let (key, name, model): (String, String, String) = if method == DetectionMethod::Probe {
+            if let Some(case) = job.config.probe_cases.iter().find(|c| c.enabled) {
+                let m = if !case.model.trim().is_empty() {
+                    case.model.trim().to_owned()
+                } else {
+                    job.config.effective_probe_model().to_owned()
+                };
+                (case.id.clone(), case.name.clone(), m)
+            } else {
+                (
+                    "__probe__".into(),
+                    "题库检测".into(),
+                    job.config.effective_probe_model().to_owned(),
+                )
+            }
+        } else {
+            match method {
+                DetectionMethod::Fingerprint => (
+                    "__fingerprint__".into(),
+                    "指纹检测".into(),
+                    job.config.request_model.clone(),
+                ),
+                DetectionMethod::Audio => (
+                    "__audio__".into(),
+                    "音频检测".into(),
+                    job.config.effective_probe_model().to_owned(),
+                ),
+                DetectionMethod::TopP => (
+                    "__top_p__".into(),
+                    "top_p 检测".into(),
+                    job.config.effective_probe_model().to_owned(),
+                ),
+                DetectionMethod::Probe => unreachable!(),
+            }
+        };
+        record.push_bar(
+            &key,
+            &name,
+            ProbeBar {
+                at,
+                outcome: BarOutcome::Error,
+                model,
+                elapsed_ms,
+                preview: preview_text(err_detail, 600),
+                job_id: Some(job.id.clone()),
+            },
+        );
+        bucket.dirty = true;
+        if self.index.shards.insert(shard) {
+            self.index_dirty = true;
+        }
+        self.save_dirty(host).await?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
     }
 
     async fn save_dirty(&mut self, host: &HostClient) -> Result<(), PluginFault> {
@@ -1247,6 +1359,7 @@ mod tests {
                     model: "gpt-6.3-astra".into(),
                     elapsed_ms: 500,
                     preview: "ok".into(),
+                    job_id: None,
                 },
             );
         }
@@ -1254,5 +1367,26 @@ mod tests {
         assert_eq!(bars.len(), 30);
         assert_eq!(bars[0].at, 10);
         assert_eq!(bars[29].at, 39);
+    }
+
+    #[test]
+    fn quota_estimate_migrates_only_untouched_legacy_defaults() {
+        let mut legacy = QuotaEstimateConfig {
+            plan_quota: legacy_default_plan_quota(),
+            ..Default::default()
+        };
+        assert!(legacy.migrate_legacy_defaults());
+        assert_eq!(legacy.plan_quota.get("plus"), Some(&70.0));
+        assert_eq!(legacy.plan_quota.get("pro100"), Some(&550.0));
+        assert_eq!(legacy.plan_quota.get("pro200"), Some(&1100.0));
+        assert_eq!(legacy.plan_quota.get("pro500"), Some(&2800.0));
+
+        let mut custom = QuotaEstimateConfig {
+            plan_quota: legacy_default_plan_quota(),
+            ..Default::default()
+        };
+        custom.plan_quota.insert("plus".into(), 99.0);
+        assert!(!custom.migrate_legacy_defaults());
+        assert_eq!(custom.plan_quota.get("plus"), Some(&99.0));
     }
 }

@@ -1,5 +1,29 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.3`：修正额度默认基准与 3% 反推、探针完整回复/报错详情与排队状态数防抖
+
+- **需求（来自 `v0.1.2` 线上实测截图反馈）**：
+  1. 修正 7 天额度预估：`< 3%` 默认值更新为 `plus=70`、`pro100=550`、`pro200/pro=1100`、`pro500/promax=2800`，达到 `3%` 及以上即按「使用量 ÷ 百分比」反推；同时修复表格列内 7d 重置日期右侧被裁切的问题。
+  2. 探针 30 格色条支持查看完整的模型回复答案或请求报错详情（而不仅是短 Tooltip）。
+  3. 顶部「正常 Plus / 正常 Pro / 降智 Plus / 降智 Pro」只要账号当前状态未真正改变，排队/复测/观察期间保持数量不变，不再少算。
+- **改动**：
+  - 后端：
+    - `backend/src/health.rs`：更新 `default_plan_quota()` 为 `plus=70 / team=70 / pro100=550 / pro200=1100 / pro=1100 / pro500=2800 / go=30`，新增 `QuotaEstimateConfig::migrate_legacy_defaults()` 自动平滑迁移未修改过的旧版默认值（附单元测试）；`ProbeBar` 新增可选 `job_id` 并将 `preview` 留存上限提升至 600 字；新增 `HealthStore::record_error_bar()`，任务失败时仅追加黄色报错格与报错文本，不改动正常/降智时间线与恢复阶段。
+    - `backend/src/manager.rs`：`load()` 时调用 `migrate_legacy_defaults()`；`ProbeCaseResult.answer_preview` 上限提升至 800 字；任务 `failed` 收尾时写入 `record_error_bar()` 并递增 `healthRevision`。
+    - `backend/src/wecom.rs`：反推阈值同步改为 `share >= 0.03`，并将 `recovering` 归入未恢复的 `degraded` 计数口径（同时保留独立 `recovering` 统计变量）。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/App.vue`、`frontend/src/components/QuotaSummaryStrip.vue`、`frontend/src/components/Settings.vue`、`frontend/src/style.css`：
+      - 同步新版默认套餐额度与 `share >= 0.03` 反推逻辑及设置页文案；
+      - `App.vue` 新增 `latestCompleted`（仅取最近已完成的 `degraded` / `no_match` 任务），`QuotaSummaryStrip.vue` 与 `accountResultCategory` 均不受排队中/运行中/待测试分组/复活观察期影响，保持当前状态数稳定；
+      - 调整 `plan` 列最小宽至 `216px`、`.q-track` `min-width: 28px`，避免 `7d` 重置日期裁切。
+    - `frontend/src/components/HealthCell.vue`、`frontend/src/components/TimelineModal.vue`：每颗探针色条改为可点击按钮，点击直达弹窗并高亮对应轮次，在 30 格色条下方新增「返回详情 / 报错内容」展示框（可完整滚动/选中、一键复制，支持跳转对应完整检测报告）。
+  - 版本与发布：递增补丁版本至 `0.1.3`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.3.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（59 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 桌面端与 390×780 移动端）：验证了 `pro 3% $71.7 → 预估 $2.4K / 剩 $2.3K`、`promax 2% → 默认 $2.8K`、`plus 2% → 默认 $70.0`、7d 重置日期零裁切、排队中与观察中账号不导致顶部正常/降智计数减少，以及点击红/黄探针色条弹出并复制完整回复与 HTTP 503 报错详情，零控制台报错。
+- **未验证项 / 限制**：`v0.1.3` Linux `x86_64` 打包与线上 CPR 宿主机实测待推送 `v0.1.3` 标签后验证。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.2`：企业微信实时/定时通知、7d 主窗口识别修复、5h/7d 重置时间显示与正常分组移组保护
 
 - **需求**：

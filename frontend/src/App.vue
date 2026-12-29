@@ -121,14 +121,14 @@ function compactUsd(v: number): string {
 
 function accountQuotaInfo(a: Account) {
   const qe = config.value?.quotaEstimate
-  const planQuota = qe?.planQuota ?? { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 }
+  const planQuota = qe?.planQuota ?? { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 }
   const estimateFromUsage = qe?.estimateFromUsage ?? true
   const tier = normalizeTierKey(a.planType)
   let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
   let source: 'plan' | 'estimate' = 'plan'
   const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : null
   const usedUsd = a.usageCostUsd ?? null
-  if (estimateFromUsage && share != null && share > 0.03 && usedUsd != null && usedUsd > 0) {
+  if (estimateFromUsage && share != null && share >= 0.03 && usedUsd != null && usedUsd > 0) {
     cap = usedUsd / share
     source = 'estimate'
   }
@@ -136,7 +136,7 @@ function accountQuotaInfo(a: Account) {
   if (cap <= 0 && usedUsd == null) return null
   const parts: string[] = []
   if (usedUsd != null) parts.push(`已用费用 $${usedUsd.toFixed(2)}`)
-  if (cap > 0) parts.push(`7天预估总额 $${cap.toFixed(2)}（${source === 'estimate' ? '按消费÷7天比例反推' : '按套餐基准'}）`)
+  if (cap > 0) parts.push(`7天预估总额 $${cap.toFixed(2)}（${source === 'estimate' ? '按消费÷7天比例反推' : '3% 之前按套餐默认'}）`)
   if (remainingUsd != null) parts.push(`预计7天剩余 $${remainingUsd.toFixed(2)}`)
   return { usedUsd, capUsd: cap > 0 ? cap : null, remainingUsd, source, title: parts.join(' · ') }
 }
@@ -144,9 +144,12 @@ function accountQuotaInfo(a: Account) {
 const timelineOpen = ref(false)
 const timelineAccount = ref<Account | null>(null)
 const timelineDetail = ref<AccountTimelineDetail | null>(null)
+const timelineInitialBar = ref<{ seriesKey: string; barIndex: number } | null>(null)
 const timelineLoading = ref(false)
-async function openTimelineModal(a: Account) {
+const availableJobIds = computed(() => new Set(jobs.value.map(j => j.id)))
+async function openTimelineModal(a: Account, barRef?: { seriesKey: string; barIndex: number }) {
   timelineAccount.value = a
+  timelineInitialBar.value = barRef ? { ...barRef } : null
   const h = healthOf(a)
   const segs = h?.recentSegments ?? []
   let norm = 0, deg = 0
@@ -243,13 +246,13 @@ const resultOptions = [{value:'',label:'全部检测结果'},{value:'degraded',l
 const renewOptions = [{value:'',label:'全部续订'},{value:'on',label:'已标续订'},{value:'off',label:'已标不续'},{value:'unset',label:'未标记'}]
 const resultCategory = (job?: Job) => job?.status === 'completed' && ['degraded','no_match'].includes(job.verdict) ? job.verdict : 'other'
 function accountResultCategory(a: Account): 'degraded' | 'no_match' | 'other' {
-  const j = jobOf(a)
-  if (j?.status === 'completed' && (j.verdict === 'degraded' || j.verdict === 'no_match')) return j.verdict
   const h = healthOf(a)
   if (h) {
-    if (h.currentState === 'degraded' || h.recovery?.phase === 'degraded') return 'degraded'
+    if (h.recovery?.phase === 'degraded' || h.recovery?.phase === 'recovering' || h.currentState === 'degraded') return 'degraded'
     if (h.currentState === 'normal') return 'no_match'
   }
+  const j = latestCompleted.value.get(a.id)
+  if (j?.verdict === 'degraded' || j?.verdict === 'no_match') return j.verdict
   return 'other'
 }
 const scheduleStates = ref<ScheduleStates>({})
@@ -273,6 +276,7 @@ const groups = computed(() => [{ value:'',label:'全部分组' }, {value:'__ungr
 const statuses = computed(() => [{value:'',label:'全部账户状态'},{value:'disabled',label:'已停用'},...Array.from(new Set(accounts.value.map(a => a.status))).map(s => ({ value:s,label:statusLabels[s] || s }))])
 const accountTone = (a: Account): Tone => !a.enabled ? 'neutral' : ({ normal:'success', error:'danger', quota_paused:'warning', quota_exhausted:'warning', rate_limited:'warning' } as Record<string,Tone>)[a.status] || 'info'
 const latest = computed(() => { const result = new Map<string, Job>(); for (const job of jobs.value) if (!result.has(job.accountId)) result.set(job.accountId, job); return result })
+const latestCompleted = computed(() => { const result = new Map<string, Job>(); for (const job of jobs.value) if (job.status === 'completed' && (job.verdict === 'degraded' || job.verdict === 'no_match') && !result.has(job.accountId)) result.set(job.accountId, job); return result })
 const jobOf = (a: Account) => latest.value.get(a.id)
 const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
@@ -407,7 +411,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:196},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:190},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:86},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:260},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:120},{key:'actions',label:'操作',kind:'actions',width:264}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:186},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:216},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:86},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:250},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:120},{key:'actions',label:'操作',kind:'actions',width:264}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -913,7 +917,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         v-if="config?.quotaEstimate?.enabled !== false"
         :accounts="accounts"
         :health-accounts="healthAccounts"
-        :latest-jobs="latest"
+        :latest-jobs="latestCompleted"
         :config="config"
         :now="clock"
         @filter="applyStripFilter"
@@ -1057,7 +1061,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </div>
                 <span v-if="detailText(jobOf(row)!)" class="cell-sub live-progress" :class="detailClass(jobOf(row)!)" role="status" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
               </template>
-              <HealthCell v-if="hasHealthSignal(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" @open-timeline="openTimelineModal(row)" />
+              <HealthCell v-if="hasHealthSignal(row)" :health="healthOf(row)!" :provider="row.provider" :now="clock" :observe-hours="config?.recovery?.observeHours" :min-pass-rounds="config?.recovery?.minPassRounds" @open-timeline="openTimelineModal(row, $event)" />
               <span v-if="hasHealthSignal(row) && jobOf(row) && !active(jobOf(row)) && detailText(jobOf(row)!) && (jobOf(row)!.status === 'failed' || /失败/.test(jobOf(row)!.message || ''))" class="cell-sub" :class="detailClass(jobOf(row)!)" :title="detailText(jobOf(row)!)">{{ detailText(jobOf(row)!) }}</span>
             </div>
             <span v-else class="cell-empty">尚未检测</span>
@@ -1182,7 +1186,10 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       :now="clock"
       :observe-hours="config?.recovery?.observeHours"
       :min-pass-rounds="config?.recovery?.minPassRounds"
+      :initial-bar="timelineInitialBar"
+      :available-job-ids="availableJobIds"
       @open-lifecycle="openLifecycleFor"
+      @open-report="timelineOpen = false; openReport($event)"
     />
 
     <ViewportDialog v-model="hitOpen" title="最近命中" width="25rem">

@@ -310,14 +310,14 @@ pub fn build_digest_vars(
                 {
                     upgrade_plus_count += 1;
                 }
-            } else if state == "degraded" {
+            } else if state == "degraded" || state == "recovering" {
                 plus_degraded += 1;
             }
         } else if is_pro {
             pro_total += 1;
             if state == "normal" {
                 pro_normal += 1;
-            } else if state == "degraded" {
+            } else if state == "degraded" || state == "recovering" {
                 pro_degraded += 1;
             }
         }
@@ -365,7 +365,7 @@ pub fn build_digest_vars(
             .map(|u| (u / 100.0).clamp(0.0, 1.0))
             .unwrap_or(0.0);
         if qe.estimate_from_usage
-            && share > 0.03
+            && share >= 0.03
             && let Some(usd) = acct.usage_cost_usd
             && usd > 0.0
         {

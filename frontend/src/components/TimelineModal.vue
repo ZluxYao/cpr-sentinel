@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { LoaderCircle } from '@lucide/vue'
+import { Check, Copy, FileText, LoaderCircle } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import ViewportDialog from './ViewportDialog.vue'
 import { date } from '../api'
-import type { Account, AccountTimelineDetail, ProbeBar, TimelineSegment } from '../types'
+import type { Account, AccountTimelineDetail, ProbeBar } from '../types'
 
 const open = defineModel<boolean>({ required: true })
 const props = defineProps<{
@@ -14,12 +14,56 @@ const props = defineProps<{
   now: number
   observeHours?: number
   minPassRounds?: number
+  initialBar?: { seriesKey: string; barIndex: number } | null
+  availableJobIds?: Set<string>
 }>()
-const emit = defineEmits<{ openLifecycle: [accountId: string] }>()
+const emit = defineEmits<{ openLifecycle: [accountId: string]; openReport: [jobId: string] }>()
 
 const selectedIndex = ref<number | null>(null)
-watch(() => props.detail?.accountId, () => { selectedIndex.value = null })
-watch(open, (v) => { if (!v) selectedIndex.value = null })
+const selectedBarRef = ref<{ seriesKey: string; barIndex: number } | null>(null)
+const copiedBar = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+function pickDefaultBar() {
+  if (props.initialBar) {
+    selectedBarRef.value = { ...props.initialBar }
+    return
+  }
+  const first = props.detail?.bars?.[0]
+  if (first?.items.length) {
+    selectedBarRef.value = { seriesKey: first.key, barIndex: first.items.length - 1 }
+  } else {
+    selectedBarRef.value = null
+  }
+}
+
+watch(() => props.detail?.accountId, () => { selectedIndex.value = null; pickDefaultBar() })
+watch(() => props.initialBar, () => { if (open.value) pickDefaultBar() })
+watch(open, (v) => {
+  if (v) pickDefaultBar()
+  else { selectedIndex.value = null; copiedBar.value = false }
+})
+
+const activeBar = computed(() => {
+  const list = props.detail?.bars ?? []
+  if (!list.length) return null
+  const refVal = selectedBarRef.value
+  const series = (refVal && list.find(s => s.key === refVal.seriesKey)) || list[0]
+  if (!series?.items.length) return null
+  const idx = refVal && series.key === refVal.seriesKey
+    ? Math.min(Math.max(0, refVal.barIndex), series.items.length - 1)
+    : series.items.length - 1
+  return { series, bar: series.items[idx], idx }
+})
+
+async function copyBarPreview(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedBar.value = true
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => { copiedBar.value = false }, 1800)
+  } catch { /* ignore clipboard errors in restricted contexts */ }
+}
 
 function formatDurMs(ms: number): string {
   if (!ms || ms <= 0) return '0分钟'
@@ -77,13 +121,13 @@ const phaseBadge = computed(() => {
 })
 
 function barTitle(seriesName: string, bar: ProbeBar): string {
-  const st = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求失败'
+  const st = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求报错'
   return [
     `${seriesName} · ${st}`,
     date(bar.at),
     bar.model ? `模型 ${bar.model}` : '',
     bar.elapsedMs ? `${(bar.elapsedMs / 1000).toFixed(1)}s` : '',
-    bar.preview ? `回复：${bar.preview}` : '',
+    bar.preview ? `${bar.outcome === 'error' ? '报错' : '回复'}：${bar.preview}` : '',
   ].filter(Boolean).join('\n')
 }
 </script>
@@ -168,22 +212,58 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <section v-if="detail.bars.length" class="tl-section">
         <div class="tl-sec-head">
           <h4>探针最近 30 轮色条</h4>
-          <span class="tl-hint">悬停各格查看单轮模型、耗时与回复摘要</span>
+          <span class="tl-hint">点击任意色格查看该轮完整回复或报错详情</span>
         </div>
         <div class="tl-bars">
           <div v-for="series in detail.bars" :key="series.key" class="tl-bar-row">
             <span class="tl-bar-name">{{ series.name }}</span>
             <span class="tl-bar-strip">
-              <i
+              <button
                 v-for="(bar, idx) in series.items"
                 :key="`${series.key}-${idx}-${bar.at}`"
+                type="button"
                 class="tl-pill"
-                :class="`is-${bar.outcome}`"
+                :class="[`is-${bar.outcome}`, { active: activeBar?.series.key === series.key && activeBar?.idx === idx }]"
                 :title="barTitle(series.name, bar)"
+                :aria-label="`${series.name} 第 ${idx + 1} 轮`"
+                @click="selectedBarRef = { seriesKey: series.key, barIndex: idx }"
               />
             </span>
             <span class="tl-bar-count tabular">{{ series.items.length }} 次</span>
           </div>
+        </div>
+        <div v-if="activeBar" class="tl-bar-detail">
+          <div class="tl-bar-detail-head">
+            <strong>{{ activeBar.series.name }}</strong>
+            <span class="pill sm dot" :class="activeBar.bar.outcome === 'pass' ? 'tone-success' : activeBar.bar.outcome === 'fail' ? 'tone-danger' : 'tone-warning'">
+              {{ activeBar.bar.outcome === 'pass' ? '通过' : activeBar.bar.outcome === 'fail' ? '异常 / 答错' : '请求报错' }}
+            </span>
+            <span class="tl-bar-detail-meta tabular">
+              第 {{ activeBar.idx + 1 }}/{{ activeBar.series.items.length }} 轮 · {{ date(activeBar.bar.at) }}
+              <template v-if="activeBar.bar.model"> · <code class="mono">{{ activeBar.bar.model }}</code></template>
+              <template v-if="activeBar.bar.elapsedMs"> · {{ (activeBar.bar.elapsedMs / 1000).toFixed(1) }}s</template>
+            </span>
+            <div class="tl-bar-detail-actions">
+              <button
+                v-if="activeBar.bar.preview"
+                type="button"
+                class="tl-mini-btn"
+                @click="copyBarPreview(activeBar.bar.preview!)"
+              >
+                <Check v-if="copiedBar" :size="12" /><Copy v-else :size="12" />
+                {{ copiedBar ? '已复制' : '复制' }}
+              </button>
+              <button
+                v-if="activeBar.bar.jobId && (!availableJobIds || availableJobIds.has(activeBar.bar.jobId))"
+                type="button"
+                class="tl-mini-btn is-primary"
+                @click="emit('openReport', activeBar.bar.jobId!)"
+              >
+                <FileText :size="12" />完整报告
+              </button>
+            </div>
+          </div>
+          <pre class="tl-bar-detail-pre" :class="{ 'is-error': activeBar.bar.outcome === 'error', 'is-fail': activeBar.bar.outcome === 'fail' }">{{ activeBar.bar.preview || '（该轮无返回内容记录）' }}</pre>
         </div>
       </section>
 
@@ -399,10 +479,21 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
 }
 .tl-pill {
   display: inline-block;
-  width: 5px;
+  width: 6px;
   height: 18px;
+  padding: 0;
+  border: 0;
   border-radius: 2px;
   flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.tl-pill:hover {
+  transform: scaleY(1.16);
+}
+.tl-pill.active {
+  transform: scaleY(1.22);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent, #2563eb);
 }
 .tl-pill.is-pass { background: #10b981; }
 .tl-pill.is-fail { background: #ef4444; }
@@ -412,6 +503,66 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   font-size: 11.5px;
   color: var(--label-3);
 }
+.tl-bar-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-fill);
+  border: 1px solid var(--separator);
+}
+.tl-bar-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12px;
+}
+.tl-bar-detail-meta {
+  color: var(--label-3);
+  font-size: 11.5px;
+}
+.tl-bar-detail-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tl-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--label-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.tl-mini-btn:hover { background: var(--fill-1); color: var(--label); }
+.tl-mini-btn.is-primary { color: var(--accent, #2563eb); border-color: rgba(37, 99, 235, 0.28); }
+.tl-bar-detail-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--label);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+  user-select: text;
+}
+.tl-bar-detail-pre.is-error { border-color: rgba(245, 158, 11, 0.45); color: #b45309; }
+.tl-bar-detail-pre.is-fail { border-color: rgba(239, 68, 68, 0.35); }
 .tl-list {
   display: flex;
   flex-direction: column;

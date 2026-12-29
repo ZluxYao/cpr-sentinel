@@ -85,7 +85,7 @@ function normalizeFilters(config: Config) {
   }
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict',
-    planQuota: { plus: 45, team: 50, pro: 250, pro100: 150, pro200: 250, pro500: 500, go: 20 },
+    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
   }
   config.quotaEstimate.useLimit ??= true
   config.quotaEstimate.countBy ??= 'verdict'
@@ -1026,7 +1026,7 @@ function save() {
           </div>
           <div class="field">
             <span class="field-label">按实际消费反推总额</span>
-            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.estimateFromUsage" label="已用 > 3% 时按费用 ÷ 比例估算" /></div>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.estimateFromUsage" label="已用 ≥ 3% 时按费用 ÷ 比例估算（3% 前用套餐默认值）" /></div>
           </div>
           <div class="field">
             <span class="field-label">按限制计算可用额度</span>

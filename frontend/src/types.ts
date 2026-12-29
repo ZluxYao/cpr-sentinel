@@ -70,7 +70,7 @@ export interface WeComPreview {
   state: WeComState
 }
 export interface ProbeBar {
-  at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string
+  at: number; outcome: 'pass' | 'fail' | 'error'; model?: string; elapsedMs: number; preview?: string; jobId?: string
 }
 export interface ProbeBarSeries {
   key: string; name: string; items: ProbeBar[]

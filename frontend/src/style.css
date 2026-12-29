@@ -483,7 +483,7 @@
 .q-row > span:first-child { width: 16px; flex-shrink: 0; }
 .q-row b { min-width: 32px; flex-shrink: 0; text-align: right; font-weight: 600; color: var(--label); }
 .q-row .q-reset { flex-shrink: 0; font-size: 10px; color: var(--label-3); white-space: nowrap; }
-.q-track { flex: 1; min-width: 34px; height: 5px; border-radius: 999px; background: var(--fill-2); overflow: hidden; }
+.q-track { flex: 1; min-width: 28px; height: 5px; border-radius: 999px; background: var(--fill-2); overflow: hidden; }
 .q-track i { display: block; height: 100%; border-radius: 999px; }
 .q-track i.tone-success { background: #10b981; }
 .q-track i.tone-warning { background: #f59e0b; }

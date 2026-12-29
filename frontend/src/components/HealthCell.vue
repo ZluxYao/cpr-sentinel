@@ -11,7 +11,7 @@ const props = defineProps<{
   observeHours?: number
   minPassRounds?: number
 }>()
-const emit = defineEmits<{ openTimeline: [] }>()
+const emit = defineEmits<{ openTimeline: [barRef?: { seriesKey: string; barIndex: number }] }>()
 
 function formatDuration(since: number | null | undefined, now: number): string {
   if (!since || now <= since) return '刚刚'
@@ -83,13 +83,14 @@ const streakTitle = computed(() => {
 })
 
 function barTitle(seriesName: string, bar: ProbeBar): string {
-  const state = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求失败'
+  const state = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求报错'
   const meta = [
     `${seriesName} · ${state}`,
     date(bar.at),
     bar.model ? `模型 ${bar.model}` : '',
     bar.elapsedMs ? `${(bar.elapsedMs / 1000).toFixed(1)}s` : '',
-    bar.preview ? `回复：${bar.preview}` : '',
+    bar.preview ? `${bar.outcome === 'error' ? '报错' : '回复'}：${bar.preview}` : '',
+    '点击查看完整返回内容 / 报错详情',
   ].filter(Boolean)
   return meta.join('\n')
 }
@@ -122,12 +123,15 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <div v-for="series in health.bars" :key="series.key" class="hc-bar-row">
         <span class="hc-bar-label" :title="series.name">{{ series.name }}</span>
         <span class="hc-strip" :aria-label="`${series.name} 最近 ${series.items.length} 次结果`">
-          <i
+          <button
             v-for="(bar, idx) in series.items"
             :key="`${series.key}-${idx}-${bar.at}`"
+            type="button"
             class="hc-pill"
             :class="`is-${bar.outcome}`"
             :title="barTitle(series.name, bar)"
+            :aria-label="`${series.name} 第 ${idx + 1} 轮详情`"
+            @click.stop="emit('openTimeline', { seriesKey: series.key, barIndex: idx })"
           />
         </span>
       </div>
@@ -270,8 +274,11 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
   display: inline-block;
   width: 3px;
   height: 13px;
+  padding: 0;
+  border: 0;
   border-radius: 1.5px;
   flex-shrink: 0;
+  cursor: pointer;
   transition: transform 0.12s ease;
 }
 .hc-pill:hover {

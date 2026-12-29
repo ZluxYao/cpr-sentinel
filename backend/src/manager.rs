@@ -285,6 +285,7 @@ impl Manager {
             self.control =
                 serde_json::from_value(r.value).map_err(|_| fault("插件状态格式错误"))?;
             self.control.config.migrate_passive(had_settings);
+            self.control.config.quota_estimate.migrate_legacy_defaults();
             self.version = Some(r.version);
         } else {
             self.control = Control::default();
@@ -2467,9 +2468,13 @@ impl Manager {
                 .phase(&j.id, "waiting_retest", json!({"nextAt":j.next_at}));
         }
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
+        let failed_job = (!j.active() && j.status == "failed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
             self.on_job_completed(host, i, &done).await?;
+        } else if let Some(failed) = failed_job {
+            let _ = self.health.record_error_bar(host, &failed, now()).await;
+            self.progress.set_health_revision(self.health.revision());
         }
         Ok(())
     }
@@ -2545,9 +2550,13 @@ impl Manager {
             j.message = "未降智（复活观察中，满观察期后自动回归正常）".into();
         }
         let completed_job = (!j.active() && j.status == "completed").then(|| j.clone());
+        let failed_job = (!j.active() && j.status == "failed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
         if let Some(done) = completed_job {
             self.on_job_completed(host, i, &done).await?;
+        } else if let Some(failed) = failed_job {
+            let _ = self.health.record_error_bar(host, &failed, now()).await;
+            self.progress.set_health_revision(self.health.revision());
         }
         Ok(())
     }
@@ -3306,7 +3315,7 @@ impl Manager {
                     model: used_model,
                     passed,
                     error: None,
-                    answer_preview: crate::probe::preview_text(&text, 240),
+                    answer_preview: crate::probe::preview_text(&text, 800),
                     elapsed_ms,
                     at: outcome_at,
                 });
@@ -3454,7 +3463,12 @@ impl Manager {
                 .phase(&j.id, "waiting_retry", json!({"nextAt":j.next_at}));
             sampled = false;
         }
+        let failed_job = (!j.active() && j.status == "failed").then(|| j.clone());
         self.save_probe_job(host, i).await?;
+        if let Some(failed) = failed_job {
+            let _ = self.health.record_error_bar(host, &failed, now()).await;
+            self.progress.set_health_revision(self.health.revision());
+        }
         Ok(sampled)
     }
 }
