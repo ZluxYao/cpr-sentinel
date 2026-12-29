@@ -1,5 +1,18 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.14`：顶部「今日使用 / 缓存率」+ 批量「按付费等级」设置并发
+
+- **需求**：在顶部统计条增加全池「今日使用额度」和「缓存率」；在批量「改并发」弹窗支持按不同付费等级（`Pro 500 / Pro 200 / Pro 100 / Plus` 等）一次性分别设置并发上限。
+- **改动**：
+  - 后端：`backend/src/main.rs` 注册并实现完全无锁路由 `GET api/usage/today`（15 秒内存缓存 + `?refresh=1` 强刷），通过 `query_global_usage` 对接 CPR `host.query_usage_statistics` 统计配置时区今日 `00:00` 至今的消费金额（USD）、请求数、成功数、输入/输出/缓存读取/缓存写入 Token 与缓存命中率（`cachedInputTokens / max(inputTokens, cachedInputTokens)`）；新增单元测试 `formats_today_usage_and_cache_hit_rate` 并补充路由注册覆盖断言。
+  - 前端：`frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/components/QuotaSummaryStrip.vue` 在顶部统计条「正常并发」右侧新增 **`今日使用`** 与 **`缓存率`** 双胶囊（≥60% 亮青绿、30–60% 亮蓝），悬停显示今日金额、请求数与完整 Token 构成，点击刷新并每 60 秒自动同步；`frontend/src/App.vue`、`frontend/src/style.css` 在批量「改并发」弹窗新增 **`按付费等级`** 分段模式（多套餐时自动默认选中），按等级展示档位徽章、账号数与独立并发输入框（留空跳过），并发分批调用 `POST api/accounts/limits` 并清晰处理部分失败。
+  - 版本与文档：递增补丁版本至 `0.1.14`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.14.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（67 项单元测试含 `formats_today_usage_and_cache_hit_rate` 与 `GET api/usage/today` 路由注册断言 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证顶部 `今日使用 $143`、`缓存率 75.3%` 与点击刷新；验证点击工具栏「改并发」自动进入「按付费等级」并列出 `Pro 500 / Pro 200 / Pro 100 / Plus` 四个档位，分别设为 `8 / 6 / 3 / 1` 提交后全表对应档位账号的并发小格子与数字全部即时更新、零报错。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `CachedInputTokens / InputTokens` 实际数值展示待推送更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.13`：充值账单地区常用标签可自定义编辑（默认新增「黑充」）+ 并发小格子可视化
 
 - **需求**：让「充值账单地区」的常用快选标签支持用户自定义增删编辑并默认加上「黑充」；将账户行「状态 / 负载」内的并发由纯数字改为最多 8 格的小格子可视化指示器（超出 8 路按比例折算）。

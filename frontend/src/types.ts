@@ -363,6 +363,20 @@ export interface ModelConcurrency {
   schedulableAccounts: number
   cooledAccounts: number
 }
+export interface TodayUsageSummary {
+  available: boolean
+  usd: number
+  requests: number
+  succeeded: number
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cacheHitRate?: number | null
+  timezone: string
+  updatedAt: number
+}
 export interface NormalConcurrencyResponse {
   scopeLabel: string
   normalGroupNames: string[]

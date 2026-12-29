@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
-import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse } from '../types'
+import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse, TodayUsageSummary } from '../types'
 
 const props = defineProps<{
   accounts: Account[]
@@ -23,6 +23,49 @@ const modelConcLoading = ref(false)
 const modelConcError = ref('')
 const modelConcData = ref<NormalConcurrencyResponse | null>(null)
 const modelSearch = ref('')
+const todayUsage = ref<TodayUsageSummary | null>(null)
+const todayUsageLoading = ref(false)
+let todayTimer: ReturnType<typeof setInterval> | null = null
+
+function fmtCompactTok(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
+}
+
+async function loadTodayUsage(refresh = false) {
+  if (todayUsageLoading.value) return
+  todayUsageLoading.value = true
+  try {
+    todayUsage.value = await api.todayUsage(refresh)
+  } catch {
+    // Keep last known reading on transient error
+  } finally {
+    todayUsageLoading.value = false
+  }
+}
+
+const todayUsageTitle = computed(() => {
+  const u = todayUsage.value
+  if (!u || !u.available) return '今日使用额度（来自 CPR 用量统计，点击刷新）'
+  const rate = u.cacheHitRate != null ? `${u.cacheHitRate.toFixed(1)}%` : '—'
+  return [
+    `今日使用（${u.timezone || 'Asia/Shanghai'}）：$${u.usd.toFixed(2)}`,
+    `请求：${u.requests.toLocaleString()} 次（成功 ${u.succeeded.toLocaleString()}）`,
+    `Token：${fmtCompactTok(u.totalTokens)}（输入 ${fmtCompactTok(u.inputTokens)} / 输出 ${fmtCompactTok(u.outputTokens)} / 缓存读取 ${fmtCompactTok(u.cachedTokens)}）`,
+    `缓存命中率：${rate}`,
+    '点击立即刷新今日数据',
+  ].join('\n')
+})
+
+const cacheRateTone = computed(() => {
+  const r = todayUsage.value?.cacheHitRate
+  if (r == null) return ''
+  if (r >= 60) return 'tone-green'
+  if (r >= 30) return 'tone-info'
+  return ''
+})
 
 const TIER_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go'] as const
 const TIER_LABELS: Record<string, string> = {
@@ -388,13 +431,20 @@ function onPointerDown(e: PointerEvent) {
 function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'Escape' && openKey.value) openKey.value = null
 }
+watch(() => props.accounts, () => {
+  void loadTodayUsage(false)
+})
+
 onMounted(() => {
   document.addEventListener('pointerdown', onPointerDown)
   document.addEventListener('keydown', onKeyDown)
+  void loadTodayUsage(false)
+  todayTimer = setInterval(() => void loadTodayUsage(false), 60_000)
 })
 onUnmounted(() => {
   document.removeEventListener('pointerdown', onPointerDown)
   document.removeEventListener('keydown', onKeyDown)
+  if (todayTimer) clearInterval(todayTimer)
 })
 </script>
 
@@ -457,6 +507,29 @@ onUnmounted(() => {
         <span class="qs-label">正常并发</span>
         <strong class="qs-val tabular">{{ stats.normalCap.availableSlots }}/{{ stats.normalCap.totalSlots }}</strong>
         <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
+      </button>
+
+      <button
+        type="button"
+        class="qs-pill qs-toggle tone-info"
+        :disabled="todayUsageLoading"
+        :title="todayUsageTitle"
+        @click="loadTodayUsage(true)"
+      >
+        <span class="qs-label">今日使用</span>
+        <strong class="qs-val tabular">{{ todayUsage?.available ? money(todayUsage.usd) : '—' }}</strong>
+      </button>
+
+      <button
+        type="button"
+        class="qs-pill qs-toggle"
+        :class="cacheRateTone"
+        :disabled="todayUsageLoading"
+        :title="todayUsageTitle"
+        @click="loadTodayUsage(true)"
+      >
+        <span class="qs-label">缓存率</span>
+        <strong class="qs-val tabular">{{ todayUsage?.cacheHitRate != null ? `${todayUsage.cacheHitRate.toFixed(1)}%` : '—' }}</strong>
       </button>
 
       <span v-if="stats.paid.recovering > 0" class="qs-pill tone-info" title="处于降智复活观察期的账户数">

@@ -1134,8 +1134,9 @@ async function refreshAccountToken(a: Account) {
 const limitsOpen = ref(false)
 const limitsSingleAccount = ref<Account | null>(null)
 const limitsScope = ref<'selected' | 'filtered'>('filtered')
-const limitsConcurrencyMode = ref<'keep' | 'set' | 'clear'>('set')
+const limitsConcurrencyMode = ref<'keep' | 'set' | 'by_tier' | 'clear'>('set')
 const limitsConcurrencyValue = ref('5')
+const limitsTierConcurrency = ref<Record<string, string>>({})
 const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRpmValue = ref('')
 const limitsRegionMode = ref<'keep' | 'set' | 'clear'>('keep')
@@ -1148,6 +1149,30 @@ const limitsTargetRows = computed(() => {
   if (limitsScope.value === 'selected' && selectedAccounts.value.length) return selectedAccounts.value
   return filtered.value
 })
+const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go', 'free', 'unknown'] as const
+const limitsTierBreakdown = computed(() => {
+  const map = new Map<string, Account[]>()
+  for (const a of limitsTargetRows.value) {
+    const k = normalizeTierKey(a.planType) || 'unknown'
+    const arr = map.get(k) || []
+    arr.push(a)
+    map.set(k, arr)
+  }
+  return TIER_LIMIT_ORDER
+    .filter(k => map.has(k))
+    .map(k => ({ tier: k, label: k === 'unknown' ? '其他' : planDisplayName(k), accounts: map.get(k)! }))
+})
+function seedTierConcurrency(rows: Account[]) {
+  const next: Record<string, string> = {}
+  for (const a of rows) {
+    const k = normalizeTierKey(a.planType) || 'unknown'
+    if (next[k] === undefined) {
+      const cur = a.concurrencyLimit ?? a.capacityTotal
+      next[k] = cur != null && cur > 0 ? String(cur) : ''
+    }
+  }
+  limitsTierConcurrency.value = next
+}
 function openLimitsDialog(single?: Account) {
   limitsError.value = ''
   if (single) {
@@ -1163,7 +1188,9 @@ function openLimitsDialog(single?: Account) {
   } else {
     limitsSingleAccount.value = null
     limitsScope.value = selectedAccounts.value.length ? 'selected' : 'filtered'
-    limitsConcurrencyMode.value = 'set'
+    const rows = limitsTargetRows.value
+    seedTierConcurrency(rows)
+    limitsConcurrencyMode.value = limitsTierBreakdown.value.length > 1 ? 'by_tier' : 'set'
     const sample = (selectedAccounts.value[0] ?? filtered.value[0])
     limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
@@ -1186,33 +1213,50 @@ async function submitLimits() {
     limitsError.value = '请至少修改并发上限、RPM 上限、充值地区或出口代理中的一项。'
     return
   }
-  const hasCprPatch = limitsConcurrencyMode.value !== 'keep' || limitsRpmMode.value !== 'keep' || limitsProxyMode.value !== 'keep'
-  const payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null } = {
-    accountIds: rows.map(a => a.id),
-  }
+  const tierValues = new Map<string, number>()
   const parts: string[] = []
+  let fixedConcurrency: number | null | undefined
   if (limitsConcurrencyMode.value === 'set') {
     const n = Number(limitsConcurrencyValue.value.trim())
     if (!Number.isInteger(n) || n < 1 || n > 100000) {
       limitsError.value = '并发上限须为大于 0 的整数（例如 3、5、10）。'
       return
     }
-    payload.concurrencyLimit = n
+    fixedConcurrency = n
     parts.push(`并发上限设为 ${n}`)
+  } else if (limitsConcurrencyMode.value === 'by_tier') {
+    const tierSummary: string[] = []
+    for (const tb of limitsTierBreakdown.value) {
+      const raw = (limitsTierConcurrency.value[tb.tier] ?? '').trim()
+      if (!raw) continue
+      const n = Number(raw)
+      if (!Number.isInteger(n) || n < 1 || n > 100000) {
+        limitsError.value = `「${tb.label}」的并发上限须为大于 0 的整数。`
+        return
+      }
+      tierValues.set(tb.tier, n)
+      tierSummary.push(`${tb.label}=${n}`)
+    }
+    if (!tierValues.size && limitsRpmMode.value === 'keep' && limitsRegionMode.value === 'keep' && limitsProxyMode.value === 'keep') {
+      limitsError.value = '请至少填写一个付费等级的并发上限（留空的等级保持不变）。'
+      return
+    }
+    if (tierSummary.length) parts.push(`按等级设并发（${tierSummary.join('，')}）`)
   } else if (limitsConcurrencyMode.value === 'clear') {
-    payload.concurrencyLimit = null
+    fixedConcurrency = null
     parts.push('并发上限恢复全局默认')
   }
+  let rpmPatch: number | null | undefined
   if (limitsRpmMode.value === 'set') {
     const n = Number(limitsRpmValue.value.trim())
     if (!Number.isInteger(n) || n < 0 || n > 1000000) {
       limitsError.value = 'RPM 上限须为大于等于 0 的整数（0 表示不限）。'
       return
     }
-    payload.rpmLimit = n
+    rpmPatch = n
     parts.push(n === 0 ? 'RPM 上限设为不限' : `RPM 上限设为 ${n}`)
   } else if (limitsRpmMode.value === 'clear') {
-    payload.rpmLimit = null
+    rpmPatch = null
     parts.push('RPM 上限恢复全局默认')
   }
   let nextRegion: string | null | undefined
@@ -1228,36 +1272,32 @@ async function submitLimits() {
     nextRegion = null
     parts.push('已清空手动充值地区')
   }
+  let proxyPatch: string | undefined
   if (limitsProxyMode.value === 'set') {
     if (!limitsProxyId.value) {
       limitsError.value = '请选择要绑定的出口代理。'
       return
     }
-    payload.outboundProxyId = limitsProxyId.value
+    proxyPatch = limitsProxyId.value
     const p = allProxies.value.find(item => item.id === limitsProxyId.value)
     parts.push(`出口代理设为 ${p?.name || limitsProxyId.value}`)
   } else if (limitsProxyMode.value === 'direct') {
-    payload.outboundProxyId = ''
+    proxyPatch = ''
     parts.push('出口代理改为直连')
   }
   await action(async () => {
-    let updatedCount = rows.length
-    if (hasCprPatch) {
-      const res = await api.updateAccountsLimits(payload)
-      updatedCount = res.updatedIds.length
-      const updatedSet = new Set(res.updatedIds)
-      const nextProxy = payload.outboundProxyId ? allProxies.value.find(p => p.id === payload.outboundProxyId) : undefined
+    const applyLocalCprPatch = (ids: string[], concVal: number | null | undefined) => {
+      const updatedSet = new Set(ids)
+      const nextProxy = proxyPatch ? allProxies.value.find(p => p.id === proxyPatch) : undefined
       for (const acct of accounts.value) {
         if (!updatedSet.has(acct.id)) continue
-        if (payload.concurrencyLimit !== undefined) {
-          acct.concurrencyLimit = payload.concurrencyLimit
-          if (payload.concurrencyLimit !== null) acct.capacityTotal = payload.concurrencyLimit
+        if (concVal !== undefined) {
+          acct.concurrencyLimit = concVal
+          if (concVal !== null) acct.capacityTotal = concVal
         }
-        if (payload.rpmLimit !== undefined) {
-          acct.rpmLimit = payload.rpmLimit
-        }
-        if (payload.outboundProxyId !== undefined) {
-          if (!payload.outboundProxyId) {
+        if (rpmPatch !== undefined) acct.rpmLimit = rpmPatch
+        if (proxyPatch !== undefined) {
+          if (!proxyPatch) {
             acct.outboundProxyId = null
             acct.outboundProxyName = null
             acct.outboundProxyEndpoint = null
@@ -1266,7 +1306,7 @@ async function submitLimits() {
             acct.proxyCity = null
             acct.proxyExitIp = null
           } else {
-            acct.outboundProxyId = payload.outboundProxyId
+            acct.outboundProxyId = proxyPatch
             if (nextProxy) {
               acct.outboundProxyName = nextProxy.name
               acct.outboundProxyEndpoint = nextProxy.endpoint
@@ -1278,6 +1318,54 @@ async function submitLimits() {
           }
         }
       }
+    }
+
+    let updatedCount = 0
+    const failedNotes: string[] = []
+    if (limitsConcurrencyMode.value === 'by_tier') {
+      const groupsByConc = new Map<string, { label: string; conc: number | undefined; ids: string[] }>()
+      for (const a of rows) {
+        const tier = normalizeTierKey(a.planType) || 'unknown'
+        const conc = tierValues.get(tier)
+        if (conc === undefined && rpmPatch === undefined && proxyPatch === undefined) continue
+        const key = conc === undefined ? '__no_conc__' : `c:${conc}`
+        const g = groupsByConc.get(key) || { label: conc === undefined ? '其他限制' : `并发=${conc}`, conc, ids: [] }
+        g.ids.push(a.id)
+        groupsByConc.set(key, g)
+      }
+      const batches = Array.from(groupsByConc.values())
+      const settled = await Promise.allSettled(batches.map(async b => {
+        const res = await api.updateAccountsLimits({
+          accountIds: b.ids,
+          ...(b.conc !== undefined ? { concurrencyLimit: b.conc } : {}),
+          ...(rpmPatch !== undefined ? { rpmLimit: rpmPatch } : {}),
+          ...(proxyPatch !== undefined ? { outboundProxyId: proxyPatch } : {}),
+        })
+        return { batch: b, updatedIds: res.updatedIds }
+      }))
+      for (let i = 0; i < settled.length; i++) {
+        const r = settled[i]!
+        if (r.status === 'fulfilled') {
+          updatedCount += r.value.updatedIds.length
+          applyLocalCprPatch(r.value.updatedIds, r.value.batch.conc)
+        } else {
+          failedNotes.push(`${batches[i]!.label}（${(r.reason as Error)?.message || '失败'}）`)
+        }
+      }
+      if (failedNotes.length && updatedCount === 0) {
+        throw new Error(`修改失败：${failedNotes.join('；')}`)
+      }
+    } else if (fixedConcurrency !== undefined || rpmPatch !== undefined || proxyPatch !== undefined) {
+      const res = await api.updateAccountsLimits({
+        accountIds: rows.map(a => a.id),
+        ...(fixedConcurrency !== undefined ? { concurrencyLimit: fixedConcurrency } : {}),
+        ...(rpmPatch !== undefined ? { rpmLimit: rpmPatch } : {}),
+        ...(proxyPatch !== undefined ? { outboundProxyId: proxyPatch } : {}),
+      })
+      updatedCount = res.updatedIds.length
+      applyLocalCprPatch(res.updatedIds, fixedConcurrency)
+    } else {
+      updatedCount = rows.length
     }
     if (nextRegion !== undefined) {
       const regRes = await api.setRegions(rows.map(a => a.id), nextRegion)
@@ -1291,8 +1379,13 @@ async function submitLimits() {
         }
       }
     }
+    if (failedNotes.length) {
+      error.value = `部分分组修改失败：${failedNotes.join('；')}`
+      notice.value = `已部分更新 ${updatedCount} 个账户的${parts.join('、')}。`
+      return
+    }
     limitsOpen.value = false
-    if (payload.concurrencyLimit === null || payload.rpmLimit === null) {
+    if (fixedConcurrency === null || rpmPatch === null) {
       void loadAccounts('verify')
     }
     const label = limitsSingleAccount.value
@@ -1935,9 +2028,20 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <div class="limits-seg" role="radiogroup" aria-label="并发上限操作">
             <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='keep' }" @click="limitsConcurrencyMode='keep'">不修改</button>
             <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='set' }" @click="limitsConcurrencyMode='set'">设为固定值</button>
+            <button v-if="!limitsSingleAccount" type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='by_tier' }" @click="limitsConcurrencyMode='by_tier'; seedTierConcurrency(limitsTargetRows)">按付费等级</button>
             <button type="button" class="limits-seg-btn" :class="{ active: limitsConcurrencyMode==='clear' }" @click="limitsConcurrencyMode='clear'">恢复全局默认</button>
           </div>
           <ZInput v-if="limitsConcurrencyMode==='set'" v-model="limitsConcurrencyValue" type="number" min="1" placeholder="输入正整数，例如 3、5、10" aria-label="并发上限数值" />
+          <div v-else-if="limitsConcurrencyMode==='by_tier'" class="tier-limits-grid">
+            <div v-for="tb in limitsTierBreakdown" :key="tb.tier" class="tier-limit-row">
+              <div class="tier-limit-meta">
+                <span class="pill sm plan-pill" :class="planTierClass(tb.tier)" :style="planStyle(tb.tier)">{{ tb.label }}</span>
+                <small class="tabular">{{ tb.accounts.length }} 个</small>
+              </div>
+              <ZInput v-model="limitsTierConcurrency[tb.tier]" type="number" min="1" placeholder="留空不改" :aria-label="`${tb.label} 并发上限`" />
+            </div>
+            <p class="help tier-limit-hint">为各付费等级分别填写并发上限（如 Plus 填 1、Pro 200 填 4、Pro 500 填 8），留空的等级保持原值不改。</p>
+          </div>
           <p v-if="limitsConcurrencyMode==='clear'" class="help">清除单账户覆盖，改回跟随 CPR 系统设置中的默认并发上限。</p>
         </div>
 

@@ -74,6 +74,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/passive/reset"),
         ("GET", "api/accounts"),
         ("GET", "api/concurrency/models"),
+        ("GET", "api/usage/today"),
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
         ("POST", "api/accounts/update"),
@@ -146,6 +147,7 @@ struct Runtime {
     passive: Arc<passive::Monitor>,
     metrics: Arc<metrics::RuntimeMetrics>,
     model_catalog: Arc<std::sync::Mutex<ModelCatalogCache>>,
+    today_usage_cache: Arc<std::sync::Mutex<Option<(u64, Value)>>>,
 }
 
 fn query(request: &ManagementRequest, key: &str) -> String {
@@ -279,6 +281,45 @@ async fn handle(
             &account_models_map,
             now_ms,
         ));
+    }
+    if route == ("GET", "api/usage/today") {
+        let force_refresh = matches!(
+            query(&call.request, "refresh").as_str(),
+            "1" | "true" | "yes"
+        );
+        let now_ms = host::now();
+        const TODAY_USAGE_TTL_MS: u64 = 15_000;
+        if !force_refresh
+            && let Some((ts, cached)) = runtime.today_usage_cache.lock().unwrap().as_ref()
+            && now_ms.saturating_sub(*ts) < TODAY_USAGE_TTL_MS
+        {
+            return Ok(cached.clone());
+        }
+        let timezone = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.wecom.digest_timezone.clone()
+        };
+        let tz: chrono_tz::Tz = timezone.parse().unwrap_or(chrono_tz::Asia::Shanghai);
+        let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms as i64)
+            .unwrap_or_else(chrono::Utc::now)
+            .with_timezone(&tz);
+        let today_date = dt.date_naive();
+        let start_ms = today_date
+            .and_hms_opt(0, 0, 0)
+            .and_then(
+                |naive| match chrono::TimeZone::from_local_datetime(&tz, &naive) {
+                    chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => {
+                        Some(t.timestamp_millis())
+                    }
+                    chrono::LocalResult::None => None,
+                },
+            )
+            .unwrap_or(now_ms as i64);
+        let stats = query_global_usage(h, start_ms, now_ms as i64).await;
+        let payload = format_today_usage_payload(&stats, &timezone, now_ms);
+        *runtime.today_usage_cache.lock().unwrap() = Some((now_ms, payload.clone()));
+        return Ok(payload);
     }
     if route == ("POST", "api/accounts/refresh") {
         let body: Value = if call.payload.is_empty() {
@@ -1021,6 +1062,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         passive: passive.clone(),
         metrics,
         model_catalog: Arc::default(),
+        today_usage_cache: Arc::default(),
     });
     let background = manager.clone();
     let shutdown = manager.clone();
@@ -1351,6 +1393,100 @@ fn compute_normal_concurrency(
     })
 }
 
+async fn query_global_usage(
+    host: &HostClient,
+    start_ms: i64,
+    end_ms: i64,
+) -> lifecycle::AccountUsageWindow {
+    use gateway_plugin_sdk::call::services::usage::{
+        QueryUsageStatistics, UsageGrouping, UsageMetric, UsageReadFilter, UsageReadItem,
+        UsageRecordFilter,
+    };
+    let mut stats = lifecycle::AccountUsageWindow::default();
+    if end_ms <= start_ms {
+        stats.available = true;
+        return stats;
+    }
+    let query = QueryUsageStatistics {
+        filter: UsageReadFilter {
+            records: UsageRecordFilter {
+                start_ms,
+                end_ms,
+                provider: None,
+                model: None,
+                account_ref: None,
+                client_key_ref: None,
+            },
+            routing_group_ref: None,
+        },
+        group_by: UsageGrouping::Model,
+        batch_size: Some(1),
+    };
+    let Ok(mut reader) = host.query_usage_statistics(query).await else {
+        return stats;
+    };
+    if let Ok(Some(batch)) = reader.next_batch().await {
+        for item in batch.items {
+            if let UsageReadItem::Statistics(row) = item
+                && row.group.is_none()
+            {
+                let m = &row.metrics;
+                let get = |k: UsageMetric| m.values.get(&k).map_or(0, |c| c.get());
+                stats.available = true;
+                stats.requests = get(UsageMetric::RequestCount);
+                stats.succeeded = get(UsageMetric::SuccessCount);
+                stats.failed = get(UsageMetric::FailureCount);
+                stats.cancelled = get(UsageMetric::CancelledCount);
+                stats.incomplete = get(UsageMetric::IncompleteCount);
+                stats.input_tokens = get(UsageMetric::InputTokens);
+                stats.output_tokens = get(UsageMetric::OutputTokens);
+                stats.cached_tokens = get(UsageMetric::CachedInputTokens);
+                stats.cache_write_tokens = get(UsageMetric::CacheWriteInputTokens);
+                let total = get(UsageMetric::TotalTokens);
+                stats.total_tokens = if total > 0 {
+                    total
+                } else {
+                    stats.input_tokens.saturating_add(stats.output_tokens)
+                };
+                stats.usd = m
+                    .costs
+                    .iter()
+                    .filter(|c| c.currency.eq_ignore_ascii_case("USD"))
+                    .filter_map(|c| c.amount.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .sum::<f64>()
+                    .max(0.0);
+                break;
+            }
+        }
+    }
+    let _ = reader.close().await;
+    stats
+}
+
+fn format_today_usage_payload(
+    stats: &lifecycle::AccountUsageWindow,
+    timezone: &str,
+    now_ms: u64,
+) -> Value {
+    let denom = stats.input_tokens.max(stats.cached_tokens);
+    let cache_hit_rate = (denom > 0).then(|| (stats.cached_tokens as f64) * 100.0 / (denom as f64));
+    json!({
+        "available": stats.available,
+        "usd": stats.usd,
+        "requests": stats.requests,
+        "succeeded": stats.succeeded,
+        "inputTokens": stats.input_tokens,
+        "outputTokens": stats.output_tokens,
+        "cachedTokens": stats.cached_tokens,
+        "cacheWriteTokens": stats.cache_write_tokens,
+        "totalTokens": stats.total_tokens,
+        "cacheHitRate": cache_hit_rate,
+        "timezone": timezone,
+        "updatedAt": now_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,6 +1503,7 @@ mod tests {
             ("GET", "api/bootstrap"),
             ("GET", "api/accounts"),
             ("GET", "api/concurrency/models"),
+            ("GET", "api/usage/today"),
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),
@@ -1475,5 +1612,27 @@ mod tests {
         let pro = models.iter().find(|m| m["model"] == "gpt-5.4-pro").unwrap();
         assert_eq!(pro["availableSlots"], 0);
         assert_eq!(pro["cooledAccounts"], 1);
+    }
+
+    #[test]
+    fn formats_today_usage_and_cache_hit_rate() {
+        let stats = lifecycle::AccountUsageWindow {
+            available: true,
+            usd: 142.85,
+            input_tokens: 1_000_000,
+            output_tokens: 200_000,
+            cached_tokens: 742_000,
+            cache_write_tokens: 10_000,
+            total_tokens: 1_200_000,
+            requests: 520,
+            succeeded: 515,
+            failed: 5,
+            cancelled: 0,
+            incomplete: 0,
+        };
+        let payload = format_today_usage_payload(&stats, "Asia/Shanghai", 12345);
+        assert_eq!(payload["available"], true);
+        assert!((payload["usd"].as_f64().unwrap() - 142.85).abs() < 1e-6);
+        assert!((payload["cacheHitRate"].as_f64().unwrap() - 74.2).abs() < 1e-6);
     }
 }
