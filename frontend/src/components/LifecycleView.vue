@@ -21,10 +21,11 @@ import type {
   ProbeBar,
 } from '../types'
 
-const props = defineProps<{ focusAccountId?: string | null }>()
+const props = defineProps<{ focusAccountId?: string | null; regionPresets?: string[] }>()
 const emit = defineEmits<{ error: [message: string]; notice: [message: string]; migrated: []; clearFocus: [] }>()
 
-const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大'] as const
+const DEFAULT_REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大', '黑充'] as const
+const effectiveRegionPresets = computed(() => props.regionPresets?.length ? props.regionPresets : [...DEFAULT_REGION_PRESETS])
 const PLAN_OPTIONS = [
   { value: 'free', label: 'Free' },
   { value: 'go', label: 'Go' },
@@ -869,7 +870,7 @@ onMounted(load)
               <div class="field span-all">
                 <span class="field-label">充值地区</span>
                 <div class="chip-row">
-                  <button v-for="r in REGION_PRESETS" :key="r" type="button" class="quick-chip" :class="{ active: cycleRegion === r }" @click="cycleRegion = cycleRegion === r ? '' : r">{{ r }}</button>
+                  <button v-for="r in effectiveRegionPresets" :key="r" type="button" class="quick-chip" :class="{ active: cycleRegion === r }" @click="cycleRegion = cycleRegion === r ? '' : r">{{ r }}</button>
                   <input v-model="cycleRegion" class="control chip-input" placeholder="自定义地区（1-20字）" maxlength="20">
                 </div>
               </div>

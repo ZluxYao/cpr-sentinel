@@ -1,5 +1,18 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.13`：充值账单地区常用标签可自定义编辑（默认新增「黑充」）+ 并发小格子可视化
+
+- **需求**：让「充值账单地区」的常用快选标签支持用户自定义增删编辑并默认加上「黑充」；将账户行「状态 / 负载」内的并发由纯数字改为最多 8 格的小格子可视化指示器（超出 8 路按比例折算）。
+- **改动**：
+  - 后端：`backend/src/domain.rs` 在 `Config` 新增 `region_presets`（默认 `美区 / 菲区 / 智利 / 埃及 / 土区 / 印度 / 巴西 / 尼日利亚 / 加拿大 / 黑充`），并在 `Config::validate()` 校验最多 30 个、单标签 1–20 字符且去重，随插件配置与全量快照持久化。
+  - 前端：`frontend/src/types.ts`、`frontend/src/App.vue`、`frontend/src/components/LifecycleView.vue`、`frontend/src/style.css`：将静态预设升级为响应 `config.regionPresets` 的可编辑标签组；在单号「账户设置」与批量「改并发」弹窗的「充值账单地区」右侧新增「编辑标签 / 完成编辑」行内管理（支持逐项点 `×` 删除、回车/点击添加新标签、一键恢复默认），输入未收录标签时自动提供「+ 存为标签」快捷按钮，并同步透传至「生命周期」充值周期表单；同时将「状态 / 负载」的并发指标升级为最多 8 格小格子（`<=8` 每格=1 并发，`>8` 固定 8 格等比点亮，按空闲/正常青绿/≥75%琥珀/满载红变色）+ 紧凑 `used/total`。
+  - 版本与文档：递增补丁版本至 `0.1.13`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.13.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（66 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证默认显示含「黑充」的 10 个常用标签、编辑标签增删/存为标签/恢复默认，以及主表并发小格子（`2/5` 5 格亮 2 绿、`0/10` 8 格全灰、`4/4` 4 格全红、`3/10` 8 格按比例亮 2 绿）无溢出与零控制台报错。
+- **未验证项 / 限制**：真实 CPR 宿主机线上重启后 `config.regionPresets` 持久化读回待推送更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.12`：正常分组各模型可用并发、账单地区与代理 IP 地区双展示、新增「加拿大」预设与 README 截图
 
 - **需求**：在面板显示正常分组可用并发及每个模型的可用并发；账户列表同时区分显示「账单地区」与「代理 IP 地区」；充值地区快选新增「加拿大」；在 `README.md` 补充模拟数据界面预览截图。

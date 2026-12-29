@@ -548,6 +548,16 @@
 .lm-row b { font-weight: 600; color: var(--label-2); }
 .lm-row.tone-active b { color: var(--tint, #2563eb); }
 .lm-row.tone-danger b { color: #dc2626; }
+.lm-conc-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; white-space: nowrap; max-width: 98px; margin-bottom: 1px; }
+.lm-cells { display: inline-flex; align-items: center; gap: 2px; flex: 1; min-width: 0; max-width: 62px; }
+.lm-cells i { flex: 1; height: 7px; min-width: 4px; max-width: 11px; border-radius: 2px; background: rgba(128, 128, 136, 0.22); transition: background-color 0.15s ease; }
+.lm-conc-row b { font-weight: 600; font-size: 11px; color: var(--label-3); }
+.lm-conc-row.tone-ok .lm-cells i.lit { background: #10b981; }
+.lm-conc-row.tone-ok b { color: #059669; }
+.lm-conc-row.tone-warn .lm-cells i.lit { background: #f59e0b; }
+.lm-conc-row.tone-warn b { color: #d97706; }
+.lm-conc-row.tone-full .lm-cells i.lit { background: #ef4444; }
+.lm-conc-row.tone-full b { color: #dc2626; }
 .account-table .row-actions { gap: 4px; }
 .limits-dlg { display: flex; flex-direction: column; gap: 14px; }
 .limits-scope, .limits-seg {
@@ -694,6 +704,14 @@
 }
 .acct-group-chip:hover { border-color: var(--tint, #2563eb); color: var(--label); }
 .acct-group-chip.active { background: var(--accent-tint, rgba(37, 99, 235, 0.12)); border-color: var(--tint, #2563eb); color: var(--accent-text, #1d4ed8); font-weight: 600; }
+.acct-group-chip.is-editing { display: inline-flex; align-items: center; gap: 4px; padding-right: 5px; cursor: default; background: var(--surface-fill); }
+.chip-del { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: none; border-radius: 999px; background: transparent; color: var(--label-3); font-size: 13px; line-height: 1; cursor: pointer; }
+.chip-del:hover { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.limits-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.link-mini { padding: 0; border: none; background: transparent; color: var(--accent, #2563eb); font-size: 12px; font-weight: 500; cursor: pointer; }
+.link-mini:hover { text-decoration: underline; }
+.preset-edit-row, .region-input-row { display: flex; align-items: center; gap: 6px; }
+.preset-edit-row > :first-child, .region-input-row > :first-child { flex: 1; min-width: 0; }
 @media(max-width: 760px) {
   .paid-quick-bar { margin-left: 0; border-radius: 12px; width: 100%; padding: 6px 8px; gap: 4px; }
   .acct-set-grid3 { grid-template-columns: minmax(0, 1fr); }

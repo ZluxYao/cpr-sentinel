@@ -188,6 +188,27 @@ pub struct Config {
     /// Enterprise WeChat (WeCom) webhook notifications and scheduled digests.
     #[serde(default)]
     pub wecom: crate::wecom::WeComConfig,
+    /// User-editable quick-pick billing region / recharge source presets.
+    #[serde(default = "default_region_presets")]
+    pub region_presets: Vec<String>,
+}
+
+pub fn default_region_presets() -> Vec<String> {
+    [
+        "美区",
+        "菲区",
+        "智利",
+        "埃及",
+        "土区",
+        "印度",
+        "巴西",
+        "尼日利亚",
+        "加拿大",
+        "黑充",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 // Retain the flat configuration wire format used by existing backups and reports.
 impl std::ops::Deref for Config {
@@ -468,6 +489,7 @@ impl Default for Config {
             naming: crate::naming::NamingConfig::default(),
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
             wecom: crate::wecom::WeComConfig::default(),
+            region_presets: default_region_presets(),
         }
     }
 }
@@ -671,6 +693,19 @@ impl Config {
         self.naming.validate()?;
         self.quota_estimate.validate()?;
         self.wecom.validate()?;
+        if self.region_presets.len() > 30 {
+            return Err("常用账单地区预设不能超过 30 个".into());
+        }
+        let mut seen_regions = std::collections::BTreeSet::new();
+        for r in &self.region_presets {
+            let t = r.trim();
+            if t.is_empty() || t.chars().count() > 20 || t.chars().any(char::is_control) {
+                return Err("常用账单地区预设长度须为 1 至 20 字符".into());
+            }
+            if !seen_regions.insert(t.to_owned()) {
+                return Err(format!("常用账单地区预设重复：{t}"));
+            }
+        }
         if self
             .temperature
             .is_some_and(|v| !v.is_finite() || !(0.0..=2.0).contains(&v))

@@ -243,7 +243,52 @@ function showLastHit() {
   hitOpen.value = true
 }
 const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), regionFilter = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
-const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大'] as const
+const DEFAULT_REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大', '黑充'] as const
+const regionPresets = computed<string[]>(() => {
+  const saved = config.value?.regionPresets
+  return Array.isArray(saved) && saved.length ? saved : [...DEFAULT_REGION_PRESETS]
+})
+const editingRegionPresets = ref(false)
+const newRegionPreset = ref('')
+const savingRegionPresets = ref(false)
+
+async function persistRegionPresets(nextList: string[]) {
+  if (!config.value) return
+  const clean = Array.from(new Set(nextList.map(s => s.trim()).filter(Boolean))).slice(0, 30)
+  savingRegionPresets.value = true
+  try {
+    const r = await api.save({ ...config.value, regionPresets: clean }, revision.value)
+    config.value = r.config
+    revision.value = r.revision
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    savingRegionPresets.value = false
+  }
+}
+
+async function addRegionPreset(raw?: string) {
+  const val = (raw ?? newRegionPreset.value).trim()
+  if (!val) return
+  if (val.length > 20) {
+    error.value = '地区标签不能超过 20 个字符'
+    return
+  }
+  if (regionPresets.value.includes(val)) {
+    newRegionPreset.value = ''
+    return
+  }
+  await persistRegionPresets([...regionPresets.value, val])
+  if (raw === undefined) newRegionPreset.value = ''
+}
+
+async function removeRegionPreset(label: string) {
+  await persistRegionPresets(regionPresets.value.filter(r => r !== label))
+}
+
+async function resetRegionPresets() {
+  await persistRegionPresets([...DEFAULT_REGION_PRESETS])
+}
 const CURRENCY_REGION_MAP: Record<string, string> = {
   USD: '美区', PHP: '菲区', CLP: '智利', EGP: '埃及', TRY: '土区',
   INR: '印度', BRL: '巴西', NGN: '尼日利亚', ARS: '阿根廷', KZT: '哈萨克斯坦',
@@ -318,7 +363,7 @@ const regionOptions = computed(() => {
     else unset++
   }
   const presetIdx = (r: string) => {
-    const i = (REGION_PRESETS as readonly string[]).indexOf(r)
+    const i = regionPresets.value.indexOf(r)
     return i >= 0 ? i : 999
   }
   const sorted = [...counts.keys()].sort((a, b) => presetIdx(a) - presetIdx(b) || a.localeCompare(b, 'zh-CN'))
@@ -1008,6 +1053,18 @@ function effectiveConcurrencyTotal(a: Account): number | null {
   const total = a.capacityTotal ?? a.concurrencyLimit ?? null
   return total != null && total > 0 ? total : null
 }
+function concurrencyCells(a: Account): { segs: number; lit: number; tone: 'idle' | 'ok' | 'warn' | 'full'; label: string } {
+  const used = Math.max(0, a.capacityUsed ?? 0)
+  const total = effectiveConcurrencyTotal(a)
+  if (total == null || total <= 0) {
+    return { segs: 0, lit: 0, tone: used > 0 ? 'ok' : 'idle', label: `${used}/∞` }
+  }
+  const segs = Math.min(8, total)
+  const lit = used <= 0 ? 0 : Math.min(segs, Math.max(1, Math.round((used / total) * segs)))
+  const ratio = used / total
+  const tone: 'idle' | 'ok' | 'warn' | 'full' = used <= 0 ? 'idle' : ratio >= 1 ? 'full' : ratio >= 0.75 ? 'warn' : 'ok'
+  return { segs, lit, tone, label: `${used}/${total}` }
+}
 function concurrencyTone(a: Account): string {
   const used = a.capacityUsed ?? 0
   const total = effectiveConcurrencyTotal(a)
@@ -1695,7 +1752,13 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <div class="status-load-cell" :title="loadTooltip(row)">
               <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
               <button type="button" class="load-metrics load-metrics-btn tabular" :aria-label="`修改 ${row.email || row.name} 的并发和 RPM 上限`" @click.stop="openLimitsDialog(row)">
-                <span class="lm-row" :class="concurrencyTone(row)"><span class="lm-k">并发</span><b>{{ row.capacityUsed ?? 0 }}/{{ effectiveConcurrencyTotal(row) ?? '∞' }}</b></span>
+                <span class="lm-conc-row" :class="`tone-${concurrencyCells(row).tone}`">
+                  <span v-if="concurrencyCells(row).segs > 0" class="lm-cells" aria-hidden="true">
+                    <i v-for="idx in concurrencyCells(row).segs" :key="idx" :class="{ lit: idx <= concurrencyCells(row).lit }" />
+                  </span>
+                  <span v-else class="lm-k">并发</span>
+                  <b>{{ concurrencyCells(row).label }}</b>
+                </span>
                 <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
                 <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
               </button>
@@ -1751,7 +1814,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       </section>
     </div>
 
-    <LifecycleView v-else-if="tab==='lifecycle'" key="lifecycle" :focus-account-id="focusLifecycleId" @clear-focus="focusLifecycleId=null" @error="error=$event" @notice="notice=$event" @migrated="loadConfig(); loadAccounts(); loadHealth()" />
+    <LifecycleView v-else-if="tab==='lifecycle'" key="lifecycle" :focus-account-id="focusLifecycleId" :region-presets="regionPresets" @clear-focus="focusLifecycleId=null" @error="error=$event" @notice="notice=$event" @migrated="loadConfig(); loadAccounts(); loadHealth()" />
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
@@ -1897,17 +1960,39 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <button type="button" class="limits-seg-btn" :class="{ active: limitsRegionMode==='clear' }" @click="limitsRegionMode='clear'">清空手动地区</button>
           </div>
           <template v-if="limitsRegionMode==='set'">
-            <div class="acct-group-chips">
-              <button
-                v-for="r in REGION_PRESETS"
-                :key="r"
-                type="button"
-                class="acct-group-chip"
-                :class="{ active: limitsRegionValue.trim() === r }"
-                @click="limitsRegionValue = limitsRegionValue.trim() === r ? '' : r"
-              >{{ r }}</button>
+            <div class="limits-label-row">
+              <span class="help" style="margin:0">点选常用标签或自定义输入</span>
+              <button type="button" class="link-mini" @click="editingRegionPresets = !editingRegionPresets">{{ editingRegionPresets ? '完成编辑' : '编辑标签' }}</button>
             </div>
-            <ZInput v-model="limitsRegionValue" placeholder="点选上方常用地区或直接输入，如：哈萨克斯坦" aria-label="批量充值地区" />
+            <div class="acct-group-chips">
+              <template v-for="r in regionPresets" :key="r">
+                <span v-if="editingRegionPresets" class="acct-group-chip is-editing">
+                  <span>{{ r }}</span>
+                  <button type="button" class="chip-del" :disabled="savingRegionPresets" :aria-label="`删除 ${r}`" @click="removeRegionPreset(r)">×</button>
+                </span>
+                <button
+                  v-else
+                  type="button"
+                  class="acct-group-chip"
+                  :class="{ active: limitsRegionValue.trim() === r }"
+                  @click="limitsRegionValue = limitsRegionValue.trim() === r ? '' : r"
+                >{{ r }}</button>
+              </template>
+            </div>
+            <div v-if="editingRegionPresets" class="preset-edit-row">
+              <ZInput v-model="newRegionPreset" placeholder="输入新标签，如：日区 / 家庭车" maxlength="20" @keydown.enter.prevent="addRegionPreset()" />
+              <ZButton size="small" :disabled="savingRegionPresets || !newRegionPreset.trim()" @click="addRegionPreset()">添加</ZButton>
+              <ZButton size="small" variant="text" :disabled="savingRegionPresets" @click="resetRegionPresets">恢复默认</ZButton>
+            </div>
+            <div class="region-input-row">
+              <ZInput v-model="limitsRegionValue" placeholder="点选上方常用地区或直接输入，如：黑充 / 哈萨克斯坦" aria-label="批量充值地区" />
+              <ZButton
+                v-if="limitsRegionValue.trim() && !regionPresets.includes(limitsRegionValue.trim())"
+                size="small"
+                :disabled="savingRegionPresets"
+                @click="addRegionPreset(limitsRegionValue)"
+              >+ 存为标签</ZButton>
+            </div>
           </template>
           <p v-if="limitsRegionMode==='clear'" class="help">清除手动标记的充值地区，改回按订阅账单币种自动识别。</p>
         </div>
@@ -1966,18 +2051,39 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </div>
         </div>
         <div class="limits-field">
-          <label class="limits-label">充值账单地区</label>
-          <div class="acct-group-chips">
-            <button
-              v-for="r in REGION_PRESETS"
-              :key="r"
-              type="button"
-              class="acct-group-chip"
-              :class="{ active: acctForm.billingRegion.trim() === r }"
-              @click="acctForm.billingRegion = acctForm.billingRegion.trim() === r ? '' : r"
-            >{{ r }}</button>
+          <div class="limits-label-row">
+            <label class="limits-label">充值账单地区</label>
+            <button type="button" class="link-mini" @click="editingRegionPresets = !editingRegionPresets">{{ editingRegionPresets ? '完成编辑' : '编辑标签' }}</button>
           </div>
-          <ZInput v-model="acctForm.billingRegion" placeholder="如：美区 / 菲区 / 土区 / 智利（留空则按账单币种自动识别）" aria-label="充值账单地区" />
+          <div class="acct-group-chips">
+            <template v-for="r in regionPresets" :key="r">
+              <span v-if="editingRegionPresets" class="acct-group-chip is-editing">
+                <span>{{ r }}</span>
+                <button type="button" class="chip-del" :disabled="savingRegionPresets" :aria-label="`删除 ${r}`" @click="removeRegionPreset(r)">×</button>
+              </span>
+              <button
+                v-else
+                type="button"
+                class="acct-group-chip"
+                :class="{ active: acctForm.billingRegion.trim() === r }"
+                @click="acctForm.billingRegion = acctForm.billingRegion.trim() === r ? '' : r"
+              >{{ r }}</button>
+            </template>
+          </div>
+          <div v-if="editingRegionPresets" class="preset-edit-row">
+            <ZInput v-model="newRegionPreset" placeholder="输入新标签，如：日区 / 家庭车" maxlength="20" @keydown.enter.prevent="addRegionPreset()" />
+            <ZButton size="small" :disabled="savingRegionPresets || !newRegionPreset.trim()" @click="addRegionPreset()">添加</ZButton>
+            <ZButton size="small" variant="text" :disabled="savingRegionPresets" @click="resetRegionPresets">恢复默认</ZButton>
+          </div>
+          <div class="region-input-row">
+            <ZInput v-model="acctForm.billingRegion" placeholder="如：美区 / 菲区 / 土区 / 黑充（留空则按账单币种自动识别）" aria-label="充值账单地区" />
+            <ZButton
+              v-if="acctForm.billingRegion.trim() && !regionPresets.includes(acctForm.billingRegion.trim())"
+              size="small"
+              :disabled="savingRegionPresets"
+              @click="addRegionPreset(acctForm.billingRegion)"
+            >+ 存为标签</ZButton>
+          </div>
           <p v-if="healthOf(acctSettingsTarget)?.subscription?.billingCurrency" class="help">
             已从订阅同步账单币种：<b>{{ healthOf(acctSettingsTarget)!.subscription!.billingCurrency }}</b>（自动识别为 {{ regionFromCurrency(healthOf(acctSettingsTarget)!.subscription!.billingCurrency) }}）
           </p>
