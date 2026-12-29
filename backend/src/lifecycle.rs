@@ -68,7 +68,7 @@ pub fn currency_to_region(cur: &str) -> Option<&'static str> {
         "JPY" => Some("日区"),
         "GBP" => Some("英区"),
         "EUR" => Some("欧区"),
-        "CAD" => Some("加区"),
+        "CAD" => Some("加拿大"),
         "SGD" => Some("新加坡"),
         "HKD" => Some("港区"),
         "TWD" => Some("台区"),

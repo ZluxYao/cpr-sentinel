@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.12`：正常分组各模型可用并发、账单地区与代理 IP 地区双展示、新增「加拿大」预设与 README 截图
+
+- **需求**：在面板显示正常分组可用并发及每个模型的可用并发；账户列表同时区分显示「账单地区」与「代理 IP 地区」；充值地区快选新增「加拿大」；在 `README.md` 补充模拟数据界面预览截图。
+- **改动**：
+  - 后端：
+    - `backend/src/domain.rs`、`backend/src/host.rs`：`Account` 补充解析 CPR `/api/admin/accounts` 的 `modelAccess.mode / models` 与 `quota.modelRateLimits`（过滤已过期冷却）；新增 `host::group_models`（`/api/admin/account-groups/models?id=`）与 `host::account_models`（`/api/admin/accounts/models?accountId=`，6s 超时）。
+    - `backend/src/main.rs`：注册并实现完全无锁路由 `GET api/concurrency/models`（10 分钟内存模型目录缓存 + 8 路并发拉取 + `?refresh=1` 强刷），新增 `compute_normal_concurrency()` 聚合正常分组总可用并发、按套餐档位并发与按每个模型可用并发（综合组模型目录、账号目录、黑白名单与单模型限流冷却）；新增单元测试 `computes_normal_group_and_per_model_concurrency` 并更新路由覆盖断言。
+    - `backend/src/lifecycle.rs`：同步 `CAD → 加拿大` 自动币种映射。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/components/QuotaSummaryStrip.vue`：顶部统计条新增「**正常并发 可用/总并发 ▾**」胶囊（0ms 即时计算，按余量自动配色），点击展开「正常分组可用并发」浮层（3 格总览、按套餐档位、按每个模型可用并发进度条 + 冷却号标记 + 关键词筛选与刷新按钮）。
+    - `frontend/src/App.vue`、`frontend/src/components/LifecycleView.vue`、`frontend/src/style.css`：主表「分组 / 地区」列同时展示**充值账单地区**徽章（青/蓝/虚线）与**代理 IP 地区**徽章（国旗代码 / 直连 / 已停用代理提示）；常用充值地区快选新增「**加拿大**」（同步更新 `CAD → 加拿大`）。
+  - 文档与版本：递增补丁版本至 `0.1.12`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.12.md`，拷贝两张模拟数据预览图至 `docs/screenshots/accounts.png` 与 `docs/screenshots/lifecycle.png` 并嵌入 `README.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（66 项单元测试含 `computes_normal_group_and_per_model_concurrency` 与 `GET api/concurrency/models` 路由注册断言 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证了主表每行同时清晰展示账单地区与代理 IP 地区、`账户设置` 显示第 9 个 `加拿大` 快选标签、顶部 `正常并发` 胶囊点击展开 3 格总览 + 套餐档位 + 7 个模型可用并发与冷却标识、输入 `pro` 即时筛选 2 个模型、零控制台报错、零失败请求与零横向溢出；并根据截图复核精简列标题消除省略号截断、将浮层左对齐胶囊。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `/api/admin/account-groups/models` 与 `/api/admin/accounts/models` 汇总耗时及模型覆盖待推送 `v0.1.12` 并更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — 文档更新：重写 `README.md` 并推送 `v0.1.10` / `v0.1.11`
 
 - **需求**：更新项目 `README.md` 对齐当前 `CPR 哨兵`（`v0.1.11`）全部实际功能与仓库链接，并推送 `main` 与 `v0.1.10` / `v0.1.11` 标签触发 GitHub Actions 构建发布。

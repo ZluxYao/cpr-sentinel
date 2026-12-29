@@ -346,6 +346,35 @@ export interface ScheduleState {
 }
 export type ScheduleStates = Record<string, ScheduleState>
 export interface Group { id: string; name: string }
+export interface TierConcurrency {
+  tier: string
+  label: string
+  accounts: number
+  schedulable: number
+  usedSlots: number
+  totalSlots: number
+  availableSlots: number
+}
+export interface ModelConcurrency {
+  model: string
+  availableSlots: number
+  usedSlots: number
+  totalSlots: number
+  schedulableAccounts: number
+  cooledAccounts: number
+}
+export interface NormalConcurrencyResponse {
+  scopeLabel: string
+  normalGroupNames: string[]
+  totalAccounts: number
+  schedulableAccounts: number
+  usedSlots: number
+  totalSlots: number
+  availableSlots: number
+  byTier: TierConcurrency[]
+  models: ModelConcurrency[]
+  updatedAt: number
+}
 export interface OutboundProxy {
   id: string; name: string; endpoint: string; enabled: boolean
   country?: string | null; region?: string | null; city?: string | null; exitIp?: string | null

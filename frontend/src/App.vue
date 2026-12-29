@@ -243,12 +243,32 @@ function showLastHit() {
   hitOpen.value = true
 }
 const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), regionFilter = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
-const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚'] as const
+const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大'] as const
 const CURRENCY_REGION_MAP: Record<string, string> = {
   USD: '美区', PHP: '菲区', CLP: '智利', EGP: '埃及', TRY: '土区',
   INR: '印度', BRL: '巴西', NGN: '尼日利亚', ARS: '阿根廷', KZT: '哈萨克斯坦',
-  JPY: '日区', GBP: '英区', EUR: '欧区', CAD: '加区', SGD: '新加坡',
+  JPY: '日区', GBP: '英区', EUR: '欧区', CAD: '加拿大', SGD: '新加坡',
   HKD: '港区', TWD: '台区', KRW: '韩区', AUD: '澳区', MXN: '墨西哥',
+}
+function proxyIpInfo(a: Account): { label: string; kind: 'proxy' | 'direct' | 'disabled'; title: string } {
+  const linked = a.outboundProxyId ? allProxies.value.find(p => p.id === a.outboundProxyId) : null
+  const cc = (a.proxyCountry || linked?.country || '').trim().toUpperCase()
+  const flag = countryFlag(cc)
+  const name = (a.outboundProxyName || linked?.name || '').trim()
+  const city = (a.proxyCity || linked?.city || a.proxyRegion || linked?.region || '').trim()
+  const ip = (a.proxyExitIp || linked?.exitIp || '').trim()
+  const isDisabled = linked ? !linked.enabled : false
+  if (!a.outboundProxyId && !name && !cc) {
+    return { label: '直连', kind: 'direct', title: '代理 IP：未绑定出口代理（直连）\n点击打开账户设置绑定代理' }
+  }
+  const label = cc ? `${flag ? `${flag} ` : ''}${cc}` : (name.length > 10 ? `${name.slice(0, 10)}…` : name || '代理')
+  const lines = [
+    `出口代理：${name || a.outboundProxyId || '已绑定'}${isDisabled ? '（已停用）' : ''}`,
+    ...(cc || city ? [`代理 IP 地区：${[cc, city].filter(Boolean).join(' · ')}`] : []),
+    ...(ip ? [`出口 IP：${ip}`] : []),
+    '点击打开账户设置切换代理',
+  ]
+  return { label, kind: isDisabled ? 'disabled' : 'proxy', title: lines.join('\n') }
 }
 function regionFromCurrency(code: string | null | undefined): string {
   const cc = (code || '').trim().toUpperCase()
@@ -537,7 +557,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:204},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:110},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:228},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:94},{key:'actions',label:'操作',kind:'actions',width:374}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:200},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:114},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:224},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:92},{key:'actions',label:'操作',kind:'actions',width:374}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -1648,16 +1668,27 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                   :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''">{{ g.name }}</span>
                 <span v-if="!row.groups.length" class="cell-empty">未分组</span>
               </div>
-              <button
-                type="button"
-                class="region-chip"
-                :class="`is-${billingRegionInfo(row).source}`"
-                :title="billingRegionInfo(row).title"
-                @click.stop="openAccountSettings(row)"
-              >
-                <Globe :size="11" aria-hidden="true" />
-                <span>{{ billingRegionInfo(row).label }}</span>
-              </button>
+              <div class="region-proxy-row">
+                <button
+                  type="button"
+                  class="region-chip"
+                  :class="`is-${billingRegionInfo(row).source}`"
+                  :title="billingRegionInfo(row).title"
+                  @click.stop="openAccountSettings(row)"
+                >
+                  <Globe :size="11" aria-hidden="true" />
+                  <span>{{ billingRegionInfo(row).label }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="proxy-ip-chip"
+                  :class="`is-${proxyIpInfo(row).kind}`"
+                  :title="proxyIpInfo(row).title"
+                  @click.stop="openAccountSettings(row)"
+                >
+                  <span>{{ proxyIpInfo(row).label }}</span>
+                </button>
+              </div>
             </div>
           </template>
           <template #status="{row}">

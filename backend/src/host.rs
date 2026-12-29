@@ -396,6 +396,42 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let model_access_mode = a["modelAccess"]["mode"]
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let model_access_models: Vec<String> = a["modelAccess"]["models"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let now_ms = now() as i64;
+            let model_rate_limits: Vec<String> = a["quota"]["modelRateLimits"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let model = item["model"].as_str()?.trim();
+                            if model.is_empty() {
+                                return None;
+                            }
+                            if let Some(until) = item["until"].as_str()
+                                && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(until)
+                                && dt.timestamp_millis() <= now_ms
+                            {
+                                return None;
+                            }
+                            Some(model.to_owned())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             result.push(Account {
                 id,
                 name: a["name"].as_str().unwrap_or_default().into(),
@@ -434,6 +470,9 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 proxy_region,
                 proxy_city,
                 proxy_exit_ip,
+                model_access_mode,
+                model_access_models,
+                model_rate_limits,
             });
         }
         if items.len() < 100
@@ -735,6 +774,61 @@ pub async fn account_groups(
                 .ok_or_else(|| fault("账户分组ID无效"))
         })
         .collect()
+}
+
+pub async fn group_models(host: &HostClient, group_id: &str) -> Result<Vec<String>, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("id", group_id)
+        .finish();
+    let data = admin(
+        host,
+        "GET",
+        &format!("/api/admin/account-groups/models?{query}"),
+        None,
+    )
+    .await?;
+    Ok(data["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m["id"].as_str().or_else(|| m.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+pub async fn account_models(
+    host: &HostClient,
+    account_id: &str,
+) -> Result<Vec<String>, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("accountId", account_id)
+        .finish();
+    let data = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        admin(
+            host,
+            "GET",
+            &format!("/api/admin/accounts/models?{query}"),
+            None,
+        ),
+    )
+    .await
+    .map_err(|_| fault("获取账户模型目录超时"))??;
+    Ok(data["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m["id"].as_str().or_else(|| m.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Safely renames a CPR account by reading its full settings first and updating only `name`.

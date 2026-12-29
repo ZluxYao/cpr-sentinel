@@ -73,6 +73,7 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/passive"),
         ("POST", "api/passive/reset"),
         ("GET", "api/accounts"),
+        ("GET", "api/concurrency/models"),
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
         ("POST", "api/accounts/update"),
@@ -137,11 +138,14 @@ fn registration() -> ManagementRegistration {
 // Always acquire the queue before state when both are needed. The single
 // queue owner can release state during model I/O without admitting a second
 // dispatcher, maintenance pass or job mutation.
+type ModelCatalogCache = std::collections::HashMap<String, (u64, Vec<String>)>;
+
 struct Runtime {
     queue: Mutex<()>,
     state: Mutex<manager::Manager>,
     passive: Arc<passive::Monitor>,
     metrics: Arc<metrics::RuntimeMetrics>,
+    model_catalog: Arc<std::sync::Mutex<ModelCatalogCache>>,
 }
 
 fn query(request: &ManagementRequest, key: &str) -> String {
@@ -181,6 +185,100 @@ async fn handle(
         return Ok(
             json!({"accounts":accounts,"nextOffset":if end<rows.len(){Some(end)}else{None}}),
         );
+    }
+    if route == ("GET", "api/concurrency/models") {
+        let force_refresh = matches!(
+            query(&call.request, "refresh").as_str(),
+            "1" | "true" | "yes"
+        );
+        let (normal_group_ids, target_group_id) = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            (
+                m.control.config.normal_groups().to_vec(),
+                m.control.config.target_group_id.clone(),
+            )
+        };
+        let accounts = host::accounts(h).await?;
+        let now_ms = host::now();
+        const CATALOG_TTL_MS: u64 = 10 * 60_000;
+
+        let mut group_models_map = std::collections::BTreeMap::<String, Vec<String>>::new();
+        if !normal_group_ids.is_empty() {
+            let mut set = tokio::task::JoinSet::new();
+            for gid in &normal_group_ids {
+                let h_clone = h.clone();
+                let gid_clone = gid.clone();
+                set.spawn(async move {
+                    let res = host::group_models(&h_clone, &gid_clone).await;
+                    (gid_clone, res)
+                });
+            }
+            while let Some(Ok((gid, Ok(models)))) = set.join_next().await {
+                if !models.is_empty() {
+                    group_models_map.insert(gid, models);
+                }
+            }
+        }
+
+        let normal_accts: Vec<&domain::Account> = accounts
+            .iter()
+            .filter(|a| a.supported)
+            .filter(|a| {
+                if !normal_group_ids.is_empty() {
+                    a.groups.iter().any(|g| normal_group_ids.contains(&g.id))
+                } else {
+                    target_group_id.is_empty() || !a.groups.iter().any(|g| g.id == target_group_id)
+                }
+            })
+            .collect();
+
+        let mut account_models_map = std::collections::BTreeMap::<String, Vec<String>>::new();
+        let mut to_fetch = Vec::<String>::new();
+        {
+            let cache = runtime.model_catalog.lock().unwrap();
+            for acct in &normal_accts {
+                if !force_refresh
+                    && let Some((ts, models)) = cache.get(&acct.id)
+                    && now_ms.saturating_sub(*ts) < CATALOG_TTL_MS
+                {
+                    account_models_map.insert(acct.id.clone(), models.clone());
+                } else {
+                    to_fetch.push(acct.id.clone());
+                }
+            }
+        }
+
+        for chunk in to_fetch.chunks(8) {
+            let mut set = tokio::task::JoinSet::new();
+            for aid in chunk {
+                let h_clone = h.clone();
+                let aid_clone = aid.clone();
+                set.spawn(async move {
+                    let res = host::account_models(&h_clone, &aid_clone).await;
+                    (aid_clone, res)
+                });
+            }
+            while let Some(Ok((aid, Ok(models)))) = set.join_next().await {
+                if !models.is_empty() {
+                    account_models_map.insert(aid.clone(), models.clone());
+                    runtime
+                        .model_catalog
+                        .lock()
+                        .unwrap()
+                        .insert(aid, (now_ms, models));
+                }
+            }
+        }
+
+        return Ok(compute_normal_concurrency(
+            &accounts,
+            &normal_group_ids,
+            &target_group_id,
+            &group_models_map,
+            &account_models_map,
+            now_ms,
+        ));
     }
     if route == ("POST", "api/accounts/refresh") {
         let body: Value = if call.payload.is_empty() {
@@ -922,6 +1020,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state: Mutex::new(manager),
         passive: passive.clone(),
         metrics,
+        model_catalog: Arc::default(),
     });
     let background = manager.clone();
     let shutdown = manager.clone();
@@ -1044,6 +1143,214 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn compute_normal_concurrency(
+    accounts: &[domain::Account],
+    normal_group_ids: &[String],
+    target_group_id: &str,
+    group_models: &std::collections::BTreeMap<String, Vec<String>>,
+    account_models: &std::collections::BTreeMap<String, Vec<String>>,
+    now_ms: u64,
+) -> Value {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let has_normal_groups = !normal_group_ids.is_empty();
+    let mut normal_group_names = BTreeSet::<String>::new();
+    let all_group_models: BTreeSet<String> = group_models
+        .values()
+        .flat_map(|v| v.iter().cloned())
+        .collect();
+
+    let mut total_accounts = 0u64;
+    let mut schedulable_accounts = 0u64;
+    let mut used_slots = 0u64;
+    let mut total_slots = 0u64;
+    let mut available_slots = 0u64;
+
+    let mut by_tier: BTreeMap<String, (u64, u64, u64, u64, u64)> = BTreeMap::new();
+    let mut by_model: BTreeMap<String, (u64, u64, u64, u64, u64)> = BTreeMap::new();
+
+    for acct in accounts.iter().filter(|a| a.supported) {
+        let in_scope = if has_normal_groups {
+            let mut matched = false;
+            for g in &acct.groups {
+                if normal_group_ids.contains(&g.id) {
+                    normal_group_names.insert(g.name.clone());
+                    matched = true;
+                }
+            }
+            matched
+        } else {
+            target_group_id.is_empty() || !acct.groups.iter().any(|g| g.id == target_group_id)
+        };
+        if !in_scope {
+            continue;
+        }
+        total_accounts += 1;
+        let schedulable = acct.enabled && acct.status == "normal" && !acct.quota_limit_reached;
+        let cap_total = acct.capacity_total.or(acct.concurrency_limit).unwrap_or(0);
+        let cap_used = acct.capacity_used.unwrap_or(0);
+        let cap_avail = if schedulable {
+            cap_total.saturating_sub(cap_used)
+        } else {
+            0
+        };
+        if schedulable {
+            schedulable_accounts += 1;
+            total_slots = total_slots.saturating_add(cap_total);
+            used_slots = used_slots.saturating_add(cap_used);
+            available_slots = available_slots.saturating_add(cap_avail);
+        }
+
+        let tier = naming::normalize_plan_key(acct.plan_type.as_deref());
+        let te = by_tier.entry(tier).or_default();
+        te.0 += 1;
+        if schedulable {
+            te.1 += 1;
+            te.2 = te.2.saturating_add(cap_used);
+            te.3 = te.3.saturating_add(cap_total);
+            te.4 = te.4.saturating_add(cap_avail);
+        }
+
+        if !schedulable {
+            continue;
+        }
+
+        let mut grp_allowed = BTreeSet::<String>::new();
+        for g in &acct.groups {
+            if let Some(ms) = group_models.get(&g.id) {
+                grp_allowed.extend(ms.iter().cloned());
+            }
+        }
+        let mut models: BTreeSet<String> = if let Some(discovered) = account_models.get(&acct.id) {
+            discovered.iter().cloned().collect()
+        } else if !grp_allowed.is_empty() {
+            grp_allowed.clone()
+        } else {
+            all_group_models.clone()
+        };
+
+        match acct.model_access_mode.as_deref() {
+            Some("allowlist") => {
+                let allow: BTreeSet<&str> = acct
+                    .model_access_models
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                if models.is_empty() {
+                    models = allow.into_iter().map(str::to_owned).collect();
+                } else {
+                    models.retain(|m| allow.contains(m.as_str()));
+                }
+            }
+            Some("denylist") => {
+                let deny: BTreeSet<&str> = acct
+                    .model_access_models
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                models.retain(|m| !deny.contains(m.as_str()));
+            }
+            _ => {}
+        }
+
+        if !grp_allowed.is_empty() {
+            models.retain(|m| grp_allowed.contains(m));
+        }
+
+        let cooled: BTreeSet<&str> = acct.model_rate_limits.iter().map(String::as_str).collect();
+        for m in models {
+            let entry = by_model.entry(m.clone()).or_default();
+            if cooled.contains(m.as_str()) {
+                entry.4 += 1;
+            } else {
+                entry.0 = entry.0.saturating_add(cap_avail);
+                entry.1 = entry.1.saturating_add(cap_used);
+                entry.2 = entry.2.saturating_add(cap_total);
+                entry.3 += 1;
+            }
+        }
+    }
+
+    let tier_order = [
+        "pro500", "pro200", "pro100", "pro", "plus", "team", "go", "free", "unknown",
+    ];
+    let tier_label = |t: &str| match t {
+        "pro500" => "Pro 500",
+        "pro200" => "Pro 200",
+        "pro100" => "Pro 100",
+        "pro" => "Pro",
+        "plus" => "Plus",
+        "team" => "Team",
+        "go" => "Go",
+        "free" => "Free",
+        _ => "其他",
+    };
+    let mut tiers_out = Vec::new();
+    for t in tier_order {
+        if let Some(&(accts, sched, u, tot, av)) = by_tier.get(t) {
+            tiers_out.push(json!({
+                "tier": t,
+                "label": tier_label(t),
+                "accounts": accts,
+                "schedulable": sched,
+                "usedSlots": u,
+                "totalSlots": tot,
+                "availableSlots": av,
+            }));
+        }
+    }
+
+    let mut models_out: Vec<_> = by_model
+        .into_iter()
+        .map(|(model, (av, u, tot, sched, cooled))| {
+            json!({
+                "model": model,
+                "availableSlots": av,
+                "usedSlots": u,
+                "totalSlots": tot,
+                "schedulableAccounts": sched,
+                "cooledAccounts": cooled,
+            })
+        })
+        .collect();
+    models_out.sort_by(|a, b| {
+        b["availableSlots"]
+            .as_u64()
+            .cmp(&a["availableSlots"].as_u64())
+            .then_with(|| b["totalSlots"].as_u64().cmp(&a["totalSlots"].as_u64()))
+            .then_with(|| {
+                a["model"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["model"].as_str().unwrap_or(""))
+            })
+    });
+
+    let group_names_vec: Vec<String> = normal_group_names.into_iter().collect();
+    let scope_label = if has_normal_groups {
+        if group_names_vec.is_empty() {
+            "正常分组".into()
+        } else {
+            format!("正常分组（{}）", group_names_vec.join(" / "))
+        }
+    } else {
+        "未配置正常分组（按全部非降智号）".into()
+    };
+
+    json!({
+        "scopeLabel": scope_label,
+        "normalGroupNames": group_names_vec,
+        "totalAccounts": total_accounts,
+        "schedulableAccounts": schedulable_accounts,
+        "usedSlots": used_slots,
+        "totalSlots": total_slots,
+        "availableSlots": available_slots,
+        "byTier": tiers_out,
+        "models": models_out,
+        "updatedAt": now_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,6 +1366,7 @@ mod tests {
         for (method, path) in [
             ("GET", "api/bootstrap"),
             ("GET", "api/accounts"),
+            ("GET", "api/concurrency/models"),
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),
@@ -1078,5 +1386,94 @@ mod tests {
                 "missing registered route: {method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn computes_normal_group_and_per_model_concurrency() {
+        let normal_group = domain::Group {
+            id: "g-norm".into(),
+            name: "正常".into(),
+        };
+        let deg_group = domain::Group {
+            id: "g-deg".into(),
+            name: "降智".into(),
+        };
+        let a1 = domain::Account {
+            id: "a1".into(),
+            name: "pro500".into(),
+            provider: "openai".into(),
+            enabled: true,
+            status: "normal".into(),
+            plan_type: Some("promax".into()),
+            groups: vec![normal_group.clone()],
+            supported: true,
+            capacity_used: Some(1),
+            capacity_total: Some(4),
+            model_rate_limits: vec!["gpt-5.4-pro".into()],
+            ..Default::default()
+        };
+        let a2 = domain::Account {
+            id: "a2".into(),
+            name: "plus".into(),
+            provider: "openai".into(),
+            enabled: true,
+            status: "normal".into(),
+            plan_type: Some("plus".into()),
+            groups: vec![normal_group.clone()],
+            supported: true,
+            capacity_used: Some(0),
+            capacity_total: Some(2),
+            model_access_mode: Some("denylist".into()),
+            model_access_models: vec!["gpt-5.4-pro".into()],
+            ..Default::default()
+        };
+        let a3 = domain::Account {
+            id: "a3".into(),
+            name: "degraded".into(),
+            provider: "openai".into(),
+            enabled: true,
+            status: "normal".into(),
+            plan_type: Some("pro".into()),
+            groups: vec![deg_group],
+            supported: true,
+            capacity_used: Some(0),
+            capacity_total: Some(5),
+            ..Default::default()
+        };
+        let mut group_models = std::collections::BTreeMap::new();
+        group_models.insert(
+            "g-norm".into(),
+            vec!["gpt-5.6-sol".into(), "gpt-5.4-pro".into()],
+        );
+        let mut acct_models = std::collections::BTreeMap::new();
+        acct_models.insert(
+            "a1".into(),
+            vec!["gpt-5.6-sol".into(), "gpt-5.4-pro".into()],
+        );
+        acct_models.insert(
+            "a2".into(),
+            vec!["gpt-5.6-sol".into(), "gpt-5.4-pro".into()],
+        );
+        let res = compute_normal_concurrency(
+            &[a1, a2, a3],
+            &["g-norm".into()],
+            "g-deg",
+            &group_models,
+            &acct_models,
+            1000,
+        );
+        assert_eq!(res["totalAccounts"], 2);
+        assert_eq!(res["schedulableAccounts"], 2);
+        assert_eq!(res["totalSlots"], 6);
+        assert_eq!(res["usedSlots"], 1);
+        assert_eq!(res["availableSlots"], 5);
+        let models = res["models"].as_array().unwrap();
+        let sol = models.iter().find(|m| m["model"] == "gpt-5.6-sol").unwrap();
+        assert_eq!(sol["availableSlots"], 5);
+        assert_eq!(sol["totalSlots"], 6);
+        assert_eq!(sol["schedulableAccounts"], 2);
+        let pro = models.iter().find(|m| m["model"] == "gpt-5.4-pro").unwrap();
+        assert_eq!(pro["availableSlots"], 0);
+        assert_eq!(pro["cooledAccounts"], 1);
     }
 }

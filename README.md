@@ -3,13 +3,13 @@
 >
 > **CPR 哨兵（`cpr-sentinel`）** 基于 [Victor-Tau/cpr-jzjc](https://github.com/Victor-Tau/cpr-jzjc) `v3.7.2`（MIT）独立二次开发，插件 ID 为 `personal.cpr-sentinel`，可与原版插件在 CPR 中并存，并兼容导入原版配置备份 JSON。
 >
-> 当前版本：**`v0.1.11`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
+> 当前版本：**`v0.1.12`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
 
 # CPR 哨兵（cpr-sentinel）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CPR 3.70.0](https://img.shields.io/badge/CPR-3.70.0--rc.4_to_3.70.0-2563eb.svg)](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0)
-[![Release v0.1.11](https://img.shields.io/badge/Release-v0.1.11-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
+[![Release v0.1.12](https://img.shields.io/badge/Release-v0.1.12-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
 
 面向 **Codex Proxy RS（CPR）** 的全链路账号智商检测、复活观察、7 天额度预估、充值账单地区管理、企业微信日报与**永久沉淀生命周期回本分析**插件。
 
@@ -23,11 +23,20 @@
 | **三态自动改名** | 按 `正常 / 复活观察中 / 降智` 模板与套餐档位码自动安全更新账户名，支持手动一键批量改名 |
 | **7 天额度预估 & 套餐档位** | 顶部实时统计付费池 `Plus / Pro 100 / Pro 200 / Pro 500` 正常/降智分布与 7 天最大/剩余可用额度（≥ 3% 自动按费用反推，支持自定义默认基准）；账户行展示 5h / 7d 配额条、重置时间、已用/预估/剩余额度与「续订 / 不续」持久化开关 |
 | **到期同步 & 自动刷令牌** | 对接 CPR `personal-info` 后台自动同步订阅到期日；缺失到期日的付费号自动刷新一次 OAuth 令牌重试补齐；操作列支持无锁一键「刷令牌」 |
-| **充值账单地区 & 快捷筛选** | 自动解析订阅 `billingCurrency` 映射账单地区（20 种币种），支持单号/批量 8 常用地区快选（`美区 / 菲区 / 智利 / 埃及 / 土区 / 印度 / 巴西 / 尼日利亚` + 自定义）与「全部地区」动态筛选；内置「付费 \| 可升级 ≥ N 天 \| 观察中 < N 天 \| 快到期 ≤ M 天」快捷筛选条 |
+| **充值账单地区 & 代理 IP 地区** | 主表同屏区分展示**充值账单地区**（自动解析 `billingCurrency` 20 种币种 + 9 常用地区快选 `美区 / 菲区 / 智利 / 埃及 / 土区 / 印度 / 巴西 / 尼日利亚 / 加拿大` + 自定义）与**代理 IP 地区**（国旗地区 / 直连 / 停用提示），支持动态「全部地区」与快捷升级/到期筛选条 |
+| **正常并发 & 各模型可用并发** | 顶部实时统计正常分组总可用并发，点击展开按套餐档位与**按每个模型**的可用并发 / 总并发 / 可用号数 / 单模型冷却数（结合 CPR 账号模型目录、黑白名单与限流冷却，支持关键词秒筛） |
 | **实时负载 & 账户统一设置** | 主表「状态 / 负载」列实时展示每号 **并发 / 会话 / RPM**；支持单号「账户设置」弹窗（改名、启停、充值地区、出口代理、并发/RPM、权重、分组、备注）及一键批量改并发/RPM/代理/地区 |
 | **永久沉淀生命周期 & 周期回本** | 独立「生命周期」页**永不删除历史档案**（只分「正常使用中」与「已删除归档」，后台每 10 分钟自动沉淀）；自动按订阅周期建期并对接 CPR `query_usage_statistics` 拉取每期产额，支持 `CNY / USD` 成本核算回本倍数与净盈亏；全新「账号生命周期档案」含 6 格里程碑、套餐升级历程编辑、双轨日历视图、主线/原始分段切换、`今日/7天/30天/全周期/自定义` 产额与 Token/成功率/错误拆解 |
 | **企业微信通知 & 定时日报** | 支持降智/观察/恢复实时 Webhook 推送与多条定时汇总日报（默认 08:30 昨日全天使用量 + 19:30 今日当前使用量，接入 CPR 用量统计），设置页 0ms 即时预览 |
 | **旧数据迁移 & 全量快照** | 附带零依赖导出脚本 [export_from_sub2api.py](scripts/export_from_sub2api.py) 导入旧版 `sub2api` / `account-monitor` 历史产出与归档；支持一键导出/恢复全量 JSON 快照（含配置、题库、色条与全部生命周期沉淀档案） |
+
+## 界面预览
+
+以下截图均使用**模拟数据**，展示核心面板交互与视觉效果：
+
+![账户检测主面板：7天额度统计、正常分组各模型可用并发、账单地区与代理IP地区、实时负载与30格色条](docs/screenshots/accounts.png)
+
+![账号生命周期档案：每充值周期产额与回本分析、套餐升级历程与双轨日历视图](docs/screenshots/lifecycle.png)
 
 ## 安装与升级
 
@@ -41,7 +50,7 @@
 
 ### 首次安装
 
-1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.11-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.12-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
 2. 在 CPR 管理页面打开 **插件管理 → 安装插件 → 上传包**，上传压缩包并启用。
 3. 打开 **CPR 哨兵 → 参数配置**：
    - 在「检测请求」选择计量 Key，确认并发数与随机错峰延迟；
@@ -58,6 +67,7 @@
 
 | 版本 | 主要更新 |
 | --- | --- |
+| **[v0.1.12](docs/releases/v0.1.12.md)** | 顶部「正常并发」胶囊与按套餐/按每个模型可用并发浮层（结合 CPR 模型目录、黑白名单与单模型冷却）、主表同时展示充值账单地区与代理 IP 地区、新增「加拿大」快选预设与模拟数据 README 截图 |
 | **[v0.1.11](docs/releases/v0.1.11.md)** | 生命周期永久沉淀（仅分「正常使用中 / 已删除归档」+ 后台每 10 分钟自动归档）、每充值周期产额与回本倍数分析、全新 `sub2api-z` 风格「账号生命周期档案」（6 格里程碑、双轨日历、主线/原始分段、多区间产额与 Token/成功率/错误拆解） |
 | **[v0.1.10](docs/releases/v0.1.10.md)** | 「地区」对齐为充值账单地区：解析 CPR `billingCurrency` 自动识别 20 种币种、新增 `POST api/health/region` 持久化 8 常用地区快选与自定义输入、动态「全部地区」筛选 |
 | **[v0.1.9](docs/releases/v0.1.9.md)** | 快捷升级/到期筛选条（`付费 \| 可升级 ≥ N 天 \| 观察中 < N 天 \| 快到期 ≤ M 天`）、单号「账户设置」弹窗与批量改代理 |

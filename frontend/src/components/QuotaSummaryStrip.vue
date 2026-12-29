@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ChevronDown } from '@lucide/vue'
-import type { Account, AccountHealthView, Config, Job } from '../types'
+import { ChevronDown, RefreshCw } from '@lucide/vue'
+import { api } from '../api'
+import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse } from '../types'
 
 const props = defineProps<{
   accounts: Account[]
@@ -15,9 +16,13 @@ const emit = defineEmits<{
   filter: [payload: { plan?: string; result?: string }]
 }>()
 
-type PopKey = 'paid' | 'normal.plus' | 'normal.pro' | 'degraded.plus' | 'degraded.pro'
+type PopKey = 'paid' | 'normal.plus' | 'normal.pro' | 'degraded.plus' | 'degraded.pro' | 'concurrency'
 const openKey = ref<PopKey | null>(null)
 const stripEl = ref<HTMLElement>()
+const modelConcLoading = ref(false)
+const modelConcError = ref('')
+const modelConcData = ref<NormalConcurrencyResponse | null>(null)
+const modelSearch = ref('')
 
 const TIER_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go'] as const
 const TIER_LABELS: Record<string, string> = {
@@ -126,12 +131,60 @@ const stats = computed(() => {
   let schedulable = 0
   let expiringSoon = 0
 
+  const normalGroupIds = props.config?.normalGroupIds?.length
+    ? props.config.normalGroupIds
+    : props.config?.normalGroupId
+      ? [props.config.normalGroupId]
+      : []
+  const targetGroupId = props.config?.targetGroupId || ''
+  const normalCap = {
+    hasNormalGroups: normalGroupIds.length > 0,
+    groupNames: new Set<string>(),
+    totalAccounts: 0,
+    schedulableAccounts: 0,
+    usedSlots: 0,
+    totalSlots: 0,
+    availableSlots: 0,
+    tierMap: {} as Record<string, { accounts: number; schedulable: number; used: number; total: number; avail: number }>,
+  }
+
   for (const a of props.accounts) {
     if (!a.supported) continue
     const tier = normalizeTier(a.planType)
     const kind: 'plus' | 'pro' | '' = tier === 'plus' ? 'plus' : tier.startsWith('pro') ? 'pro' : ''
     const { state: st, recovering } = accountState(a, countBy)
     const groupLabel = a.groups.length ? a.groups.map(g => g.name).join(' / ') : '未分组'
+
+    // Normal group live concurrency (0ms instant calculation from loaded accounts).
+    const inNormalScope = normalCap.hasNormalGroups
+      ? a.groups.some(g => {
+          if (normalGroupIds.includes(g.id)) {
+            normalCap.groupNames.add(g.name)
+            return true
+          }
+          return false
+        })
+      : (!targetGroupId || !a.groups.some(g => g.id === targetGroupId))
+    if (inNormalScope) {
+      normalCap.totalAccounts++
+      const canSched = a.enabled && a.status === 'normal' && !a.quotaLimitReached
+      const capTot = a.capacityTotal ?? a.concurrencyLimit ?? 0
+      const capUse = a.capacityUsed ?? 0
+      const capAv = canSched ? Math.max(0, capTot - capUse) : 0
+      const tk = tier || 'unknown'
+      const tb = normalCap.tierMap[tk] || (normalCap.tierMap[tk] = { accounts: 0, schedulable: 0, used: 0, total: 0, avail: 0 })
+      tb.accounts++
+      if (canSched) {
+        normalCap.schedulableAccounts++
+        normalCap.totalSlots += capTot
+        normalCap.usedSlots += capUse
+        normalCap.availableSlots += capAv
+        tb.schedulable++
+        tb.used += capUse
+        tb.total += capTot
+        tb.avail += capAv
+      }
+    }
 
     const sub = props.healthAccounts[a.id]?.subscription
     if (sub?.expiresAt) {
@@ -193,6 +246,18 @@ const stats = computed(() => {
     useLimit ? '按限制：已停用、限流、超额或停调账户计为 $0' : '剩余 = 最大额度 × (1 - 7天已用)',
   ].filter(Boolean).join('；')
 
+  const normalCapTiers = [...TIER_ORDER, 'free', 'unknown']
+    .filter(t => normalCap.tierMap[t])
+    .map(t => ({
+      tier: t,
+      label: TIER_LABELS[t] || '其他',
+      accounts: normalCap.tierMap[t]!.accounts,
+      schedulable: normalCap.tierMap[t]!.schedulable,
+      usedSlots: normalCap.tierMap[t]!.used,
+      totalSlots: normalCap.tierMap[t]!.total,
+      availableSlots: normalCap.tierMap[t]!.avail,
+    }))
+
   return {
     useLimit,
     countBy,
@@ -210,12 +275,50 @@ const stats = computed(() => {
     priced,
     expiringSoon,
     quotaNote,
+    normalCap: {
+      scopeLabel: normalCap.hasNormalGroups
+        ? (normalCap.groupNames.size ? `正常分组（${Array.from(normalCap.groupNames).join(' / ')}）` : '正常分组')
+        : '未配置正常分组（按全部非降智号）',
+      totalAccounts: normalCap.totalAccounts,
+      schedulableAccounts: normalCap.schedulableAccounts,
+      usedSlots: normalCap.usedSlots,
+      totalSlots: normalCap.totalSlots,
+      availableSlots: normalCap.availableSlots,
+      byTier: normalCapTiers,
+    },
   }
 })
 
+const concurrencyTone = computed(() => {
+  const { totalSlots, availableSlots } = stats.value.normalCap
+  if (totalSlots <= 0) return ''
+  if (availableSlots <= 0) return 'tone-red'
+  if (availableSlots / totalSlots <= 0.2) return 'tone-amber'
+  return 'tone-teal'
+})
+
+const filteredModels = computed(() => {
+  const list = modelConcData.value?.models ?? []
+  const kw = modelSearch.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(m => m.model.toLowerCase().includes(kw))
+})
+
+async function loadModelConcurrency(refresh = false) {
+  modelConcLoading.value = true
+  modelConcError.value = ''
+  try {
+    modelConcData.value = await api.normalConcurrency(refresh)
+  } catch (e) {
+    modelConcError.value = (e as Error).message || '加载各模型可用并发失败'
+  } finally {
+    modelConcLoading.value = false
+  }
+}
+
 const popData = computed(() => {
   const key = openKey.value
-  if (!key) return null
+  if (!key || key === 'concurrency') return null
   const s = stats.value
   if (key === 'paid') {
     const tiers = TIER_ORDER
@@ -265,7 +368,11 @@ const popData = computed(() => {
 })
 
 function toggle(key: PopKey) {
-  openKey.value = openKey.value === key ? null : key
+  const next = openKey.value === key ? null : key
+  openKey.value = next
+  if (next === 'concurrency') {
+    void loadModelConcurrency(false)
+  }
 }
 function applyQuickFilter() {
   if (popData.value?.filterPayload) {
@@ -339,6 +446,19 @@ onUnmounted(() => {
         <strong class="qs-val tabular">{{ stats.priced ? money(stats.useLimit ? stats.remainingLimited : stats.remainingUnlimited) : '—' }}</strong>
       </span>
 
+      <button
+        type="button"
+        class="qs-pill qs-toggle"
+        :class="[concurrencyTone, { open: openKey === 'concurrency' }]"
+        :aria-expanded="openKey === 'concurrency'"
+        :title="`${stats.normalCap.scopeLabel}：空闲可用 ${stats.normalCap.availableSlots} / 总并发 ${stats.normalCap.totalSlots}（已用 ${stats.normalCap.usedSlots}，可调度 ${stats.normalCap.schedulableAccounts}/${stats.normalCap.totalAccounts} 号）\n点击查看各套餐与各模型可用并发`"
+        @click="toggle('concurrency')"
+      >
+        <span class="qs-label">正常并发</span>
+        <strong class="qs-val tabular">{{ stats.normalCap.availableSlots }}/{{ stats.normalCap.totalSlots }}</strong>
+        <ChevronDown :size="13" class="qs-caret" aria-hidden="true" />
+      </button>
+
       <span v-if="stats.paid.recovering > 0" class="qs-pill tone-info" title="处于降智复活观察期的账户数">
         <span class="qs-label">观察中</span>
         <strong class="qs-val tabular">{{ stats.paid.recovering }}</strong>
@@ -387,6 +507,76 @@ onUnmounted(() => {
       <div v-if="popData.filterPayload" class="qs-pop-foot">
         <button type="button" class="link-button" @click="applyQuickFilter">在下方列表筛选这类账户</button>
       </div>
+    </div>
+
+    <!-- Normal-group Concurrency & Per-Model Capacity Popover -->
+    <div v-if="openKey === 'concurrency'" class="qs-popover qs-popover-conc" role="dialog" aria-label="正常分组可用并发与模型分布">
+      <div class="qs-pop-head">
+        <div>
+          <strong>正常分组可用并发</strong>
+          <small class="qs-scope-sub">{{ modelConcData?.scopeLabel || stats.normalCap.scopeLabel }}</small>
+        </div>
+        <button type="button" class="qs-refresh-btn" :disabled="modelConcLoading" @click="loadModelConcurrency(true)">
+          <RefreshCw :size="12" :class="{ spin: modelConcLoading }" />
+          <span>{{ modelConcLoading ? '统计中' : '刷新' }}</span>
+        </button>
+      </div>
+
+      <div class="qs-conc-kpis tabular">
+        <div class="qs-conc-kpi is-avail">
+          <span>当前可用并发</span>
+          <b>{{ modelConcData ? modelConcData.availableSlots : stats.normalCap.availableSlots }}</b>
+        </div>
+        <div class="qs-conc-kpi">
+          <span>已用 / 总并发</span>
+          <b>{{ modelConcData ? modelConcData.usedSlots : stats.normalCap.usedSlots }} / {{ modelConcData ? modelConcData.totalSlots : stats.normalCap.totalSlots }}</b>
+        </div>
+        <div class="qs-conc-kpi">
+          <span>可调度正常号</span>
+          <b>{{ modelConcData ? modelConcData.schedulableAccounts : stats.normalCap.schedulableAccounts }} / {{ modelConcData ? modelConcData.totalAccounts : stats.normalCap.totalAccounts }}</b>
+        </div>
+      </div>
+
+      <div v-if="(modelConcData?.byTier?.length || stats.normalCap.byTier.length)" class="qs-pop-section">
+        <div class="qs-pop-sec-title">按套餐档位（可用 / 总并发）</div>
+        <div v-for="t in (modelConcData?.byTier || stats.normalCap.byTier)" :key="t.tier" class="qs-conc-tier-row tabular">
+          <span class="qs-pop-name">{{ t.label }}</span>
+          <span class="qs-pop-bar"><i :style="{ width: `${t.totalSlots > 0 ? Math.round((t.availableSlots / t.totalSlots) * 100) : 0}%` }" /></span>
+          <strong>剩 {{ t.availableSlots }}/{{ t.totalSlots }}</strong>
+          <small>{{ t.schedulable }} 号</small>
+        </div>
+      </div>
+
+      <div class="qs-pop-section">
+        <div class="qs-model-head">
+          <span class="qs-pop-sec-title">按模型可用并发（{{ filteredModels.length }}）</span>
+          <input
+            v-if="(modelConcData?.models?.length || 0) > 5"
+            v-model="modelSearch"
+            type="search"
+            class="qs-model-search"
+            placeholder="筛模型，如 5.6 / pro"
+            aria-label="筛选模型并发"
+          >
+        </div>
+        <div v-if="modelConcLoading && !modelConcData" class="qs-model-state">正在读取正常分组各账号模型目录…</div>
+        <div v-else-if="modelConcError" class="qs-model-state tone-red">{{ modelConcError }}</div>
+        <div v-else-if="filteredModels.length" class="qs-model-list tabular">
+          <div v-for="m in filteredModels" :key="m.model" class="qs-model-row">
+            <span class="qs-model-name mono" :title="m.model">{{ m.model }}</span>
+            <span class="qs-pop-bar" :class="m.availableSlots <= 0 ? 'tone-red' : (m.totalSlots > 0 && m.availableSlots / m.totalSlots <= 0.2 ? 'tone-amber-bar' : '')">
+              <i :style="{ width: `${m.totalSlots > 0 ? Math.round((m.availableSlots / m.totalSlots) * 100) : 0}%` }" />
+            </span>
+            <strong :class="m.availableSlots <= 0 ? 'tone-red' : 'tone-green'">{{ m.availableSlots }}/{{ m.totalSlots }}</strong>
+            <small>
+              {{ m.schedulableAccounts }}号<span v-if="m.cooledAccounts > 0" class="tone-amber">·{{ m.cooledAccounts }}冷</span>
+            </small>
+          </div>
+        </div>
+        <div v-else class="qs-model-state">暂无模型目录数据，请点击右上角「刷新」或确认正常分组已配置。</div>
+      </div>
+
+      <p class="qs-pop-note">仅统计正常分组内当前可调度账号，已结合各账号模型目录、模型黑白名单与单模型限流冷却。</p>
     </div>
   </div>
 </template>
@@ -565,7 +755,156 @@ onUnmounted(() => {
   border-top: 1px solid var(--separator);
   padding-top: 8px;
 }
+.qs-popover-conc {
+  left: 0;
+  right: auto;
+  width: min(460px, calc(100vw - 24px));
+}
+.qs-scope-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--label-3);
+}
+.qs-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator-strong);
+  background: var(--surface-fill);
+  color: var(--label-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.qs-refresh-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.qs-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.spin {
+  animation: qs-spin 0.9s linear infinite;
+}
+@keyframes qs-spin {
+  to { transform: rotate(360deg); }
+}
+.qs-conc-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.qs-conc-kpi {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface-fill);
+  border: 1px solid var(--separator);
+}
+.qs-conc-kpi.is-avail {
+  background: rgba(15, 118, 110, 0.08);
+  border-color: rgba(15, 118, 110, 0.25);
+}
+.qs-conc-kpi span {
+  display: block;
+  font-size: 11px;
+  color: var(--label-3);
+}
+.qs-conc-kpi b {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--label);
+}
+.qs-conc-kpi.is-avail b {
+  color: #0f766e;
+}
+.qs-conc-tier-row {
+  display: grid;
+  grid-template-columns: 62px minmax(60px, 1fr) 74px 42px;
+  align-items: center;
+  gap: 8px;
+}
+.qs-conc-tier-row strong {
+  text-align: right;
+  font-size: 12px;
+  color: var(--label);
+}
+.qs-conc-tier-row small {
+  text-align: right;
+  font-size: 11px;
+  color: var(--label-3);
+}
+.qs-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.qs-model-search {
+  width: 150px;
+  height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator-strong);
+  background: var(--surface-fill);
+  color: var(--label);
+  font-size: 11.5px;
+}
+.qs-model-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.qs-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.qs-model-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 165px) minmax(44px, 1fr) 56px 64px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.qs-model-name {
+  font-size: 11.5px;
+  color: var(--label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qs-model-row strong {
+  text-align: right;
+  font-size: 12px;
+}
+.qs-model-row small {
+  text-align: right;
+  font-size: 11px;
+  color: var(--label-3);
+  white-space: nowrap;
+}
+.qs-pop-bar.tone-amber-bar i {
+  background: #f59e0b;
+}
+.qs-model-state {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--label-3);
+  background: var(--surface-fill);
+  border-radius: 8px;
+}
 @media (max-width: 760px) {
+  .qs-popover-conc {
+    left: 0;
+    right: auto;
+  }
   .qs-pill {
     height: 30px;
     padding: 0 9px;

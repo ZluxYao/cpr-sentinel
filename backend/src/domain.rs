@@ -902,6 +902,12 @@ pub struct Account {
     pub proxy_city: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_access_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_access_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_rate_limits: Vec<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

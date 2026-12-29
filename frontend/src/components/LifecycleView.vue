@@ -24,7 +24,7 @@ import type {
 const props = defineProps<{ focusAccountId?: string | null }>()
 const emit = defineEmits<{ error: [message: string]; notice: [message: string]; migrated: []; clearFocus: [] }>()
 
-const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚'] as const
+const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大'] as const
 const PLAN_OPTIONS = [
   { value: 'free', label: 'Free' },
   { value: 'go', label: 'Go' },
