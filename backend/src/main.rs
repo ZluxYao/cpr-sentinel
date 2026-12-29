@@ -211,6 +211,28 @@ async fn handle(
                 None
             },
         );
+        // Best-effort: immediately pull subscription expiry after OAuth refresh so
+        // accounts previously missing an expiry date show their date right away.
+        let subscription = match host::personal_info(h, account_id).await {
+            Ok(Some(sub))
+                if sub
+                    .expires_at
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                let mut m = runtime.state.lock().await;
+                if m.load(h).await.is_ok()
+                    && m.health
+                        .save_subscription(h, account_id, sub.clone())
+                        .await
+                        .is_ok()
+                {
+                    m.progress.set_health_revision(m.health.revision());
+                }
+                Some(sub)
+            }
+            _ => None,
+        };
         return Ok(json!({
             "ok": true,
             "accountId": account_id,
@@ -218,6 +240,7 @@ async fn handle(
             "enabled": enabled,
             "accessTokenExpiresAt": expires_at,
             "accessTokenExpiresAtDisplay": expires_display,
+            "subscription": subscription,
         }));
     }
     if route == ("POST", "api/accounts/limits") {

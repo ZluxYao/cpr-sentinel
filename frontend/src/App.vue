@@ -15,7 +15,7 @@ import LifecycleView from './components/LifecycleView.vue'
 import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
 import TimelineModal from './components/TimelineModal.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
-import { planLabel, planStyle } from './plans'
+import { planDisplayName, planSortRank, planStyle, planTierClass } from './plans'
 import { normalGroups } from './schedules'
 import Settings from './components/Settings.vue'
 import TriggerDetails from './components/TriggerDetails.vue'
@@ -273,7 +273,7 @@ let disposed = false, failures = 0, progressRevision: string | undefined
 let progressEpoch = 0, pollingEpoch: number | undefined, accountsEpoch = 0
 const clock = ref(Date.now())
 const requestIds = new Map<string,string>()
-const plans = computed(() => [{ value:'',label:'全部订阅' }, ...Array.from(new Set(accounts.value.map(a => a.planType || 'unknown'))).sort().map(p => ({ value:p,label:p }))])
+const plans = computed(() => [{ value:'',label:'全部订阅' }, ...Array.from(new Set(accounts.value.map(a => a.planType || 'unknown'))).sort((a, b) => planSortRank(a).localeCompare(planSortRank(b))).map(p => ({ value:p,label:planDisplayName(p) }))])
 const groups = computed(() => [{ value:'',label:'全部分组' }, {value:'__ungrouped__',label:'未分组'}, ...Array.from(new Map(accounts.value.flatMap(a => a.groups).map(g => [g.id,g])).values()).map(g => ({value:g.id,label:g.name}))])
 const statuses = computed(() => [{value:'',label:'全部账户状态'},{value:'disabled',label:'已停用'},...Array.from(new Set(accounts.value.map(a => a.status))).map(s => ({ value:s,label:statusLabels[s] || s }))])
 const accountTone = (a: Account): Tone => !a.enabled ? 'neutral' : ({ normal:'success', error:'danger', quota_paused:'warning', quota_exhausted:'warning', rate_limited:'warning' } as Record<string,Tone>)[a.status] || 'info'
@@ -297,7 +297,7 @@ const statusOrder = ['normal', 'rate_limited', 'quota_exhausted', 'quota_paused'
 function accountSortValue(a: Account, key: string) {
   switch (key) {
     case 'identity': return a.name || a.email || a.id
-    case 'plan': return planLabel(a.planType)
+    case 'plan': return planSortRank(a.planType)
     case 'groups': return a.groups.map(g => g.name).sort(collator.compare).join('、')
     case 'status': return !a.enabled ? 6 : statusOrder.includes(a.status) ? statusOrder.indexOf(a.status) : 5
     case 'time': return jobOf(a)?.finishedAt || jobOf(a)?.createdAt || 0
@@ -725,7 +725,8 @@ async function syncSubscriptions() {
   await action(async () => {
     const r = await api.syncSubscriptions()
     await loadHealth()
-    notice.value = `订阅到期时间已同步：成功 ${r.synced} 个${r.missing ? `，无订阅信息 ${r.missing} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}。`
+    if (r.refreshed) void loadAccounts()
+    notice.value = `订阅到期已同步：成功 ${r.synced} 个${r.refreshed ? `（自动刷令牌 ${r.refreshed} 个）` : ''}${r.missing ? `，无订阅信息 ${r.missing} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}。`
   }, 'sync-subs')
 }
 async function applyNamingAll() {
@@ -908,9 +909,18 @@ async function refreshAccountToken(a: Account) {
       if (typeof res.enabled === 'boolean') target.enabled = res.enabled
       if (res.accessTokenExpiresAt !== undefined) target.accessTokenExpiresAt = res.accessTokenExpiresAt
     }
+    if (res.subscription) {
+      const existing = healthAccounts.value[a.id]
+      if (existing) {
+        existing.subscription = res.subscription
+      } else {
+        void loadHealth()
+      }
+    }
     const label = a.email || a.name
     const expText = res.accessTokenExpiresAtDisplay || (res.accessTokenExpiresAt ? date(res.accessTokenExpiresAt) : '')
-    notice.value = expText ? `已刷新 ${label} 的令牌（到期：${expText}）。` : `已刷新 ${label} 的令牌。`
+    const subDate = res.subscription?.expiresAt ? ` · 已同步订阅到期` : ''
+    notice.value = expText ? `已刷新 ${label} 的令牌（到期：${expText}${subDate}）。` : `已刷新 ${label} 的令牌${subDate}。`
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -1170,7 +1180,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 @click="openMove(option.group, option.target, option.rows)">{{ option.label }}</ZButton>
             </div></Transition>
             <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限与 RPM 上限" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发</ZButton>
-            <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
+            <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
           </div>
@@ -1193,7 +1203,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #plan="{row}">
             <div class="plan-cell">
               <div class="plan-head">
-                <span class="pill plan-pill" :style="planStyle(row.planType)" :title="row.planType || undefined">{{ row.planType || '未知' }}</span>
+                <span class="pill plan-pill" :class="planTierClass(row.planType)" :style="planStyle(row.planType)" :title="row.planType ? `${planDisplayName(row.planType)} (${row.planType})` : undefined">{{ planDisplayName(row.planType) }}</span>
                 <button
                   v-if="row.supported"
                   type="button"

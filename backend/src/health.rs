@@ -775,13 +775,41 @@ impl HealthStore {
             .unwrap_or(LifecyclePhase::Normal)
     }
 
-    pub fn subscription_stale(&self, account_id: &str, now_ms: u64, ttl_ms: u64) -> bool {
+    pub fn subscription_missing_expiry(&self, account_id: &str) -> bool {
         let shard = shard_of(account_id);
         self.shards[shard]
             .entries
             .get(account_id)
             .and_then(|r| r.subscription.as_ref())
-            .is_none_or(|sub| now_ms.saturating_sub(sub.checked_at) >= ttl_ms)
+            .and_then(|sub| sub.expires_at.as_deref())
+            .is_none_or(|s| s.trim().is_empty())
+    }
+
+    pub fn subscription_needs_sync(
+        &self,
+        account_id: &str,
+        now_ms: u64,
+        normal_ttl_ms: u64,
+        missing_ttl_ms: u64,
+    ) -> bool {
+        let shard = shard_of(account_id);
+        let Some(sub) = self.shards[shard]
+            .entries
+            .get(account_id)
+            .and_then(|r| r.subscription.as_ref())
+        else {
+            return true;
+        };
+        let ttl = if sub
+            .expires_at
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            missing_ttl_ms
+        } else {
+            normal_ttl_ms
+        };
+        now_ms.saturating_sub(sub.checked_at) >= ttl
     }
 
     pub async fn save_subscription(
@@ -1387,5 +1415,47 @@ mod tests {
         custom.plan_quota.insert("plus".into(), 99.0);
         assert!(!custom.migrate_legacy_defaults());
         assert_eq!(custom.plan_quota.get("plus"), Some(&99.0));
+    }
+
+    #[test]
+    fn subscription_needs_sync_retries_missing_expiry_sooner() {
+        let mut store = HealthStore::default();
+        let base = 10_000_000u64;
+        let normal_ttl = 12 * 3_600_000;
+        let missing_ttl = 30 * 60_000;
+
+        assert!(store.subscription_missing_expiry("a"));
+        assert!(store.subscription_needs_sync("a", base, normal_ttl, missing_ttl));
+
+        let shard = shard_of("a");
+        store.shards[shard].entries.insert(
+            "a".into(),
+            AccountHealthRecord {
+                subscription: Some(SubscriptionCache {
+                    expires_at: None,
+                    will_renew: None,
+                    billing_period: None,
+                    checked_at: base,
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(store.subscription_missing_expiry("a"));
+        assert!(!store.subscription_needs_sync("a", base + 10 * 60_000, normal_ttl, missing_ttl));
+        assert!(store.subscription_needs_sync("a", base + 31 * 60_000, normal_ttl, missing_ttl));
+
+        store.shards[shard]
+            .entries
+            .get_mut("a")
+            .unwrap()
+            .subscription = Some(SubscriptionCache {
+            expires_at: Some("2027-01-15T00:00:00Z".into()),
+            will_renew: Some(true),
+            billing_period: Some("monthly".into()),
+            checked_at: base,
+        });
+        assert!(!store.subscription_missing_expiry("a"));
+        assert!(!store.subscription_needs_sync("a", base + 2 * 3_600_000, normal_ttl, missing_ttl));
+        assert!(store.subscription_needs_sync("a", base + 13 * 3_600_000, normal_ttl, missing_ttl));
     }
 }

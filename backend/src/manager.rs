@@ -1895,7 +1895,7 @@ impl Manager {
                     let _ = self.lifecycle.flush_usage(host, deltas, now()).await;
                 }
                 if self.remaining() >= Duration::from_secs(15) {
-                    let _ = self.sync_stale_subscriptions(host, 3).await;
+                    let _ = self.sync_stale_subscriptions(host, 5).await;
                 }
             }
         }
@@ -2914,6 +2914,52 @@ impl Manager {
         Ok(json!({ "updated": updated, "skipped": skipped, "failed": failed, "errors": errors }))
     }
 
+    async fn fetch_subscription_with_auto_refresh(
+        host: &HostClient,
+        passive: &crate::passive::Monitor,
+        acct: &Account,
+    ) -> (
+        Result<Option<crate::health::SubscriptionCache>, PluginFault>,
+        bool,
+    ) {
+        let first = host::personal_info(host, &acct.id).await;
+        let has_expiry = matches!(
+            &first,
+            Ok(Some(sub)) if sub.expires_at.as_deref().is_some_and(|s| !s.trim().is_empty())
+        );
+        if has_expiry {
+            return (first, false);
+        }
+        let is_free = acct
+            .plan_type
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("free"));
+        if !acct.can_refresh_token || is_free {
+            return (first, false);
+        }
+        let Ok(data) = host::refresh_account_token(host, &acct.id).await else {
+            return (first, false);
+        };
+        let refreshed_acct = &data["account"];
+        passive.patch_cached_account_token(
+            &acct.id,
+            refreshed_acct["status"].as_str(),
+            refreshed_acct["enabled"].as_bool(),
+            if refreshed_acct.is_object() {
+                Some(
+                    refreshed_acct["accessTokenExpiresAt"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                )
+            } else {
+                None
+            },
+        );
+        let second = host::personal_info(host, &acct.id).await;
+        (second, true)
+    }
+
     pub async fn sync_subscriptions(
         &mut self,
         host: &HostClient,
@@ -2922,38 +2968,75 @@ impl Manager {
         let accounts = self.passive.accounts(host).await?;
         let filter: Option<BTreeSet<&str>> =
             account_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let targets: Vec<Account> = accounts
+            .into_iter()
+            .filter(|a| a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str())))
+            .collect();
         let mut synced = 0u32;
+        let mut refreshed = 0u32;
         let mut missing = 0u32;
         let mut failed = 0u32;
-        for acct in accounts
-            .iter()
-            .filter(|a| a.supported && filter.as_ref().is_none_or(|f| f.contains(a.id.as_str())))
-        {
-            match host::personal_info(host, &acct.id).await {
-                Ok(Some(sub)) => {
-                    self.health.save_subscription(host, &acct.id, sub).await?;
-                    synced += 1;
+        let passive = self.passive.clone();
+        for chunk in targets.chunks(6) {
+            let mut tasks = JoinSet::new();
+            for acct in chunk {
+                let h = host.clone();
+                let p = passive.clone();
+                let a = acct.clone();
+                tasks.spawn(async move {
+                    let (res, did_refresh) =
+                        Self::fetch_subscription_with_auto_refresh(&h, &p, &a).await;
+                    (a.id, res, did_refresh)
+                });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                let Ok((acct_id, res, did_refresh)) = joined else {
+                    failed += 1;
+                    continue;
+                };
+                if did_refresh {
+                    refreshed += 1;
                 }
-                Ok(None) => {
-                    self.health
-                        .save_subscription(
-                            host,
-                            &acct.id,
-                            crate::health::SubscriptionCache {
-                                expires_at: None,
-                                will_renew: None,
-                                billing_period: None,
-                                checked_at: now(),
-                            },
-                        )
-                        .await?;
-                    missing += 1;
+                match res {
+                    Ok(Some(sub))
+                        if sub
+                            .expires_at
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty()) =>
+                    {
+                        self.health.save_subscription(host, &acct_id, sub).await?;
+                        synced += 1;
+                    }
+                    Ok(Some(sub)) => {
+                        self.health.save_subscription(host, &acct_id, sub).await?;
+                        missing += 1;
+                    }
+                    Ok(None) => {
+                        self.health
+                            .save_subscription(
+                                host,
+                                &acct_id,
+                                crate::health::SubscriptionCache {
+                                    expires_at: None,
+                                    will_renew: None,
+                                    billing_period: None,
+                                    checked_at: now(),
+                                },
+                            )
+                            .await?;
+                        missing += 1;
+                    }
+                    Err(_) => failed += 1,
                 }
-                Err(_) => failed += 1,
             }
         }
         self.progress.set_health_revision(self.health.revision());
-        Ok(json!({ "synced": synced, "missing": missing, "failed": failed }))
+        Ok(json!({
+            "synced": synced,
+            "refreshed": refreshed,
+            "missing": missing,
+            "failed": failed,
+        }))
     }
 
     async fn sync_stale_subscriptions(
@@ -2961,25 +3044,52 @@ impl Manager {
         host: &HostClient,
         limit: usize,
     ) -> Result<(), PluginFault> {
-        const TTL_MS: u64 = 12 * 3_600_000;
+        const NORMAL_TTL_MS: u64 = 12 * 3_600_000;
+        const MISSING_TTL_MS: u64 = 30 * 60_000;
         let accounts = self.passive.accounts(host).await?;
         let current = now();
+        // Prioritize paid accounts that are missing a subscription expiry date so
+        // auto token refresh fills their dates first.
+        let mut candidates: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| {
+                a.supported
+                    && a.enabled
+                    && self.health.subscription_needs_sync(
+                        &a.id,
+                        current,
+                        NORMAL_TTL_MS,
+                        MISSING_TTL_MS,
+                    )
+            })
+            .collect();
+        candidates.sort_by_key(|a| {
+            let missing = self.health.subscription_missing_expiry(&a.id);
+            let is_free = a
+                .plan_type
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("free"));
+            match (missing, is_free) {
+                (true, false) => 0u8,
+                (false, false) => 1u8,
+                _ => 2u8,
+            }
+        });
         let mut count = 0usize;
-        for acct in accounts.iter().filter(|a| a.supported && a.enabled) {
-            if count >= limit || self.remaining() < Duration::from_secs(10) {
+        for acct in candidates {
+            if count >= limit || self.remaining() < Duration::from_secs(12) {
                 break;
             }
-            if !self.health.subscription_stale(&acct.id, current, TTL_MS) {
-                continue;
-            }
             count += 1;
-            let cache = match host::personal_info(host, &acct.id).await {
+            let (res, _) =
+                Self::fetch_subscription_with_auto_refresh(host, &self.passive, acct).await;
+            let cache = match res {
                 Ok(Some(sub)) => sub,
                 Ok(None) | Err(_) => crate::health::SubscriptionCache {
                     expires_at: None,
                     will_renew: None,
                     billing_period: None,
-                    checked_at: current,
+                    checked_at: now(),
                 },
             };
             let _ = self.health.save_subscription(host, &acct.id, cache).await;

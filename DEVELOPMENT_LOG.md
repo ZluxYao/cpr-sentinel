@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.8`：缺失到期日期账户自动刷令牌补齐与 6 路并发同步到期
+
+- **需求**：部分已付费账号在 CPR 中未显示订阅到期日期（`personal-info` 返回空），需在缺少到期日期时自动刷新一次 OAuth 令牌再拉取。
+- **改动**：
+  - 后端：
+    - `backend/src/health.rs`：新增 `subscription_missing_expiry()` 与 `subscription_needs_sync(normal_ttl=12h, missing_ttl=30m)`，使缺失到期日的账号每 30 分钟可重试一次而已有日期的账号保持 12 小时周期，并新增对应单元测试。
+    - `backend/src/manager.rs`：新增共享辅助函数 `fetch_subscription_with_auto_refresh()`（先查 `personal_info`，若缺失 `expiresAt` 或失败且账号支持凭据刷新且非 `free`，自动调用 `refresh_account_token` 更新缓存后重查 `personal_info`）；`sync_subscriptions` 升级为 6 路并发 `JoinSet` 并返回 `refreshed` 计数；后台 `sync_stale_subscriptions` 优先调度缺到期日的付费账号并将单轮上限由 3 提至 5。
+    - `backend/src/main.rs`：单号 `POST api/accounts/refresh` 刷令牌成功后顺带尽力拉取 `personal_info` 写入 `health` 并随响应返回 `subscription`。
+  - 前端：
+    - `frontend/src/api.ts`、`frontend/src/App.vue`：适配 `syncSubscriptions` 返回的 `refreshed` 计数（提示自动刷令牌数量并在有刷新时静默刷新账户缓存）与单号 `refreshAccountToken` 返回的 `subscription` 即时回填到表格行。
+    - `frontend/src/plans.ts`、`frontend/src/style.css`、`frontend/src/App.vue`、`frontend/src/components/LifecycleView.vue`、`frontend/src/components/QuotaSummaryStrip.vue`：新增 `planDisplayName()`、`planTierClass()`、`planSortRank()`，将 `prolite` / `pro` / `promax` 统一展示为 `Pro 100` / `Pro 200` / `Pro 500`，并设计浅/深色主题通用的递进质感徽章（`Plus` 清新蓝 < `Pro 100` 星云蓝紫渐变 < `Pro 200` 皇家紫红渐变白字 < `Pro 500` 黑金至尊渐变香槟金字），同步覆盖主表、筛选下拉、排序、顶部统计浮层与生命周期页。
+  - 版本与发布：递增补丁版本至 `0.1.8`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.8.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（63 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：同屏验证了 `Plus`、`Pro 100`、`Pro 200`、`Pro 500` 四档徽章文案与递进渐变视觉对比、顶部统计浮层套餐明细与零控制台报错。
+- **未验证项 / 限制**：真实 CPR 宿主机缺到期日期账号自动刷令牌回填效果待推送 `v0.1.8` 并更新后线上实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.7`：修复刷令牌路由注册、根治「回正常」队列锁阻塞、新增统一「改并发 / RPM」
 
 - **问题与需求（来自 `v0.1.6` 线上实测反馈）**：

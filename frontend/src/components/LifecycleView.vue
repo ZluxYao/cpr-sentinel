@@ -8,7 +8,7 @@ import { ZTable, type TableColumn } from '@codex-proxy/ui/table'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import ViewportDialog from './ViewportDialog.vue'
 import { api, date } from '../api'
-import { planStyle } from '../plans'
+import { planDisplayName, planStyle, planTierClass } from '../plans'
 import type { LifecycleProfileView, LifecycleResponse, LifecycleStage, MigrationPreview } from '../types'
 
 const props = defineProps<{ focusAccountId?: string | null }>()
@@ -362,10 +362,10 @@ onMounted(load)
             <template v-if="row.planHistory.length">
               <template v-for="(step, idx) in row.planHistory.slice(-4)" :key="`${step.plan}-${idx}-${step.at}`">
                 <ArrowRight v-if="idx > 0" :size="12" class="chain-arrow" aria-hidden="true" />
-                <span class="pill sm plan-pill" :style="planStyle(step.plan)" :title="`${step.plan} · ${date(step.at)}`">{{ step.plan }}</span>
+                <span class="pill sm plan-pill" :class="planTierClass(step.plan)" :style="planStyle(step.plan)" :title="`${planDisplayName(step.plan)} · ${date(step.at)}`">{{ planDisplayName(step.plan) }}</span>
               </template>
             </template>
-            <span v-else class="pill sm plan-pill" :style="planStyle(row.currentPlan)">{{ row.currentPlan || 'unknown' }}</span>
+            <span v-else class="pill sm plan-pill" :class="planTierClass(row.currentPlan)" :style="planStyle(row.currentPlan)">{{ planDisplayName(row.currentPlan) }}</span>
           </div>
         </template>
         <template #trajectory="{row}">
@@ -440,7 +440,7 @@ onMounted(load)
             <span class="field-label">套餐演进：</span>
             <template v-for="(step, idx) in activeProfile.planHistory" :key="`${step.plan}-${idx}`">
               <ArrowRight v-if="idx > 0" :size="13" class="chain-arrow" />
-              <span class="pill sm plan-pill" :style="planStyle(step.plan)" :title="`${step.source} · ${date(step.at)}${step.note ? ' · ' + step.note : ''}`">{{ step.plan }}</span>
+              <span class="pill sm plan-pill" :class="planTierClass(step.plan)" :style="planStyle(step.plan)" :title="`${step.source} · ${date(step.at)}${step.note ? ' · ' + step.note : ''}`">{{ planDisplayName(step.plan) }}</span>
             </template>
             <span v-if="!activeProfile.planHistory.length" class="cell-empty">暂无记录</span>
           </div>

@@ -35,9 +35,8 @@ function normalizeTier(planType: string | null | undefined): string {
   const raw = (planType || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
   if (!raw) return ''
   if (raw.includes('500') || raw.includes('promax')) return 'pro500'
-  if (raw.includes('200') || raw === 'chatgptpro') return 'pro200'
-  if (raw.includes('100') || raw === 'prolite') return 'pro100'
-  if (raw.includes('pro')) return 'pro'
+  if (raw.includes('100') || raw.includes('prolite')) return 'pro100'
+  if (raw.includes('200') || raw === 'chatgptpro' || raw === 'pro' || raw.includes('pro')) return 'pro200'
   if (raw.includes('plus')) return 'plus'
   if (raw.includes('team') || raw.includes('business') || raw.includes('enterprise')) return 'team'
   if (raw === 'go' || raw.includes('chatgptgo')) return 'go'
