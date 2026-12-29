@@ -1,5 +1,16 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — 新增脱敏推荐配置模板 `config.example.json` 并补充 `README.md` 导入说明
+
+- **需求**：将用户当前线上实战配置去除隐私并关闭企微 Webhook 后，以规范模板文件名纳入仓库供直接复用（含三态自动改名等完整策略），并在 `README.md` 写明导入后需要手动选择哪些分组与开关。
+- **改动**：
+  - 新增仓库根目录脱敏配置模板 [config.example.json](config.example.json)（完整复用 `tibo 探针` + 指纹复核、10 路并发 + 1500ms 错峰、8 小时复活观察、三态自动改名 `{状态码}-{档位码}-{套餐}-{邮箱}`、7 天额度基准、10 个账单地区标签、正常 35 分钟 / 降智 2 分钟定时模板与企微早晚报模板；清空 `keyId`、`normalGroupId`、`targetGroupId`、`schedules[*].schedule.filter.groups`、`wecom.webhookUrl`，并将依赖环境 ID/Key 的 `autoMoveGroup`、`passive.enabled`、`schedules[*].schedule.enabled`、`wecom.enabled` 设为 `false`，确保通过 `POST api/config/preview` 全量后端校验且无隐私泄露）。
+  - 更新 [README.md](README.md) 新增「快速导入推荐配置（`config.example.json`）」章节与逐项清单表格，明确标注计量 Key、正常分组、降智隔离分组、两条定时计划分组范围与企微 Webhook 的手动补选与开启顺序。
+  - 纯模板与文档变更，未改动插件代码与版本号（仍为 `v0.1.14`）。
+- **验证**：
+  - Node 脚本校验 `config.example.json` 合法 JSON、封装格式（`format: "cpr-sentinel-config"`、`version: 1`、`pluginId: "personal.cpr-sentinel"`），并正则核查零 `key_*` / `grp_*` / 企微 Webhook / 邮箱等隐私残留，通过。
+  - 通过 `scripts/protocol_smoke.py` 启动真实 Rust 插件进程 `backend/target/debug/cpr-sentinel`，调用 `POST api/config/preview` 实测导入 `config.example.json`，返回 HTTP 200 且全部字段通过内置指纹库与后端校验。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.14`：顶部「今日使用 / 缓存率」+ 批量「按付费等级」设置并发
 
 - **需求**：在顶部统计条增加全池「今日使用额度」和「缓存率」；在批量「改并发」弹窗支持按不同付费等级（`Pro 500 / Pro 200 / Pro 100 / Plus` 等）一次性分别设置并发上限。

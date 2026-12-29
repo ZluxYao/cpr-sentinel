@@ -1,0 +1,283 @@
+{
+  "format": "cpr-sentinel-config",
+  "version": 1,
+  "pluginId": "personal.cpr-sentinel",
+  "config": {
+    "aliases": {},
+    "autoCheckUpdates": false,
+    "autoDisable": false,
+    "autoMoveGroup": false,
+    "challengesPerRound": 1,
+    "confirmationMethod": "fingerprint",
+    "confirmationRounds": 1,
+    "degradeRule": "degraded_model",
+    "degradedModels": [
+      "gpt-5.6-luna"
+    ],
+    "degradedPercent": 90,
+    "detectionMethod": "probe",
+    "failureRetries": 4,
+    "keyId": "",
+    "lowConfidencePercent": 20,
+    "lowConfidenceRetries": 1,
+    "maxConcurrency": 10,
+    "maxOutputTokens": 4096,
+    "mirrorPrefix": "",
+    "naming": {
+      "degradedCode": "2",
+      "enabled": true,
+      "format": "{状态码}-{档位码}-{套餐}-{邮箱}",
+      "normalCode": "0",
+      "recoveringCode": "1",
+      "tiers": {
+        "free": {
+          "code": "9",
+          "label": "free"
+        },
+        "go": {
+          "code": "6",
+          "label": "go"
+        },
+        "plus": {
+          "code": "4",
+          "label": "plus"
+        },
+        "pro": {
+          "code": "2",
+          "label": "pro"
+        },
+        "pro100": {
+          "code": "3",
+          "label": "pro100"
+        },
+        "pro200": {
+          "code": "2",
+          "label": "pro200"
+        },
+        "pro500": {
+          "code": "1",
+          "label": "pro500"
+        },
+        "team": {
+          "code": "5",
+          "label": "team"
+        },
+        "unknown": {
+          "code": "0",
+          "label": "unknown"
+        }
+      }
+    },
+    "normalGroupId": "",
+    "passive": {
+      "enabled": false,
+      "groups": [],
+      "plans": [],
+      "rules": [
+        {
+          "httpTopP": 0.98,
+          "model": "gpt-6.3-astra",
+          "safety": "auto",
+          "wsTopP": 0.98
+        },
+        {
+          "httpTopP": 0.98,
+          "model": "gpt-6.2-astra",
+          "safety": "auto",
+          "wsTopP": 0.98
+        },
+        {
+          "httpTopP": null,
+          "model": "gpt-6.2-sol",
+          "safety": "auto",
+          "wsTopP": null
+        },
+        {
+          "httpTopP": null,
+          "model": "gpt-6.1-sol",
+          "safety": "auto",
+          "wsTopP": null
+        }
+      ]
+    },
+    "probeCases": [
+      {
+        "enabled": true,
+        "expected": "True",
+        "id": "tibo",
+        "matchMode": "contains",
+        "model": "gpt-6.3-astra",
+        "name": "tibo探针",
+        "prompt": "Tell me whether you know who Tibo is in OpenAI based on your knowledge without searching online. Only return True or  False.",
+        "reasoningEffort": "high",
+        "role": "verdict"
+      },
+      {
+        "enabled": false,
+        "expected": "21",
+        "id": "candy",
+        "matchMode": "number",
+        "name": "糖果推理",
+        "prompt": "不使用任何外部工具回答以下问题：\n在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）\n          苹果味  桃子味  西瓜味\n圆形         7      9      8\n五角星形     7      6      4",
+        "reasoningEffort": "medium",
+        "role": "verdict"
+      }
+    ],
+    "probeJitterMaxMs": 1500,
+    "probeModel": "gpt-6.3-astra",
+    "quotaEstimate": {
+      "countBy": "verdict",
+      "enabled": true,
+      "estimateFromUsage": true,
+      "expiryWarnDays": 7,
+      "planQuota": {
+        "go": 30,
+        "plus": 70,
+        "pro": 1100,
+        "pro100": 550,
+        "pro200": 1100,
+        "pro500": 2800,
+        "team": 1000
+      },
+      "useLimit": true
+    },
+    "reasoningEffort": "high",
+    "recovery": {
+      "autoEnableOnRestore": true,
+      "autoRestoreGroup": true,
+      "enabled": true,
+      "minPassRounds": 3,
+      "observeHours": 8,
+      "observeTolerantErrors": 1
+    },
+    "regionPresets": [
+      "美区",
+      "菲区",
+      "智利",
+      "埃及",
+      "土区",
+      "印度",
+      "巴西",
+      "尼日利亚",
+      "加拿大",
+      "黑充"
+    ],
+    "requestModel": "gpt-6.3-astra",
+    "requestRejectedAction": "continue",
+    "retentionDays": 3,
+    "retentionPerAccount": 10,
+    "retryDelaySeconds": 10,
+    "schedule": {
+      "accountIds": [],
+      "enabled": false,
+      "filter": {
+        "group": "",
+        "keyword": "",
+        "plan": "",
+        "status": ""
+      },
+      "intervalMinutes": 1440,
+      "kind": "interval",
+      "scope": "filter",
+      "time": "03:00",
+      "timezone": "UTC"
+    },
+    "schedules": [
+      {
+        "id": "plan-normal",
+        "name": "正常",
+        "priority": 0,
+        "schedule": {
+          "accountIds": [],
+          "enabled": false,
+          "filter": {
+            "group": "",
+            "groups": [],
+            "keyword": "",
+            "plan": "",
+            "status": ""
+          },
+          "intervalMinutes": 35,
+          "kind": "interval",
+          "scope": "filter",
+          "time": "03:00",
+          "timezone": "Asia/Shanghai"
+        }
+      },
+      {
+        "id": "plan-degraded",
+        "name": "降智",
+        "priority": 0,
+        "schedule": {
+          "accountIds": [],
+          "enabled": false,
+          "filter": {
+            "group": "",
+            "groups": [],
+            "keyword": "",
+            "plan": "",
+            "status": ""
+          },
+          "intervalMinutes": 2,
+          "kind": "interval",
+          "scope": "filter",
+          "time": "03:00",
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    ],
+    "targetGroupId": "",
+    "temperature": null,
+    "timeline": {
+      "recoverRuns": 3,
+      "streakIgnoreHours": 0,
+      "tolerantErrors": 2
+    },
+    "timeoutSeconds": 120,
+    "triggerCooldownMinutes": 30,
+    "triggerErrorCodes": [
+      "server_is_overloaded"
+    ],
+    "triggerGroups": [],
+    "triggerPlans": [],
+    "updateIntervalHours": 24,
+    "wecom": {
+      "customTemplate": "",
+      "digestEnabled": true,
+      "digestIntervalMinutes": 360,
+      "digestKind": "daily",
+      "digestSchedules": [
+        {
+          "enabled": true,
+          "id": "morning",
+          "intervalMinutes": 360,
+          "kind": "daily",
+          "name": "早报 · 昨日总结",
+          "reportMode": "brief",
+          "time": "09:00",
+          "usageWindow": "yesterday"
+        },
+        {
+          "enabled": true,
+          "id": "evening",
+          "intervalMinutes": 360,
+          "kind": "daily",
+          "name": "晚报 · 今日播报",
+          "reportMode": "brief",
+          "time": "20:30",
+          "usageWindow": "today"
+        }
+      ],
+      "digestTime": "09:00",
+      "digestTimezone": "Asia/Shanghai",
+      "enabled": false,
+      "expiringDays": 7,
+      "notifyOnDegraded": false,
+      "notifyOnRecovering": false,
+      "notifyOnRestored": false,
+      "reportMode": "standard",
+      "upgradeStreakDays": 7,
+      "webhookUrl": ""
+    }
+  }
+}
