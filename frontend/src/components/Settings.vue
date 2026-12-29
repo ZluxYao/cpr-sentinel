@@ -2041,7 +2041,7 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .wecom-tpl-tab.active { background: var(--accent-tint); color: var(--accent-text); font-weight: 600; }
 .wecom-mod-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .wecom-tpl-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.wecom-copy-ok { margin: 0; font-size: 12px; color: #0f8a5f; font-weight: 500; }
+.wecom-copy-ok { margin: 0; font-size: 12px; color: var(--green-text); font-weight: 500; }
 .wecom-vars { display: flex; flex-wrap: wrap; gap: 5px; }
 .wecom-var-chip {
   height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--separator-strong);

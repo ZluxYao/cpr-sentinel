@@ -3,13 +3,13 @@
 >
 > **CPR 哨兵（`cpr-sentinel`）** 基于 [Victor-Tau/cpr-jzjc](https://github.com/Victor-Tau/cpr-jzjc) `v3.7.2`（MIT）独立二次开发，插件 ID 为 `personal.cpr-sentinel`，可与原版插件在 CPR 中并存，并兼容导入原版配置备份 JSON。
 >
-> 当前版本：**`v0.1.20`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
+> 当前版本：**`v0.1.21`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
 
 # CPR 哨兵（cpr-sentinel）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CPR 3.70.0](https://img.shields.io/badge/CPR-3.70.0--rc.4_to_3.70.0-2563eb.svg)](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0)
-[![Release v0.1.20](https://img.shields.io/badge/Release-v0.1.20-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
+[![Release v0.1.21](https://img.shields.io/badge/Release-v0.1.21-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
 
 面向 **Codex Proxy RS（CPR）** 的全链路账号智商检测、复活观察、7 天额度预估、充值账单地区管理、企业微信日报与**永久沉淀生命周期回本分析**插件。
 
@@ -50,7 +50,7 @@
 
 ### 首次安装
 
-1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.20-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.21-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
 2. 在 CPR 管理页面打开 **插件管理 → 安装插件 → 上传包**，上传压缩包并启用。
 3. 打开 **CPR 哨兵 → 参数配置**（支持一键导入下方推荐配置模板，或手动逐项配置）：
    - 在「检测请求」选择计量 Key，确认并发数与随机错峰延迟；
@@ -87,6 +87,7 @@
 
 | 版本 | 主要更新 |
 | --- | --- |
+| **[v0.1.21](docs/releases/v0.1.21.md)** | 全面完善与 CPR 宿主**深色 / 浅色模式及主题配色**的原生联动：加固 `codex-proxy-themechange` 同步、`tokens.css` 直接继承宿主 `--z-color-*` 容器/文字/边框/主色，并修复深色模式下 40+ 处低对比度硬编码字色与上限刻度线 |
 | **[v0.1.20](docs/releases/v0.1.20.md)** | 修复顶部「按限制最大额度 / 剩余可用（按限制）」、账户行 `剩 $X` 及企微日报未按各号 **7d 调度上限 %**（如 `限85%`）折算的问题，悬停同步展示 `限N%可用上限`、`按限制剩余` 与 `不限剩余` |
 | **[v0.1.19](docs/releases/v0.1.19.md)** | 批量「使用额度上限（5h / 7d %）」新增 **「按付费等级」** 独立设置（与按等级改并发一次合并提交）；主表工具栏新增 **「一键改名」** 按钮；账户主表默认按账户名升序排列 |
 | **[v0.1.18](docs/releases/v0.1.18.md)** | 企业微信定时日报全面改为**真实业务用量**（自动扣除检测计量 Key 测试消耗，并开放缓存率/测试消耗/全部消耗变量）；`精简日报 / 标准汇总 / 自定义` 全部模板支持直接编辑、0ms 实时预览、恢复默认与一键「**复制给 AI 改**」 |

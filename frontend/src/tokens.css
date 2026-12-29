@@ -10,39 +10,40 @@
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Surfaces */
-  /* The host injects its page colour on <html>; using it hides the iframe edge. */
+  /* Surfaces: inherit CPR host's --z-* theme tokens so light/dark and custom presets match seamlessly. */
   --canvas: var(--z-color-bg-layout, #f5f5f7);
-  --surface: #ffffff;
-  --surface-raised: #ffffff;
-  --surface-fill: #f2f2f5;          /* inset wells, read-only values */
+  --surface: var(--z-color-bg-container, #ffffff);
+  --surface-raised: var(--z-color-bg-elevated, #ffffff);
+  --surface-fill: var(--z-color-fill-alter, #f2f2f5);          /* inset wells, read-only values */
   --material: color-mix(in srgb, var(--canvas) 72%, transparent);
-  --material-raised: rgb(255 255 255 / 86%);
+  --material-raised: color-mix(in srgb, var(--surface-raised) 88%, transparent);
   --material-solid: var(--canvas);
 
   /* Labels */
-  --label: #1d1d1f;
-  --label-2: #4e4e53;
-  --label-3: #6a6a70;
-  --label-disabled: #a1a1a6;
+  --label: var(--z-color-text, #1d1d1f);
+  --label-2: var(--z-color-text-secondary, #4e4e53);
+  --label-3: var(--z-color-text-tertiary, #6a6a70);
+  --label-disabled: var(--z-color-text-disabled, #a1a1a6);
 
   /* Lines and fills */
-  --separator: rgb(60 60 67 / 13%);
-  --separator-strong: rgb(60 60 67 / 22%);
+  --separator: var(--z-color-border-secondary, rgb(60 60 67 / 13%));
+  --separator-strong: var(--z-color-border, rgb(60 60 67 / 22%));
   --hairline: rgb(0 0 0 / 10%);
   --fill-1: rgb(120 120 128 / 8%);   /* hover */
   --fill-2: rgb(120 120 128 / 14%);  /* pressed, idle wells */
   --fill-3: rgb(120 120 128 / 22%);  /* tracks */
 
   /* Accent and status. *-text variants keep 4.5:1 on surfaces. */
-  --accent: #0071e3;
-  --accent-hover: #0077ed;
-  --accent-pressed: #0062c4;
-  --accent-text: #0066cc;
+  --accent: var(--z-color-primary, #0071e3);
+  --accent-hover: var(--z-color-primary-hover, color-mix(in srgb, var(--accent) 88%, white));
+  --accent-pressed: var(--z-color-primary-active, color-mix(in srgb, var(--accent) 86%, black));
+  --accent-text: var(--z-color-primary-text, var(--accent));
   --on-accent: #ffffff;
-  --red: #ff3b30;     --red-text: #c41a16;
-  --orange: #ff9500;  --orange-text: #a24b00;
-  --green: #34c759;   --green-text: #1d7a35;
+  --red: #ff3b30;     --red-text: #dc2626;
+  --orange: #ff9500;  --orange-text: #b45309;
+  --green: #10b981;   --green-text: #0f8a5f;
+  --teal-text: #0f766e;
+  --info-text: #0284c7;
   --tint-strength: 12%;
   --accent-tint: color-mix(in srgb, var(--accent) 10%, var(--surface));
   --accent-tint-strong: color-mix(in srgb, var(--accent) 16%, var(--surface));
@@ -119,41 +120,43 @@
 
 :root[data-theme=dark] {
   color-scheme: dark;
-  --canvas: var(--z-color-bg-layout, #111113);
-  --surface: #1c1c1e;
-  --surface-raised: #2c2c2e;
-  --surface-fill: #242427;
-  --material-raised: rgb(44 44 46 / 86%);
-  --material-solid: #1c1c1e;
-  --label: #f5f5f7;
-  --label-2: #aeaeb2;
-  --label-3: #9a9aa0;
-  --label-disabled: #5f5f64;
-  --separator: rgb(235 235 245 / 11%);
-  --separator-strong: rgb(235 235 245 / 18%);
-  --hairline: rgb(255 255 255 / 9%);
-  --fill-1: rgb(120 120 128 / 16%);
-  --fill-2: rgb(120 120 128 / 24%);
-  --fill-3: rgb(120 120 128 / 32%);
-  --accent: #0a84ff;
-  --accent-hover: #2b95ff;
-  --accent-pressed: #0071e3;
-  --accent-text: #4aa3ff;
-  --red: #ff453a;     --red-text: #ff6961;
-  --orange: #ff9f0a;  --orange-text: #ffa340;
-  --green: #30d158;   --green-text: #4cd964;
+  --canvas: var(--z-color-bg-layout, #0b111c);
+  --surface: var(--z-color-bg-container, #111a29);
+  --surface-raised: var(--z-color-bg-elevated, #162133);
+  --surface-fill: var(--z-color-fill-alter, #162133);
+  --material-raised: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  --material-solid: var(--surface);
+  --label: var(--z-color-text, #d8e2ee);
+  --label-2: var(--z-color-text-secondary, #bac4d2);
+  --label-3: var(--z-color-text-tertiary, #a3aebf);
+  --label-disabled: var(--z-color-text-disabled, #64748b);
+  --separator: var(--z-color-border-secondary, rgb(235 235 245 / 11%));
+  --separator-strong: var(--z-color-border, rgb(235 235 245 / 18%));
+  --hairline: rgb(255 255 255 / 10%);
+  --fill-1: rgb(148 163 184 / 14%);
+  --fill-2: rgb(148 163 184 / 22%);
+  --fill-3: rgb(148 163 184 / 30%);
+  --accent: var(--z-color-primary, #5983f4);
+  --accent-hover: var(--z-color-primary-hover, color-mix(in srgb, var(--accent) 85%, white));
+  --accent-pressed: var(--z-color-primary-active, color-mix(in srgb, var(--accent) 86%, black));
+  --accent-text: var(--z-color-primary-text, #7ea4ff);
+  --red: #f87171;     --red-text: #f87171;
+  --orange: #fbbf24;  --orange-text: #fbbf24;
+  --green: #34d399;   --green-text: #34d399;
+  --teal-text: #2dd4bf;
+  --info-text: #38bdf8;
   --tint-strength: 18%;
-  --accent-tint: color-mix(in srgb, var(--accent) 18%, var(--surface));
-  --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  --accent-tint: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  --accent-tint-strong: color-mix(in srgb, var(--accent) 30%, var(--surface));
   --orange-tint: color-mix(in srgb, var(--orange) 18%, var(--surface));
-  --neutral-tint: color-mix(in srgb, #8e8e93 20%, var(--surface));
+  --neutral-tint: color-mix(in srgb, #94a3b8 20%, var(--surface));
   --focus-ring: color-mix(in srgb, var(--accent) 65%, transparent);
-  --thumb: #636366;
-  --shadow-card: 0 0 0 0.5px var(--hairline);
-  --shadow-control: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 1.5px rgb(0 0 0 / 30%);
-  --shadow-raised: 0 0 0 0.5px rgb(255 255 255 / 12%), 0 8px 28px rgb(0 0 0 / 50%);
-  --shadow-sheet: 0 0 0 0.5px rgb(255 255 255 / 12%), 0 28px 72px rgb(0 0 0 / 60%);
-  --scrim: rgb(0 0 0 / 48%);
+  --thumb: var(--surface-raised);
+  --shadow-card: 0 0 0 1px var(--separator);
+  --shadow-control: 0 0 0 1px var(--separator-strong), 0 1px 2px rgb(0 0 0 / 28%);
+  --shadow-raised: 0 0 0 1px var(--separator-strong), 0 10px 30px rgb(0 0 0 / 50%);
+  --shadow-sheet: 0 0 0 1px var(--separator-strong), 0 28px 72px rgb(0 0 0 / 60%);
+  --scrim: rgb(0 0 0 / 52%);
 }
 
 /* Larger targets for touch input (44 px for primary hit areas). */
@@ -240,9 +243,9 @@ body {
   --z-color-error-container: var(--red-tint);
   --z-color-error-on-container: var(--red-text);
 
-  --z-button-primary-bg: #0071e3;
-  --z-button-primary-hover-bg: #0077ed;
-  --z-button-primary-active-bg: #0062c4;
+  --z-button-primary-bg: var(--accent);
+  --z-button-primary-hover-bg: var(--accent-hover);
+  --z-button-primary-active-bg: var(--accent-pressed);
   --z-button-primary-color: var(--on-accent);
   --z-button-secondary-bg: var(--surface);
   --z-button-secondary-hover-bg: color-mix(in srgb, var(--label) 4%, var(--surface));

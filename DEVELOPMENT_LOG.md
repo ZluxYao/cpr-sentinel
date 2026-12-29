@@ -1,5 +1,22 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.21`：完善与 CPR 宿主深浅色模式及主题配色的原生联动 + 深色高对比度适配
+
+- **问题**：用户反馈插件界面与 CPR 系统的深色/浅色主题联动体验不佳。
+- **排查与根因**（已核查 CPR 宿主 `plugin-management-frame/bridge-runtime.ts`、`frame.ts` 与 `usePluginFrameSession.ts`）：
+  1. `frontend/src/main.ts` 监听 `codex-proxy-themechange` 时未读取 `event.detail.theme`，且若桥接对象未就绪会直接将 `html[data-theme]` 覆写为 `'light'`，同时未同步 `style.colorScheme` 与 `.dark` 类名。
+  2. `frontend/src/tokens.css` 仅读取了 `--z-color-bg-layout`，而将 `--surface`（`#ffffff` / `#1c1c1e`）、`--surface-raised`、`--surface-fill`、`--label*`、`--separator*`、`--accent` 及 `--z-button-primary-bg`（`#0071e3`）全部写死并在 `body` 上覆盖了宿主注入的 `--z-color-*`，导致深色模式下出现暖灰卡片浮在 CPR 深海蓝底色上的割裂感，且不跟随 CPR 自定义主题色。
+  3. 顶部统计条、账户主表、健康单元格、生命周期页、时间线弹窗与设置页中存在 40+ 处硬编码浅色深字（如 `#0f766e`、`#0f8a5f`、`#0369a1`、`#b45309`、`#dc2626`、未定义的 `--c-muted` / `--tint` 及深色上限刻度线 `rgba(15,23,42,0.45)`），深色模式下明显发暗甚至不可见。
+- **改动**：
+  - `frontend/src/main.ts`：重构 `applyHostTheme`，按 `event.detail.theme → window.codexProxyPlugin.theme → html[data-theme] → prefers-color-scheme` 优先级同步 `dataset.theme`、`style.colorScheme` 与 `.dark` 类名。
+  - `frontend/src/tokens.css`：`:root` 与 `:root[data-theme=dark]` 全面继承 CPR 宿主 `--z-color-bg-container` / `--z-color-bg-elevated` / `--z-color-fill-alter` / `--z-color-text*` / `--z-color-border*` / `--z-color-primary*`，`--z-button-primary-bg` 绑定 `var(--accent)`，并定义深浅两套高对比度语义文字色（`--green-text`、`--teal-text`、`--info-text`、`--orange-text`、`--red-text`）。
+  - `frontend/src/components/QuotaSummaryStrip.vue`、`frontend/src/style.css`、`frontend/src/components/HealthCell.vue`、`frontend/src/components/LifecycleView.vue`、`frontend/src/components/TimelineModal.vue`、`frontend/src/components/Settings.vue`：将 40+ 处硬编码深色文字、未定义变量与 7d 上限刻度线全面切换为语义变量。
+  - 版本与文档：递增补丁版本至 `0.1.21`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.21.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、`cargo test --locked --offline --test host_compatibility` 通过。
+  - 浏览器模拟实测（1440×900，注入 CPR 真实 `@codex-proxy/ui` 深/浅 `--z-color-*` Token）：验证深色模式（`?theme=dark`）下 `账户检测` 主表、`今日真实` 浮层与 `生命周期` 页全部无缝融合 CPR 深海蓝（`#0B111C` / `#111A29` / `#162133`）表面，绿/青/蓝/琥珀/红语义字色与上限刻度线清晰锐利；验证浅色模式（`?theme=light`）零回归，无控制台报错与水平溢出。
+- **未验证项 / 限制**：真实 CPR 宿主机点击右上角明暗/配色切换按钮时的跨 iframe 实时热切换效果待用户推送构建并更新插件后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.20`：按限制额度口径接入 7d 调度上限 % 折算（顶部统计条 + 账户行 + 企微日报）
 
 - **问题**：用户反馈在账号普遍设置 7d 调度上限（如 `限85%`）的情况下，顶部 `按限制最大额度` / `剩余可用（按限制）` 与不限数值几乎一致，单账号行内 `剩 $X` 及悬停提示仍按 `100% - 已用%` 计算，未扣除 7d 上限限制。

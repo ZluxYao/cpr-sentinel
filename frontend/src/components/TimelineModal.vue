@@ -301,8 +301,8 @@ const phaseBadge = computed(() => {
 }
 .tl-rec-chip {
   font-size: 12px;
-  color: #0369a1;
-  background: rgba(14, 165, 233, 0.12);
+  color: var(--info-text);
+  background: color-mix(in srgb, var(--info-text) 14%, transparent);
   padding: 2px 8px;
   border-radius: 6px;
   font-weight: 500;
@@ -337,8 +337,8 @@ const phaseBadge = computed(() => {
   font-weight: 600;
   color: var(--label);
 }
-.tl-kpi > strong.tone-success { color: #0f8a5f; }
-.tl-kpi > strong.tone-danger { color: #dc2626; }
+.tl-kpi > strong.tone-success { color: var(--green-text); }
+.tl-kpi > strong.tone-danger { color: var(--red-text); }
 .tl-kpi > small {
   font-size: 11.5px;
   color: var(--label-2);
@@ -550,7 +550,7 @@ const phaseBadge = computed(() => {
   overflow-y: auto;
   user-select: text;
 }
-.tl-bar-detail-pre.is-error { border-color: rgba(245, 158, 11, 0.45); color: #b45309; }
+.tl-bar-detail-pre.is-error { border-color: rgba(245, 158, 11, 0.45); color: var(--orange-text); }
 .tl-bar-detail-pre.is-fail { border-color: rgba(239, 68, 68, 0.35); }
 .tl-list {
   display: flex;
