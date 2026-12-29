@@ -125,8 +125,13 @@ fn shift_cycle_start(end_ms: u64, billing_period: Option<&str>) -> u64 {
         })
 }
 
+fn canonical_lifecycle_plan(raw_plan: Option<&str>) -> String {
+    let key = normalize_plan_key(raw_plan);
+    if key == "pro" { "pro200".into() } else { key }
+}
+
 fn is_paid_plan(plan: &str) -> bool {
-    let p = normalize_plan_key(Some(plan));
+    let p = canonical_lifecycle_plan(Some(plan));
     !matches!(p.as_str(), "free" | "unknown" | "")
 }
 
@@ -376,14 +381,37 @@ impl LifecycleProfile {
     }
 
     fn record_plan(&mut self, raw_plan: Option<&str>, at: u64, source: &str, note: &str) -> bool {
-        let plan = normalize_plan_key(raw_plan);
-        if plan == "unknown" && !self.current_plan.is_empty() && self.current_plan != "unknown" {
+        let plan = canonical_lifecycle_plan(raw_plan);
+        let cur = canonical_lifecycle_plan(Some(&self.current_plan));
+        if plan == "unknown" && !cur.is_empty() && cur != "unknown" {
             return false;
         }
-        if self.current_plan == plan && !self.plan_history.is_empty() {
-            return false;
+        // Compact any legacy "pro" vs "pro200" aliases already in history.
+        let mut compacted = false;
+        for step in &mut self.plan_history {
+            let norm = canonical_lifecycle_plan(Some(&step.plan));
+            if step.plan != norm {
+                step.plan = norm;
+                compacted = true;
+            }
         }
-        let prev = self.current_plan.clone();
+        let mut deduped: Vec<PlanStep> = Vec::with_capacity(self.plan_history.len());
+        for step in self.plan_history.drain(..) {
+            if deduped.last().is_some_and(|prev| prev.plan == step.plan) {
+                compacted = true;
+                continue;
+            }
+            deduped.push(step);
+        }
+        self.plan_history = deduped;
+        if cur == plan && !self.plan_history.is_empty() {
+            if self.current_plan != plan {
+                self.current_plan = plan;
+                return true;
+            }
+            return compacted;
+        }
+        let prev = cur;
         self.current_plan = plan.clone();
         if self
             .plan_history
@@ -2115,6 +2143,70 @@ impl LifecycleStore {
         Ok(stats)
     }
 
+    pub fn delete_in_memory(&mut self, ids: &[String]) -> usize {
+        let mut seen = BTreeSet::new();
+        let mut deleted = 0usize;
+        for raw in ids {
+            let key = raw.trim();
+            if key.is_empty() || !seen.insert(key.to_owned()) {
+                continue;
+            }
+            if self.take_profile(key).is_some() {
+                deleted += 1;
+            }
+        }
+        deleted
+    }
+
+    pub async fn delete_profiles(
+        &mut self,
+        host: &HostClient,
+        ids: &[String],
+    ) -> Result<usize, PluginFault> {
+        if ids.is_empty() {
+            return Err(fault("请选择要删除的生命周期档案"));
+        }
+        if ids.len() > 500 {
+            return Err(fault("单次最多删除 500 个生命周期档案"));
+        }
+        self.load(host).await?;
+        let deleted = self.delete_in_memory(ids);
+        if deleted > 0 {
+            self.save_dirty(host).await?;
+        }
+        Ok(deleted)
+    }
+
+    pub fn clear_in_memory(&mut self) -> usize {
+        let mut cleared = 0usize;
+        for (shard_idx, bucket) in self.shards.iter_mut().enumerate() {
+            if !bucket.entries.is_empty() {
+                cleared += bucket.entries.len();
+                bucket.entries.clear();
+                bucket.dirty = true;
+                if self.index.shards.insert(shard_idx) {
+                    self.index_dirty = true;
+                }
+            }
+        }
+        cleared
+    }
+
+    pub async fn reset_all(
+        &mut self,
+        host: &HostClient,
+        accounts: &[Account],
+        health: &HealthStore,
+        timeline_cfg: &TimelineConfig,
+        now_ms: u64,
+    ) -> Result<(usize, ReconcileStats), PluginFault> {
+        self.load(host).await?;
+        let cleared = self.clear_in_memory();
+        let stats = self.reconcile_in_memory(accounts, health, timeline_cfg, now_ms);
+        self.save_dirty(host).await?;
+        Ok((cleared, stats))
+    }
+
     /// Queries CPR usage statistics for all billing cycles of one profile and persists improvements.
     pub async fn refresh_profile_cycles(
         &mut self,
@@ -3295,6 +3387,8 @@ mod tests {
         assert!(!p.record_plan(Some("free"), 2000, "auto", ""));
         assert!(p.record_plan(Some("plus"), 3000, "auto", ""));
         assert!(p.record_plan(Some("pro200"), 4000, "auto", ""));
+        // Plain "pro" from CPR aliases "pro200" and must not create "Pro 200 -> Pro 200"
+        assert!(!p.record_plan(Some("pro"), 5000, "auto", ""));
         assert_eq!(
             p.plan_history
                 .iter()
@@ -3508,5 +3602,34 @@ mod tests {
         assert_eq!(ghost.archive_reason, "不在当前 CPR 账户池");
         assert!((ghost.output.migrated_usd - 5636.7).abs() < 1e-6);
         assert!(ghost.archived_at.is_some());
+    }
+
+    #[test]
+    fn delete_profiles_removes_selected_and_keeps_others() {
+        let mut store = LifecycleStore {
+            loaded: true,
+            ..Default::default()
+        };
+        for id in ["archive:junk1", "archive:junk2", "cpr_keep"] {
+            let s = shard_of(id);
+            store.shards[s].entries.insert(
+                id.into(),
+                LifecycleProfile {
+                    id: id.into(),
+                    account_name: id.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let deleted = store.delete_in_memory(&[
+            "archive:junk1".into(),
+            "archive:junk1".into(),
+            "archive:missing".into(),
+            "archive:junk2".into(),
+        ]);
+        assert_eq!(deleted, 2);
+        assert!(store.profile_of("archive:junk1").is_none());
+        assert!(store.profile_of("archive:junk2").is_none());
+        assert!(store.profile_of("cpr_keep").is_some());
     }
 }

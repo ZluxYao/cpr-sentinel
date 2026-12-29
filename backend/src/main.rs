@@ -67,6 +67,8 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/lifecycle/sync"),
         ("POST", "api/lifecycle/reconcile"),
         ("POST", "api/lifecycle/update"),
+        ("POST", "api/lifecycle/delete"),
+        ("POST", "api/lifecycle/reset"),
         ("POST", "api/migration/preview"),
         ("POST", "api/migration/import"),
         ("GET", "api/snapshot/export"),
@@ -933,6 +935,21 @@ async fn handle_locked(
                 serde_json::from_value(body).map_err(|_| host::fault("档案更新参数无效"))?;
             m.update_lifecycle(h, patch).await
         }
+        ("POST", "api/lifecycle/delete") => {
+            let ids: Vec<String> = if let Some(arr) = body.get("ids") {
+                serde_json::from_value(arr.clone())
+                    .map_err(|_| host::fault("档案 ID 列表格式无效"))?
+            } else {
+                let id = body["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| host::fault("缺少档案 ID"))?;
+                vec![id.to_owned()]
+            };
+            m.delete_lifecycle(h, &ids).await
+        }
+        ("POST", "api/lifecycle/reset") => m.reset_lifecycle(h).await,
         ("POST", "api/migration/preview") => {
             let bundle: lifecycle::MigrationBundle =
                 serde_json::from_value(body).map_err(|_| host::fault("迁移文件格式无效"))?;
@@ -1791,6 +1808,8 @@ mod tests {
             ("POST", "api/lifecycle/sync"),
             ("POST", "api/lifecycle/reconcile"),
             ("POST", "api/lifecycle/update"),
+            ("POST", "api/lifecycle/delete"),
+            ("POST", "api/lifecycle/reset"),
             ("POST", "api/wecom/preview"),
             ("POST", "api/wecom/test"),
         ] {

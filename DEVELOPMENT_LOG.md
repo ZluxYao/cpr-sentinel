@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.24`：生命周期支持手动删除 + 一键「清空并从 CPR 重建」+ 修复 `Pro 200 → Pro 200` 重复套餐
+
+- **需求与问题**：
+  1. 用户需要手动删除不需要的生命周期历史归档记录（单删 + 批量删）；
+  2. 迁入旧 `sub2api` 数据后与 CPR 数据出现口径冲突（且出现 `Pro 200 → Pro 200` 重复套餐阶段），用户希望放弃迁入历史，一键清空并按当前 CPR 重建纯净数据。
+- **根因与改动**：
+  - 后端 `backend/src/lifecycle.rs`、`backend/src/manager.rs`、`backend/src/main.rs`：
+    - `LifecycleStore` 新增 `delete_in_memory` / `delete_profiles`（`POST api/lifecycle/delete`，单次最多 500 条）与 `clear_in_memory` / `reset_all`（`POST api/lifecycle/reset`，清空全部分片后立即按当前 CPR 现存账号 + 当期周期重建纯净档案）；
+    - 新增 `canonical_lifecycle_plan` 将 CPR 的 `pro` 别名规范为 `pro200`，并在 `record_plan` 自动合并相邻相同套餐步骤，根治 `Pro 200 → Pro 200`；
+    - 在 `registration()` 与 `handle()` 补齐 `POST api/lifecycle/delete` 与 `POST api/lifecycle/reset`，更新 `tracks_plan_evolution_without_duplicates`（覆盖 `pro200` + `pro` 去重）并新增 `delete_profiles_removes_selected_and_keeps_others`。
+  - 前端 `frontend/src/api.ts`、`frontend/src/components/LifecycleView.vue`：
+    - 新增勾选列、批量选择栏（`删除所选（N）` + `清空并从 CPR 重建`）、行内快捷删除图标与档案弹窗底部「删除档案」按钮，并配独立二次确认弹窗（明确说明不影响 CPR 账号本身）。
+  - 版本与文档：递增补丁版本至 `0.1.24`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.24.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过，`node scripts/api_smoke.mjs` 通过，Python 严格校验 `plugin.json` / `package.json` / `Cargo.toml` 语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --locked --offline`（72 项单元测试含 `delete_profiles_removes_selected_and_keeps_others`、`tracks_plan_evolution_without_duplicates` 与路由注册断言 + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送构建并在 CPR 宿主机更新插件后，实测「清空并从 CPR 重建」与勾选批量删除交互。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.23`：生命周期非 CPR 账号一律归档 +「一键整理」+ 默认「正常使用中」
 
 - **问题与需求**：用户从 `sub2api-z` 迁入生命周期数据后，原 `sub2api` 中不在当前 CPR 账户池里的账号（如外部 API 账号 `000 cpr`、`00 team fast` 等）仍被标为「正常使用中」，且生命周期页默认未筛选「正常使用中」；需要「不在 CPR 的账号一律算已删除归档」、提供「一键整理」功能，并默认显示「正常使用中」。

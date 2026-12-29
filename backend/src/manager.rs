@@ -3247,6 +3247,45 @@ impl Manager {
         Ok(json!({ "profile": view }))
     }
 
+    pub async fn delete_lifecycle(
+        &mut self,
+        host: &HostClient,
+        ids: &[String],
+    ) -> Result<Value, PluginFault> {
+        let deleted = self.lifecycle.delete_profiles(host, ids).await?;
+        self.health.load(host).await?;
+        let mut snap = self.lifecycle.snapshot(Some(&self.health), now());
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("deleted".into(), json!(deleted));
+        }
+        Ok(snap)
+    }
+
+    pub async fn reset_lifecycle(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let ts = now();
+        let _ = self.usage_acc.take();
+        let accounts = host::accounts(host).await?;
+        self.health.load(host).await?;
+        let (cleared, stats) = self
+            .lifecycle
+            .reset_all(
+                host,
+                &accounts,
+                &self.health,
+                &self.control.config.timeline,
+                ts,
+            )
+            .await?;
+        let _ = self.lifecycle.refresh_active_current_cycles(host, ts).await;
+        self.last_lifecycle_sync_at = ts;
+        let mut snap = self.lifecycle.snapshot(Some(&self.health), ts);
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("cleared".into(), json!(cleared));
+            obj.insert("reconcile".into(), json!(stats));
+        }
+        Ok(snap)
+    }
+
     pub async fn preview_migration(
         &mut self,
         host: &HostClient,

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Archive, ArrowRight, Calendar, CircleCheck, Copy, DollarSign, Download, Layers, ListChecks, Pencil, Plus, RefreshCw, Search, SearchX, Trash2, TrendingUp, Upload } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
+import { ZCheckbox } from '@codex-proxy/ui/checkbox'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
 import { ZTable, type TableColumn } from '@codex-proxy/ui/table'
@@ -95,14 +96,97 @@ const filtered = computed(() => {
 })
 
 const columns: TableColumn<LifecycleProfileView>[] = [
+  { key: 'select', label: '', kind: 'selection', width: 40 },
   { key: 'account', label: '账户 / 沉淀状态', kind: 'identity', minWidth: 230 },
   { key: 'plans', label: '套餐演进', kind: 'custom', minWidth: 165 },
   { key: 'cycle', label: '充值周期 & 回本', kind: 'custom', minWidth: 205 },
   { key: 'trajectory', label: '全周期健康轨迹', kind: 'custom', minWidth: 195 },
   { key: 'output', label: '终身总产出', kind: 'custom', minWidth: 150 },
   { key: 'meta', label: '到期 / 备注', kind: 'custom', minWidth: 160 },
-  { key: 'actions', label: '操作', kind: 'actions', width: 76 },
+  { key: 'actions', label: '操作', kind: 'actions', width: 108 },
 ]
+
+// ── Row selection & delete confirmation ──────────────────────────────────────
+const selectedIds = ref<string[]>([])
+watch(() => data.value.profiles, list => {
+  const valid = new Set(list.map(p => p.id))
+  selectedIds.value = selectedIds.value.filter(id => valid.has(id))
+})
+const selectedProfiles = computed(() => {
+  const set = new Set(selectedIds.value)
+  return data.value.profiles.filter(p => set.has(p.id))
+})
+const allFilteredSelected = computed(() =>
+  filtered.value.length > 0 && filtered.value.every(p => selectedIds.value.includes(p.id)),
+)
+function selectOne(id: string, checked: boolean) {
+  selectedIds.value = checked
+    ? Array.from(new Set([...selectedIds.value, id]))
+    : selectedIds.value.filter(x => x !== id)
+}
+function selectAllFiltered(checked: boolean) {
+  const ids = filtered.value.map(p => p.id)
+  selectedIds.value = checked
+    ? Array.from(new Set([...selectedIds.value, ...ids]))
+    : selectedIds.value.filter(id => !ids.includes(id))
+}
+
+const deleteOpen = ref(false)
+const deleteTargets = ref<LifecycleProfileView[]>([])
+const deleteTotalUsd = computed(() => deleteTargets.value.reduce((s, p) => s + (p.totalUsd || 0), 0))
+const deleteActiveCount = computed(() => deleteTargets.value.filter(p => p.stage === 'active').length)
+
+const resetOpen = ref(false)
+const resetting = ref(false)
+
+function openDeleteConfirm(targets: LifecycleProfileView[]) {
+  if (!targets.length) return
+  deleteTargets.value = targets
+  deleteOpen.value = true
+}
+
+async function confirmDeleteProfiles() {
+  const ids = deleteTargets.value.map(p => p.id)
+  if (!ids.length) return
+  busy.value = true
+  try {
+    const res = await api.deleteLifecycle(ids)
+    data.value = res
+    const removedSet = new Set(ids)
+    selectedIds.value = selectedIds.value.filter(id => !removedSet.has(id))
+    if (activeProfile.value && removedSet.has(activeProfile.value.id)) {
+      detailOpen.value = false
+      detail.value = null
+    }
+    deleteOpen.value = false
+    deleteTargets.value = []
+    emit('notice', `已永久删除 ${res.deleted} 个生命周期档案（不影响 CPR 账号本身）。`)
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function confirmResetAll() {
+  resetting.value = true
+  busy.value = true
+  try {
+    const res = await api.resetLifecycle()
+    data.value = res
+    selectedIds.value = []
+    detailOpen.value = false
+    detail.value = null
+    resetOpen.value = false
+    stageFilter.value = 'active'
+    emit('notice', `已清空原有 ${res.cleared} 条生命周期记录，并按当前 CPR 重建了 ${res.summary.active} 个纯净档案。`)
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    resetting.value = false
+    busy.value = false
+  }
+}
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
@@ -729,7 +813,39 @@ onMounted(load)
 
       <div v-if="stageFilter === 'archived'" class="archived-banner">
         <Archive :size="14" />
-        <span>已从 CPR 删除或未在当前 CPR 账户池中的账号均永久归档于此，历史产出、周期与智商轨迹完整保留、永不删除。</span>
+        <span>已从 CPR 删除或未在当前 CPR 账户池中的账号均永久归档于此；不需要的历史记录可勾选后手动删除。</span>
+      </div>
+
+      <div class="selection-bar" :class="{ 'has-selection': selectedProfiles.length }">
+        <ZCheckbox
+          :model-value="allFilteredSelected"
+          :disabled="!filtered.length || busy"
+          :label="allFilteredSelected ? '取消全选' : `全选当前列表（${filtered.length}）`"
+          @change="selectAllFiltered"
+        />
+        <span class="selection-count">已选 <b>{{ selectedProfiles.length }}</b> 个 · 当前显示 <b>{{ filtered.length }}</b> 个</span>
+        <ZButton v-if="selectedProfiles.length" size="small" variant="text" @click="selectedIds = []">清空选择</ZButton>
+        <span class="selection-tail">
+          <ZButton
+            type="danger"
+            variant="plain"
+            size="small"
+            :disabled="busy || !selectedProfiles.length"
+            @click="openDeleteConfirm(selectedProfiles)"
+          >
+            <template #icon><Trash2 :size="13" /></template>删除所选（{{ selectedProfiles.length }}）
+          </ZButton>
+          <ZButton
+            type="danger"
+            variant="text"
+            size="small"
+            :disabled="busy || !data.profiles.length"
+            title="清空全部迁入/历史生命周期数据，并立即按当前 CPR 现存账号重新生成纯净档案"
+            @click="resetOpen = true"
+          >
+            清空并从 CPR 重建
+          </ZButton>
+        </span>
       </div>
 
       <div v-if="exportedSnapshot" class="snapshot-box">
@@ -747,6 +863,14 @@ onMounted(load)
         <template #empty>
           <ZEmpty v-if="data.profiles.length" :icon="SearchX" title="没有匹配的档案" description="调整搜索词或筛选条件后再试。" surface="none" class="table-empty" />
           <ZEmpty v-else :icon="Layers" title="暂无生命周期档案" description="点击右上角「同步账户与周期」同步现有 CPR 账号，后台也会每 10 分钟自动沉淀且删号永不删除。" surface="none" class="table-empty" />
+        </template>
+        <template #select="{row}">
+          <ZCheckbox
+            :model-value="selectedIds.includes(row.id)"
+            :disabled="busy"
+            :aria-label="`选择 ${row.email || row.accountName}`"
+            @change="selectOne(row.id, $event)"
+          />
         </template>
         <template #account="{row}">
           <div class="identity lc-clickable" @click="openDetail(row)">
@@ -831,7 +955,19 @@ onMounted(load)
           </div>
         </template>
         <template #actions="{row}">
-          <div class="row-actions"><ZButton size="small" @click="openDetail(row)">档案</ZButton></div>
+          <div class="row-actions">
+            <ZButton size="small" @click="openDetail(row)">档案</ZButton>
+            <button
+              type="button"
+              class="icon-btn danger"
+              :disabled="busy"
+              title="删除此生命周期档案"
+              :aria-label="`删除 ${row.email || row.accountName}`"
+              @click.stop="openDeleteConfirm([row])"
+            >
+              <Trash2 :size="13" />
+            </button>
+          </div>
         </template>
       </ZTable>
     </section>
@@ -1285,8 +1421,68 @@ onMounted(load)
         </section>
       </div>
       <template #footer>
-        <ZButton @click="detailOpen = false">关闭</ZButton>
-        <ZButton type="primary" :loading="busy" :disabled="busy || !activeProfile" @click="saveDetail">保存档案</ZButton>
+        <div class="dlg-footer-between">
+          <ZButton
+            v-if="activeProfile"
+            type="danger"
+            variant="plain"
+            :disabled="busy"
+            @click="openDeleteConfirm([activeProfile])"
+          >
+            <template #icon><Trash2 :size="14" /></template>删除档案
+          </ZButton>
+          <div class="row-actions">
+            <ZButton @click="detailOpen = false">关闭</ZButton>
+            <ZButton type="primary" :loading="busy" :disabled="busy || !activeProfile" @click="saveDetail">保存档案</ZButton>
+          </div>
+        </div>
+      </template>
+    </ViewportDialog>
+
+    <!-- Delete Lifecycle Profiles Confirmation Dialog -->
+    <ViewportDialog v-model="deleteOpen" title="删除生命周期档案" width="32rem">
+      <div class="del-dlg">
+        <p class="del-lead">
+          确认永久删除以下 <b>{{ deleteTargets.length }}</b> 个生命周期档案？（合计历史产出 <b class="tabular">{{ fmtUsd(deleteTotalUsd) }}</b>）
+        </p>
+        <div class="del-chips">
+          <span v-for="item in deleteTargets.slice(0, 8)" :key="item.id" class="del-chip">
+            {{ item.email || item.accountName }}
+          </span>
+          <span v-if="deleteTargets.length > 8" class="del-chip muted">另 {{ deleteTargets.length - 8 }} 个</span>
+        </div>
+        <div class="notice tone-warning">
+          <span>
+            此操作仅删除哨兵中沉淀的生命周期历史记录，<b>不会删除或影响 CPR 中的账号</b>。
+            <template v-if="deleteActiveCount > 0">其中有 {{ deleteActiveCount }} 个仍在 CPR 账户池中，下次同步会自动新建空白档案（不含已删历史基线）。</template>
+          </span>
+        </div>
+      </div>
+      <template #footer>
+        <ZButton :disabled="busy" @click="deleteOpen = false">取消</ZButton>
+        <ZButton type="danger" :loading="busy" :disabled="busy || !deleteTargets.length" @click="confirmDeleteProfiles">
+          确认删除（{{ deleteTargets.length }}）
+        </ZButton>
+      </template>
+    </ViewportDialog>
+
+    <!-- Reset All Lifecycle Data & Rebuild from CPR Confirmation Dialog -->
+    <ViewportDialog v-model="resetOpen" title="清空并从 CPR 重新建立生命周期" width="32rem">
+      <div class="del-dlg">
+        <p class="del-lead">
+          将清空全部 <b>{{ data.summary.total }}</b> 条现有生命周期档案（包括迁入的历史产额、已删除归档与手工备注），并立即按当前 CPR 现存账号与 CPR 实时用量/健康轨迹重新建立纯净档案。
+        </p>
+        <div class="notice tone-warning">
+          <span>
+            此操作<b>不会影响 CPR 中的任何账号、分组、并发或探针配置</b>，仅重置「生命周期」历史档案为纯 CPR 数据。如需备份可先点「导出快照」。
+          </span>
+        </div>
+      </div>
+      <template #footer>
+        <ZButton :disabled="busy" @click="resetOpen = false">取消</ZButton>
+        <ZButton type="danger" :loading="resetting" :disabled="busy" @click="confirmResetAll">
+          确认清空并重建
+        </ZButton>
       </template>
     </ViewportDialog>
 
@@ -1324,6 +1520,13 @@ onMounted(load)
 .stage-tabs .tab-cnt { font-size: 11px; padding: 0 5px; border-radius: 999px; background: var(--fill-2); color: var(--label-3); font-weight: 500; }
 .stage-tabs button.active .tab-cnt { background: rgba(79, 70, 229, 0.14); color: var(--accent-text); }
 .archived-banner { display: flex; align-items: center; gap: 7px; padding: 8px 16px; border-bottom: 1px solid var(--separator); background: rgba(245, 158, 11, 0.08); color: var(--orange-text); font-size: 12px; }
+.lifecycle-view .selection-tail { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dlg-footer-between { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.del-dlg { display: flex; flex-direction: column; gap: 12px; }
+.del-lead { margin: 0; font-size: 13.5px; color: var(--label); line-height: 1.5; }
+.del-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.del-chip { padding: 3px 9px; border-radius: 999px; font-size: 12px; background: var(--surface-fill); border: 1px solid var(--separator); color: var(--label-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.del-chip.muted { color: var(--label-3); border-style: dashed; }
 .avatar.is-archived { opacity: 0.65; filter: grayscale(0.4); }
 .lc-sub { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; flex-wrap: wrap; }
 .region-tag { background: rgba(13, 148, 136, 0.14); color: var(--teal-text); border: 1px solid rgba(13, 148, 136, 0.30); }
