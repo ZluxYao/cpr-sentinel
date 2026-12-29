@@ -1139,6 +1139,9 @@ const limitsConcurrencyValue = ref('5')
 const limitsTierConcurrency = ref<Record<string, string>>({})
 const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRpmValue = ref('')
+const limitsQuotaMode = ref<'keep' | 'set' | 'clear'>('keep')
+const limitsQuota5hValue = ref('')
+const limitsQuota7dValue = ref('')
 const limitsRegionMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRegionValue = ref('')
 const limitsProxyMode = ref<'keep' | 'set' | 'direct'>('keep')
@@ -1181,6 +1184,9 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(single.concurrencyLimit ?? single.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = single.rpmLimit != null ? String(single.rpmLimit) : ''
+    limitsQuotaMode.value = 'keep'
+    limitsQuota5hValue.value = single.quota5hLimitPercent != null ? String(single.quota5hLimitPercent) : ''
+    limitsQuota7dValue.value = single.quota7dLimitPercent != null ? String(single.quota7dLimitPercent) : ''
     limitsRegionMode.value = 'keep'
     limitsRegionValue.value = healthOf(single)?.regionOverride || ''
     limitsProxyMode.value = 'keep'
@@ -1195,6 +1201,9 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = ''
+    limitsQuotaMode.value = 'keep'
+    limitsQuota5hValue.value = ''
+    limitsQuota7dValue.value = ''
     limitsRegionMode.value = 'keep'
     limitsRegionValue.value = ''
     limitsProxyMode.value = 'keep'
@@ -1209,8 +1218,14 @@ async function submitLimits() {
     limitsError.value = '没有可修改的目标账户。'
     return
   }
-  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep' && limitsRegionMode.value === 'keep' && limitsProxyMode.value === 'keep') {
-    limitsError.value = '请至少修改并发上限、RPM 上限、充值地区或出口代理中的一项。'
+  if (
+    limitsConcurrencyMode.value === 'keep'
+    && limitsRpmMode.value === 'keep'
+    && limitsQuotaMode.value === 'keep'
+    && limitsRegionMode.value === 'keep'
+    && limitsProxyMode.value === 'keep'
+  ) {
+    limitsError.value = '请至少修改并发上限、RPM 上限、使用额度上限、充值地区或出口代理中的一项。'
     return
   }
   const tierValues = new Map<string, number>()
@@ -1237,7 +1252,7 @@ async function submitLimits() {
       tierValues.set(tb.tier, n)
       tierSummary.push(`${tb.label}=${n}`)
     }
-    if (!tierValues.size && limitsRpmMode.value === 'keep' && limitsRegionMode.value === 'keep' && limitsProxyMode.value === 'keep') {
+    if (!tierValues.size && limitsRpmMode.value === 'keep' && limitsQuotaMode.value === 'keep' && limitsRegionMode.value === 'keep' && limitsProxyMode.value === 'keep') {
       limitsError.value = '请至少填写一个付费等级的并发上限（留空的等级保持不变）。'
       return
     }
@@ -1259,6 +1274,41 @@ async function submitLimits() {
     rpmPatch = null
     parts.push('RPM 上限恢复全局默认')
   }
+  let quota5hPatch: number | null | undefined
+  let quota7dPatch: number | null | undefined
+  if (limitsQuotaMode.value === 'set') {
+    const raw5 = limitsQuota5hValue.value.trim()
+    const raw7 = limitsQuota7dValue.value.trim()
+    if (!raw5 && !raw7) {
+      limitsError.value = '请至少填写 5h 或 7d 额度上限（1–100 的整数）。'
+      return
+    }
+    const qParts: string[] = []
+    if (raw5) {
+      const n = Number(raw5)
+      if (!Number.isInteger(n) || n < 1 || n > 100) {
+        limitsError.value = '5h 额度上限须为 1–100 的整数。'
+        return
+      }
+      quota5hPatch = n
+      qParts.push(`5h=${n}%`)
+    }
+    if (raw7) {
+      const n = Number(raw7)
+      if (!Number.isInteger(n) || n < 1 || n > 100) {
+        limitsError.value = '7d 额度上限须为 1–100 的整数。'
+        return
+      }
+      quota7dPatch = n
+      qParts.push(`7d=${n}%`)
+    }
+    parts.push(`使用额度上限设为 ${qParts.join(' / ')}`)
+  } else if (limitsQuotaMode.value === 'clear') {
+    quota5hPatch = null
+    quota7dPatch = null
+    parts.push('使用额度上限清除（不限制）')
+  }
+  const hasQuotaPatch = quota5hPatch !== undefined || quota7dPatch !== undefined
   let nextRegion: string | null | undefined
   if (limitsRegionMode.value === 'set') {
     const r = limitsRegionValue.value.trim()
@@ -1286,8 +1336,9 @@ async function submitLimits() {
     parts.push('出口代理改为直连')
   }
   await action(async () => {
-    const applyLocalCprPatch = (ids: string[], concVal: number | null | undefined) => {
+    const applyLocalCprPatch = (ids: string[], concVal: number | null | undefined, quotaIds?: string[]) => {
       const updatedSet = new Set(ids)
+      const quotaSet = quotaIds ? new Set(quotaIds) : updatedSet
       const nextProxy = proxyPatch ? allProxies.value.find(p => p.id === proxyPatch) : undefined
       for (const acct of accounts.value) {
         if (!updatedSet.has(acct.id)) continue
@@ -1296,6 +1347,14 @@ async function submitLimits() {
           if (concVal !== null) acct.capacityTotal = concVal
         }
         if (rpmPatch !== undefined) acct.rpmLimit = rpmPatch
+        if (hasQuotaPatch && quotaSet.has(acct.id)) {
+          if (quota5hPatch !== undefined && (quota5hPatch === null || acct.quota5hKey || acct.quota5hUsed != null)) {
+            acct.quota5hLimitPercent = quota5hPatch
+          }
+          if (quota7dPatch !== undefined && (quota7dPatch === null || acct.quota7dKey || acct.quota7dUsed != null)) {
+            acct.quota7dLimitPercent = quota7dPatch
+          }
+        }
         if (proxyPatch !== undefined) {
           if (!proxyPatch) {
             acct.outboundProxyId = null
@@ -1321,13 +1380,14 @@ async function submitLimits() {
     }
 
     let updatedCount = 0
+    let skippedQuotaCount = 0
     const failedNotes: string[] = []
     if (limitsConcurrencyMode.value === 'by_tier') {
       const groupsByConc = new Map<string, { label: string; conc: number | undefined; ids: string[] }>()
       for (const a of rows) {
         const tier = normalizeTierKey(a.planType) || 'unknown'
         const conc = tierValues.get(tier)
-        if (conc === undefined && rpmPatch === undefined && proxyPatch === undefined) continue
+        if (conc === undefined && rpmPatch === undefined && proxyPatch === undefined && !hasQuotaPatch) continue
         const key = conc === undefined ? '__no_conc__' : `c:${conc}`
         const g = groupsByConc.get(key) || { label: conc === undefined ? '其他限制' : `并发=${conc}`, conc, ids: [] }
         g.ids.push(a.id)
@@ -1340,14 +1400,17 @@ async function submitLimits() {
           ...(b.conc !== undefined ? { concurrencyLimit: b.conc } : {}),
           ...(rpmPatch !== undefined ? { rpmLimit: rpmPatch } : {}),
           ...(proxyPatch !== undefined ? { outboundProxyId: proxyPatch } : {}),
+          ...(quota5hPatch !== undefined ? { quota5hLimitPercent: quota5hPatch } : {}),
+          ...(quota7dPatch !== undefined ? { quota7dLimitPercent: quota7dPatch } : {}),
         })
-        return { batch: b, updatedIds: res.updatedIds }
+        return { batch: b, res }
       }))
       for (let i = 0; i < settled.length; i++) {
         const r = settled[i]!
         if (r.status === 'fulfilled') {
-          updatedCount += r.value.updatedIds.length
-          applyLocalCprPatch(r.value.updatedIds, r.value.batch.conc)
+          updatedCount += r.value.res.updatedIds.length
+          skippedQuotaCount += r.value.res.skippedQuotaIds?.length ?? 0
+          applyLocalCprPatch(r.value.res.updatedIds, r.value.batch.conc, r.value.res.quotaUpdatedIds)
         } else {
           failedNotes.push(`${batches[i]!.label}（${(r.reason as Error)?.message || '失败'}）`)
         }
@@ -1355,15 +1418,18 @@ async function submitLimits() {
       if (failedNotes.length && updatedCount === 0) {
         throw new Error(`修改失败：${failedNotes.join('；')}`)
       }
-    } else if (fixedConcurrency !== undefined || rpmPatch !== undefined || proxyPatch !== undefined) {
+    } else if (fixedConcurrency !== undefined || rpmPatch !== undefined || proxyPatch !== undefined || hasQuotaPatch) {
       const res = await api.updateAccountsLimits({
         accountIds: rows.map(a => a.id),
         ...(fixedConcurrency !== undefined ? { concurrencyLimit: fixedConcurrency } : {}),
         ...(rpmPatch !== undefined ? { rpmLimit: rpmPatch } : {}),
         ...(proxyPatch !== undefined ? { outboundProxyId: proxyPatch } : {}),
+        ...(quota5hPatch !== undefined ? { quota5hLimitPercent: quota5hPatch } : {}),
+        ...(quota7dPatch !== undefined ? { quota7dLimitPercent: quota7dPatch } : {}),
       })
       updatedCount = res.updatedIds.length
-      applyLocalCprPatch(res.updatedIds, fixedConcurrency)
+      skippedQuotaCount = res.skippedQuotaIds?.length ?? 0
+      applyLocalCprPatch(res.updatedIds, fixedConcurrency, res.quotaUpdatedIds)
     } else {
       updatedCount = rows.length
     }
@@ -1385,13 +1451,14 @@ async function submitLimits() {
       return
     }
     limitsOpen.value = false
-    if (fixedConcurrency === null || rpmPatch === null) {
+    if (fixedConcurrency === null || rpmPatch === null || hasQuotaPatch) {
       void loadAccounts('verify')
     }
     const label = limitsSingleAccount.value
       ? (limitsSingleAccount.value.email || limitsSingleAccount.value.name)
       : `${updatedCount} 个账户`
-    notice.value = `已将 ${label} 的${parts.join('、')}。`
+    const skipNote = skippedQuotaCount > 0 ? `（另有 ${skippedQuotaCount} 个账户无对应额度窗口，已跳过限额）` : ''
+    notice.value = `已将 ${label} 的${parts.join('、')}${skipNote}。`
   }, 'update-limits')
 }
 
@@ -1457,6 +1524,8 @@ const acctForm = ref({
   outboundProxyId: '',
   concurrencyLimit: '',
   rpmLimit: '',
+  quota5hLimit: '',
+  quota7dLimit: '',
   weight: '100',
   groupIds: [] as string[],
 })
@@ -1472,6 +1541,8 @@ function openAccountSettings(a: Account) {
     outboundProxyId: a.outboundProxyId || '',
     concurrencyLimit: a.concurrencyLimit != null ? String(a.concurrencyLimit) : '',
     rpmLimit: a.rpmLimit != null ? String(a.rpmLimit) : '',
+    quota5hLimit: a.quota5hLimitPercent != null ? String(a.quota5hLimitPercent) : '',
+    quota7dLimit: a.quota7dLimitPercent != null ? String(a.quota7dLimitPercent) : '',
     weight: String(a.weight ?? 100),
     groupIds: a.groups.map(g => g.id),
   }
@@ -1520,6 +1591,28 @@ async function submitAccountSettings() {
     acctSettingsError.value = '调度权重须为 1–65535 的整数。'
     return
   }
+  let q5: number | null = null
+  if (acctForm.value.quota5hLimit.trim() !== '') {
+    const n = Number(acctForm.value.quota5hLimit.trim())
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      acctSettingsError.value = '5h 额度上限须为 1–100 的整数（留空表示不限制）。'
+      return
+    }
+    q5 = n
+  }
+  let q7: number | null = null
+  if (acctForm.value.quota7dLimit.trim() !== '') {
+    const n = Number(acctForm.value.quota7dLimit.trim())
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      acctSettingsError.value = '7d 额度上限须为 1–100 的整数（留空表示不限制）。'
+      return
+    }
+    q7 = n
+  }
+  const prevQ5 = target.quota5hLimitPercent ?? null
+  const prevQ7 = target.quota7dLimitPercent ?? null
+  const q5Changed = q5 !== prevQ5
+  const q7Changed = q7 !== prevQ7
   const nextRegion = regionText || null
   const prevRegion = healthOf(target)?.regionOverride ?? null
   await action(async () => {
@@ -1534,6 +1627,8 @@ async function submitAccountSettings() {
         rpmLimit: rpm,
         weight,
         groupIds: acctForm.value.groupIds,
+        ...(q5Changed ? { quota5hLimitPercent: q5 } : {}),
+        ...(q7Changed ? { quota7dLimitPercent: q7 } : {}),
       }),
     ]
     if (nextRegion !== prevRegion) {
@@ -1555,6 +1650,8 @@ async function submitAccountSettings() {
       row.concurrencyLimit = conc
       if (conc !== null) row.capacityTotal = conc
       row.rpmLimit = rpm
+      if (q5Changed) row.quota5hLimitPercent = q5
+      if (q7Changed) row.quota7dLimitPercent = q7
       row.weight = weight
       row.groups = acctForm.value.groupIds.map(id => ({ id, name: groupName(id) }))
       if (!acctForm.value.outboundProxyId) {
@@ -1579,7 +1676,7 @@ async function submitAccountSettings() {
       }
     }
     acctSettingsOpen.value = false
-    if (conc === null) void loadAccounts('verify')
+    if (conc === null || q5Changed || q7Changed) void loadAccounts('verify')
     notice.value = `已保存 ${target.email || name} 的账户设置。`
   }, 'save-acct-settings')
 }
@@ -1740,7 +1837,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 :title="option.hint" :disabled="busy || !option.rows.length"
                 @click="openMove(option.group, option.target, option.rows)">{{ option.label }}</ZButton>
             </div></Transition>
-            <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限与 RPM 上限" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发</ZButton>
+            <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限、RPM 上限、使用额度上限、充值地区与出口代理" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发/限额</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -1794,11 +1891,11 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </button>
               </div>
               <div v-if="row.quota5hUsed != null || row.quota7dUsed != null" class="quota-bars tabular">
-                <div v-if="row.quota5hUsed != null" class="q-row" :title="`5h 已用 ${row.quota5hUsed.toFixed(0)}%${row.quota5hResetAt ? ' · 重置 ' + date(row.quota5hResetAt) : ''}`">
-                  <span>5h</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota5hUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota5hUsed))}%` }" /></span><b>{{ Math.round(row.quota5hUsed) }}%</b><small v-if="row.quota5hResetAt" class="q-reset">{{ formatResetShort(row.quota5hResetAt, clock) }}</small>
+                <div v-if="row.quota5hUsed != null" class="q-row" :title="`5h 已用 ${row.quota5hUsed.toFixed(0)}%${row.quota5hLimitPercent != null ? ' · 调度上限 ' + row.quota5hLimitPercent + '%' : ''}${row.quota5hResetAt ? ' · 重置 ' + date(row.quota5hResetAt) : ''}`">
+                  <span>5h</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota5hUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota5hUsed))}%` }" /><em v-if="row.quota5hLimitPercent != null && row.quota5hLimitPercent < 100" class="q-cap-mark" :style="{ left: `${row.quota5hLimitPercent}%` }" /></span><b>{{ Math.round(row.quota5hUsed) }}%</b><small v-if="row.quota5hLimitPercent != null" class="q-lim" :class="{ hit: row.quota5hUsed >= row.quota5hLimitPercent }">限{{ row.quota5hLimitPercent }}%</small><small v-if="row.quota5hResetAt" class="q-reset">{{ formatResetShort(row.quota5hResetAt, clock) }}</small>
                 </div>
-                <div v-if="row.quota7dUsed != null" class="q-row" :title="`7d 已用 ${row.quota7dUsed.toFixed(0)}%${row.quota7dResetAt ? ' · 重置 ' + date(row.quota7dResetAt) : ''}`">
-                  <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b><small v-if="row.quota7dResetAt" class="q-reset">{{ formatResetShort(row.quota7dResetAt, clock) }}</small>
+                <div v-if="row.quota7dUsed != null" class="q-row" :title="`7d 已用 ${row.quota7dUsed.toFixed(0)}%${row.quota7dLimitPercent != null ? ' · 调度上限 ' + row.quota7dLimitPercent + '%' : ''}${row.quota7dResetAt ? ' · 重置 ' + date(row.quota7dResetAt) : ''}`">
+                  <span>7d</span><span class="q-track"><i :class="`tone-${quotaTone(row.quota7dUsed)}`" :style="{ width: `${Math.min(100, Math.max(0, row.quota7dUsed))}%` }" /><em v-if="row.quota7dLimitPercent != null && row.quota7dLimitPercent < 100" class="q-cap-mark" :style="{ left: `${row.quota7dLimitPercent}%` }" /></span><b>{{ Math.round(row.quota7dUsed) }}%</b><small v-if="row.quota7dLimitPercent != null" class="q-lim" :class="{ hit: row.quota7dUsed >= row.quota7dLimitPercent }">限{{ row.quota7dLimitPercent }}%</small><small v-if="row.quota7dResetAt" class="q-reset">{{ formatResetShort(row.quota7dResetAt, clock) }}</small>
                 </div>
               </div>
               <div v-if="accountQuotaInfo(row)" class="quota-usd-line tabular" :title="accountQuotaInfo(row)!.title">
@@ -1813,9 +1910,16 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </template>
           <template #groups="{row}">
             <div class="group-region-cell">
-              <div class="tag-list">
-                <span v-for="g in row.groups" :key="g.id" class="pill group-pill" :title="g.name"
-                  :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''">{{ g.name }}</span>
+              <div class="tag-list" :title="row.groups.length > 1 ? `全部所属分组（${row.groups.length}）：${row.groups.map(g => g.name).join('、')}` : undefined">
+                <span v-for="g in row.groups.slice(0, 2)" :key="g.id" class="pill group-pill" :title="g.name"
+                  :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''"><span class="group-pill-text">{{ g.name }}</span></span>
+                <button
+                  v-if="row.groups.length > 2"
+                  type="button"
+                  class="pill group-pill group-more-pill"
+                  :title="`点击查看全部 ${row.groups.length} 个分组：${row.groups.map(g => g.name).join('、')}`"
+                  @click.stop="openAccountSettings(row)"
+                >+{{ row.groups.length - 2 }}</button>
                 <span v-if="!row.groups.length" class="cell-empty">未分组</span>
               </div>
               <div class="region-proxy-row">
@@ -2011,13 +2115,13 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       <template #footer><ZButton @click="hitOpen=false">关闭</ZButton></template>
     </ViewportDialog>
 
-    <ViewportDialog v-model="limitsOpen" :title="limitsSingleAccount ? `修改并发 / RPM · ${limitsSingleAccount.email || limitsSingleAccount.name}` : '批量修改并发 / RPM'" width="32rem" :close-on-click-modal="!busy">
+    <ViewportDialog v-model="limitsOpen" :title="limitsSingleAccount ? `修改并发 / 限额 · ${limitsSingleAccount.email || limitsSingleAccount.name}` : '批量修改并发 / 限额'" width="34rem" :close-on-click-modal="!busy">
       <div class="dlg limits-dlg">
         <div v-if="!limitsSingleAccount && selectedAccounts.length" class="limits-scope">
           <button type="button" class="limits-seg-btn" :class="{ active: limitsScope==='selected' }" @click="limitsScope='selected'">已选账户（{{ selectedAccounts.length }}）</button>
           <button type="button" class="limits-seg-btn" :class="{ active: limitsScope==='filtered' }" @click="limitsScope='filtered'">当前筛选全部（{{ filtered.length }}）</button>
         </div>
-        <p class="dlg-lead">将修改 <b>{{ limitsTargetRows.length }}</b> 个账户的速率限制。</p>
+        <p class="dlg-lead">将修改 <b>{{ limitsTargetRows.length }}</b> 个账户的并发、限额与归属配置。</p>
         <div v-if="!limitsSingleAccount && limitsTargetRows.length" class="dlg-accounts">
           <span v-for="a in limitsTargetRows.slice(0, 6)" :key="a.id" class="pill group-pill">{{ a.email || a.name }}</span>
           <span v-if="limitsTargetRows.length > 6" class="pill tone-neutral">另 {{ limitsTargetRows.length - 6 }} 个</span>
@@ -2054,6 +2158,33 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </div>
           <ZInput v-if="limitsRpmMode==='set'" v-model="limitsRpmValue" type="number" min="0" placeholder="输入整数，0 表示不限，例如 20、60" aria-label="RPM 上限数值" />
           <p v-if="limitsRpmMode==='clear'" class="help">清除单账户覆盖，改回跟随 CPR 系统设置中的默认 RPM 上限。</p>
+        </div>
+
+        <div class="limits-field">
+          <label class="limits-label">使用额度上限（5h / 7d 调度上限 %）</label>
+          <div class="limits-seg" role="radiogroup" aria-label="使用额度上限操作">
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='keep' }" @click="limitsQuotaMode='keep'">不修改</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='set' }" @click="limitsQuotaMode='set'">设为上限 %</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsQuotaMode==='clear' }" @click="limitsQuotaMode='clear'">不限制（清除）</button>
+          </div>
+          <div v-if="limitsQuotaMode==='set'" class="quota-limit-box">
+            <div class="acct-set-grid2">
+              <div class="limits-field">
+                <label class="limits-sub-label">5h 额度上限 (%)</label>
+                <ZInput v-model="limitsQuota5hValue" type="number" min="1" max="100" placeholder="留空不改，如 85" aria-label="5h 额度上限百分比" />
+              </div>
+              <div class="limits-field">
+                <label class="limits-sub-label">7d 额度上限 (%)</label>
+                <ZInput v-model="limitsQuota7dValue" type="number" min="1" max="100" placeholder="留空不改，如 85" aria-label="7d 额度上限百分比" />
+              </div>
+            </div>
+            <div class="quota-quick-row">
+              <span>常用 7d 上限：</span>
+              <button v-for="p in ['80', '85', '90', '95']" :key="p" type="button" class="acct-group-chip sm" :class="{ active: limitsQuota7dValue.trim() === p }" @click="limitsQuota7dValue = p">{{ p }}%</button>
+            </div>
+            <p class="help">留空的窗口保持不变；Pro 等无 5h 窗口的账号会自动跳过 5h，已配置的预热模型完整保留。达到上限后 CPR 会暂停该号调度（含探针检测）直至窗口重置。</p>
+          </div>
+          <p v-if="limitsQuotaMode==='clear'" class="help">清除 5h 与 7d 窗口的使用额度百分比上限（恢复不限制，已配置的预热模型保留）。</p>
         </div>
 
         <div class="limits-field">
@@ -2208,6 +2339,32 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <div class="limits-field">
             <label class="limits-label">调度权重</label>
             <ZInput v-model="acctForm.weight" type="number" min="1" max="65535" placeholder="默认 100" aria-label="调度权重" />
+          </div>
+        </div>
+        <div class="acct-set-grid2">
+          <div class="limits-field">
+            <label class="limits-label">5h 额度上限 (%)</label>
+            <ZInput
+              v-model="acctForm.quota5hLimit"
+              type="number"
+              min="1"
+              max="100"
+              :disabled="!(acctSettingsTarget.quota5hKey || acctSettingsTarget.quota5hUsed != null || acctSettingsTarget.quota5hLimitPercent != null)"
+              :placeholder="acctSettingsTarget.quota5hKey || acctSettingsTarget.quota5hUsed != null || acctSettingsTarget.quota5hLimitPercent != null ? '不限制 (1-100)' : '该账户无 5h 窗口'"
+              aria-label="5h 额度上限"
+            />
+          </div>
+          <div class="limits-field">
+            <label class="limits-label">7d 额度上限 (%)</label>
+            <ZInput
+              v-model="acctForm.quota7dLimit"
+              type="number"
+              min="1"
+              max="100"
+              :disabled="!(acctSettingsTarget.quota7dKey || acctSettingsTarget.quota7dUsed != null || acctSettingsTarget.quota7dLimitPercent != null)"
+              :placeholder="acctSettingsTarget.quota7dKey || acctSettingsTarget.quota7dUsed != null || acctSettingsTarget.quota7dLimitPercent != null ? '不限制 (1-100)' : '未观测到 7d 窗口'"
+              aria-label="7d 额度上限"
+            />
           </div>
         </div>
         <div class="limits-field">

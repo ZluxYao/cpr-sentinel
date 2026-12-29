@@ -443,28 +443,43 @@ async fn handle(
                 Some(s.to_owned())
             }
         };
-        if concurrency_limit.is_none() && rpm_limit.is_none() && outbound_proxy_id.is_none() {
+        let quota_5h_limit = parse_optional_quota_limit(body.get("quota5hLimitPercent"), "5h")?;
+        let quota_7d_limit = parse_optional_quota_limit(body.get("quota7dLimitPercent"), "7d")?;
+        if concurrency_limit.is_none()
+            && rpm_limit.is_none()
+            && outbound_proxy_id.is_none()
+            && quota_5h_limit.is_none()
+            && quota_7d_limit.is_none()
+        {
             return Err(host::fault(
-                "请至少指定并发上限、RPM 上限或出口代理中的一项",
+                "请至少指定并发上限、RPM 上限、额度上限或出口代理中的一项",
             ));
         }
-        let updated_ids = host::update_accounts_limits(
+        let outcome = host::update_accounts_limits(
             h,
             &account_ids,
             concurrency_limit,
             rpm_limit,
             outbound_proxy_id.as_deref(),
+            quota_5h_limit,
+            quota_7d_limit,
         )
         .await?;
-        runtime.passive.patch_cached_accounts_limits(
-            &updated_ids,
-            concurrency_limit,
-            rpm_limit,
-            outbound_proxy_id.as_deref(),
-        );
+        if quota_5h_limit.is_some() || quota_7d_limit.is_some() {
+            runtime.passive.invalidate_accounts_cache();
+        } else {
+            runtime.passive.patch_cached_accounts_limits(
+                &outcome.updated_ids,
+                concurrency_limit,
+                rpm_limit,
+                outbound_proxy_id.as_deref(),
+            );
+        }
         return Ok(json!({
             "ok": true,
-            "updatedIds": updated_ids,
+            "updatedIds": outcome.updated_ids,
+            "quotaUpdatedIds": outcome.quota_updated_ids,
+            "skippedQuotaIds": outcome.skipped_quota_ids,
         }));
     }
     if route == ("POST", "api/accounts/update") {
@@ -538,6 +553,14 @@ async fn handle(
                         .ok_or_else(|| host::fault("出口代理 ID 格式无效"))?,
                 ),
             },
+            quota_5h_limit_percent: parse_optional_quota_limit(
+                body.get("quota5hLimitPercent"),
+                "5h",
+            )?,
+            quota_7d_limit_percent: parse_optional_quota_limit(
+                body.get("quota7dLimitPercent"),
+                "7d",
+            )?,
         };
         let account = host::update_account_settings(h, &patch).await?;
         runtime.passive.invalidate_accounts_cache();
@@ -1462,6 +1485,24 @@ async fn query_global_usage(
     }
     let _ = reader.close().await;
     stats
+}
+
+fn parse_optional_quota_limit(
+    raw: Option<&Value>,
+    label: &str,
+) -> Result<Option<Option<u8>>, PluginFault> {
+    match raw {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| (1..=100).contains(n))
+                .ok_or_else(|| host::fault(format!("{label} 额度上限须为 1 至 100 的整数")))?;
+            Ok(Some(Some(n)))
+        }
+    }
 }
 
 fn format_today_usage_payload(

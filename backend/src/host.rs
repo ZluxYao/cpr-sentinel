@@ -214,12 +214,20 @@ pub async fn refresh_account_token(
     }
     Ok(v["data"].clone())
 }
-pub async fn update_accounts_limits(
+#[derive(Clone, Debug, Default)]
+pub struct BatchLimitsOutcome {
+    pub updated_ids: Vec<String>,
+    pub quota_updated_ids: Vec<String>,
+    pub skipped_quota_ids: Vec<String>,
+}
+
+async fn send_batch_update(
     host: &HostClient,
     account_ids: &[String],
     concurrency_limit: Option<Option<u64>>,
     rpm_limit: Option<Option<u32>>,
     outbound_proxy_id: Option<&str>,
+    quota_settings: Option<&Value>,
 ) -> Result<Vec<String>, PluginFault> {
     if account_ids.is_empty() {
         return Ok(vec![]);
@@ -249,6 +257,9 @@ pub async fn update_accounts_limits(
         if let Some(proxy_id) = outbound_proxy_id {
             payload.insert("outboundProxyId".into(), json!(proxy_id));
         }
+        if let Some(qs) = quota_settings {
+            payload.insert("quotaSettings".into(), qs.clone());
+        }
         let body = HttpBody::from_bytes(serde_json::to_vec(&Value::Object(payload)).unwrap());
         let mut r = host
             .dispatch_http(DispatchRequest {
@@ -269,7 +280,7 @@ pub async fn update_accounts_limits(
             if let HttpFrame::Data(c) = frame {
                 if bytes.len() + c.len() > 2 * 1024 * 1024 {
                     let _ = r.body.close().await;
-                    return Err(fault("批量更新并发接口响应过大"));
+                    return Err(fault("批量更新账户限制接口响应过大"));
                 }
                 bytes.extend(c);
             }
@@ -283,15 +294,15 @@ pub async fn update_accounts_limits(
             .map(str::to_owned);
         if !(200..300).contains(&r.status) {
             return Err(fault(match (r.status, host_msg.as_deref()) {
-                (_, Some(msg)) => format!("修改并发/RPM 失败：{msg}"),
-                (408 | 504, None) => format!("修改并发/RPM 超时（HTTP {}）", r.status),
-                (_, None) => format!("修改并发/RPM 失败（HTTP {}）", r.status),
+                (_, Some(msg)) => format!("修改账户限制失败：{msg}"),
+                (408 | 504, None) => format!("修改账户限制超时（HTTP {}）", r.status),
+                (_, None) => format!("修改账户限制失败（HTTP {}）", r.status),
             }));
         }
-        let v = parsed.ok_or_else(|| fault("批量更新并发接口返回格式无效"))?;
+        let v = parsed.ok_or_else(|| fault("批量更新账户限制接口返回格式无效"))?;
         if v["code"] != 200 {
             let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
-            return Err(fault(format!("修改并发/RPM 失败：{msg}")));
+            return Err(fault(format!("修改账户限制失败：{msg}")));
         }
         if let Some(ids) = v["data"]["accountIds"].as_array() {
             for id in ids {
@@ -304,6 +315,169 @@ pub async fn update_accounts_limits(
         }
     }
     Ok(updated)
+}
+
+struct AccountQuotaMeta {
+    supported: bool,
+    key_5h: Option<String>,
+    key_7d: Option<String>,
+    settings: Value,
+}
+
+async fn accounts_quota_meta(
+    host: &HostClient,
+    target_ids: &BTreeSet<String>,
+) -> Result<std::collections::BTreeMap<String, AccountQuotaMeta>, PluginFault> {
+    let mut map = std::collections::BTreeMap::new();
+    for page in 1..=1000 {
+        let data = admin(
+            host,
+            "GET",
+            &format!("/api/admin/accounts?page={page}&pageSize=100"),
+            None,
+        )
+        .await?;
+        let items = data["items"]
+            .as_array()
+            .ok_or_else(|| fault("账户列表缺少items"))?;
+        for a in items {
+            let Some(id) = a["id"].as_str() else {
+                continue;
+            };
+            if !target_ids.contains(id) {
+                continue;
+            }
+            let qw = extract_quota_windows(&a["quota"]["windows"]);
+            let (key_5h, _, key_7d, _) =
+                extract_quota_limits(&a["quotaSettings"], qw.key_5h, qw.key_7d);
+            let supported = a["capabilities"]["quotaSettingsSupported"]
+                .as_bool()
+                .unwrap_or_else(|| a["provider"].as_str() == Some("openai"));
+            map.insert(
+                id.to_owned(),
+                AccountQuotaMeta {
+                    supported,
+                    key_5h,
+                    key_7d,
+                    settings: a.get("quotaSettings").cloned().unwrap_or_else(|| json!({})),
+                },
+            );
+        }
+        if map.len() >= target_ids.len()
+            || items.len() < 100
+            || data["total"]
+                .as_u64()
+                .is_some_and(|total| (page as u64) * 100 >= total)
+        {
+            return Ok(map);
+        }
+    }
+    Ok(map)
+}
+
+pub async fn update_accounts_limits(
+    host: &HostClient,
+    account_ids: &[String],
+    concurrency_limit: Option<Option<u64>>,
+    rpm_limit: Option<Option<u32>>,
+    outbound_proxy_id: Option<&str>,
+    quota_5h_limit: Option<Option<u8>>,
+    quota_7d_limit: Option<Option<u8>>,
+) -> Result<BatchLimitsOutcome, PluginFault> {
+    if account_ids.is_empty() {
+        return Ok(BatchLimitsOutcome::default());
+    }
+    if quota_5h_limit.is_none() && quota_7d_limit.is_none() {
+        let updated_ids = send_batch_update(
+            host,
+            account_ids,
+            concurrency_limit,
+            rpm_limit,
+            outbound_proxy_id,
+            None,
+        )
+        .await?;
+        return Ok(BatchLimitsOutcome {
+            updated_ids,
+            quota_updated_ids: vec![],
+            skipped_quota_ids: vec![],
+        });
+    }
+
+    let target_set: BTreeSet<String> = account_ids.iter().cloned().collect();
+    let meta_map = accounts_quota_meta(host, &target_set).await?;
+    let mut groups: std::collections::BTreeMap<String, (Value, Vec<String>)> =
+        std::collections::BTreeMap::new();
+    let mut skipped_quota_ids = Vec::new();
+    let mut non_quota_only_ids = Vec::new();
+    let has_other_changes =
+        concurrency_limit.is_some() || rpm_limit.is_some() || outbound_proxy_id.is_some();
+
+    for id in account_ids {
+        let next_qs = meta_map.get(id).and_then(|meta| {
+            if !meta.supported {
+                return None;
+            }
+            build_next_quota_settings(
+                &meta.settings,
+                meta.key_5h.as_deref(),
+                meta.key_7d.as_deref(),
+                quota_5h_limit,
+                quota_7d_limit,
+            )
+        });
+        if let Some(qs) = next_qs {
+            let key = serde_json::to_string(&qs).unwrap_or_default();
+            groups
+                .entry(key)
+                .or_insert_with(|| (qs, Vec::new()))
+                .1
+                .push(id.clone());
+        } else {
+            skipped_quota_ids.push(id.clone());
+            if has_other_changes {
+                non_quota_only_ids.push(id.clone());
+            }
+        }
+    }
+
+    if groups.is_empty() && non_quota_only_ids.is_empty() {
+        return Err(fault("所选账户均未观测到对应的通用额度窗口，无法设置限额"));
+    }
+
+    let mut updated_ids = Vec::with_capacity(account_ids.len());
+    let mut quota_updated_ids = Vec::with_capacity(account_ids.len());
+    for (_, (qs, ids)) in groups {
+        let done = send_batch_update(
+            host,
+            &ids,
+            concurrency_limit,
+            rpm_limit,
+            outbound_proxy_id,
+            Some(&qs),
+        )
+        .await?;
+        quota_updated_ids.extend(done.iter().cloned());
+        updated_ids.extend(done);
+    }
+    if !non_quota_only_ids.is_empty() {
+        let done = send_batch_update(
+            host,
+            &non_quota_only_ids,
+            concurrency_limit,
+            rpm_limit,
+            outbound_proxy_id,
+            None,
+        )
+        .await?;
+        updated_ids.extend(done);
+    }
+
+    Ok(BatchLimitsOutcome {
+        updated_ids,
+        quota_updated_ids,
+        skipped_quota_ids,
+    })
 }
 pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
     let mut result = vec![];
@@ -327,8 +501,12 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
             if !seen.insert(id.clone()) {
                 return Err(fault("宿主账户分页重复"));
             }
-            let (quota_5h_used, quota_5h_reset_at, quota_7d_used, quota_7d_reset_at) =
-                extract_quota_windows(&a["quota"]["windows"]);
+            let qw = extract_quota_windows(&a["quota"]["windows"]);
+            let (quota_5h_key, quota_5h_limit_percent, quota_7d_key, quota_7d_limit_percent) =
+                extract_quota_limits(&a["quotaSettings"], qw.key_5h, qw.key_7d);
+            let quota_settings_supported = a["capabilities"]["quotaSettingsSupported"]
+                .as_bool()
+                .unwrap_or_else(|| a["provider"].as_str() == Some("openai"));
             let quota_limit_reached = a["quota"]["limitReached"].as_bool().unwrap_or(false);
             let usage_cost_usd = extract_usage_usd(&a["usage"]);
             let usage_tokens = a["usage"]["totalTokens"].as_u64();
@@ -444,10 +622,15 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 groups: serde_json::from_value(a["groups"].clone())
                     .map_err(|_| fault("账户分组信息缺失或格式错误"))?,
                 supported: a["provider"] == "openai",
-                quota_5h_used,
-                quota_5h_reset_at,
-                quota_7d_used,
-                quota_7d_reset_at,
+                quota_5h_used: qw.used_5h,
+                quota_5h_reset_at: qw.reset_5h,
+                quota_5h_key,
+                quota_5h_limit_percent,
+                quota_7d_used: qw.used_7d,
+                quota_7d_reset_at: qw.reset_7d,
+                quota_7d_key,
+                quota_7d_limit_percent,
+                quota_settings_supported,
                 quota_limit_reached,
                 usage_cost_usd,
                 usage_tokens,
@@ -903,6 +1086,12 @@ pub struct AccountSettingsPatch {
     /// `Some("")` switches to direct (no proxy); `Some(id)` selects saved proxy; `None` keeps current.
     #[serde(default)]
     pub outbound_proxy_id: Option<String>,
+    /// `None` keeps current; `Some(None)` clears 5h limit; `Some(Some(1..=100))` sets 5h limit%.
+    #[serde(default)]
+    pub quota_5h_limit_percent: Option<Option<u8>>,
+    /// `None` keeps current; `Some(None)` clears 7d limit; `Some(Some(1..=100))` sets 7d limit%.
+    #[serde(default)]
+    pub quota_7d_limit_percent: Option<Option<u8>>,
 }
 
 pub async fn update_account_settings(
@@ -1026,7 +1215,34 @@ pub async fn update_account_settings(
         let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
         return Err(fault(format!("更新账户设置失败：{msg}")));
     }
-    // Re-read account detail so caller gets refreshed proxy summary / groups / capacity.
+    if patch.quota_5h_limit_percent.is_some() || patch.quota_7d_limit_percent.is_some() {
+        let qw = extract_quota_windows(&acct["quota"]["windows"]);
+        let (key_5h, _, key_7d, _) =
+            extract_quota_limits(&acct["quotaSettings"], qw.key_5h, qw.key_7d);
+        let existing_qs = acct
+            .get("quotaSettings")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let Some(next_qs) = build_next_quota_settings(
+            &existing_qs,
+            key_5h.as_deref(),
+            key_7d.as_deref(),
+            patch.quota_5h_limit_percent,
+            patch.quota_7d_limit_percent,
+        ) else {
+            return Err(fault("该账户尚未观测到对应的通用额度窗口，无法设置限额"));
+        };
+        send_batch_update(
+            host,
+            std::slice::from_ref(&patch.account_id),
+            None,
+            None,
+            None,
+            Some(&next_qs),
+        )
+        .await?;
+    }
+    // Re-read account detail so caller gets refreshed proxy summary / groups / capacity / quotaSettings.
     let refreshed = admin(
         host,
         "GET",
@@ -1161,16 +1377,159 @@ pub async fn personal_info(
     }))
 }
 
-fn extract_quota_windows(
-    windows: &Value,
-) -> (Option<f64>, Option<String>, Option<f64>, Option<String>) {
-    let Some(list) = windows.as_array() else {
-        return (None, None, None, None);
+#[derive(Default)]
+struct ExtractedQuotaWindows {
+    used_5h: Option<f64>,
+    reset_5h: Option<String>,
+    key_5h: Option<String>,
+    used_7d: Option<f64>,
+    reset_7d: Option<String>,
+    key_7d: Option<String>,
+}
+
+fn classify_quota_key_slot(raw_key: &str) -> Option<&'static str> {
+    let key = raw_key.to_ascii_lowercase();
+    if key.contains("604800s")
+        || key.contains("7d")
+        || key.contains("week")
+        || key.contains("secondary_window")
+    {
+        Some("7d")
+    } else if key.contains("18000s")
+        || key.contains("5h")
+        || key.contains("short")
+        || key.contains("primary_window")
+    {
+        Some("5h")
+    } else {
+        None
+    }
+}
+
+fn extract_quota_limits(
+    quota_settings: &Value,
+    mut key_5h: Option<String>,
+    mut key_7d: Option<String>,
+) -> (Option<String>, Option<u8>, Option<String>, Option<u8>) {
+    let Some(obj) = quota_settings.as_object() else {
+        return (key_5h, None, key_7d, None);
     };
-    let mut u5 = None;
-    let mut r5 = None;
-    let mut u7 = None;
-    let mut r7 = None;
+    let read_pct = |k: &str| {
+        obj.get(k)
+            .and_then(|v| v["limitPercent"].as_u64())
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| (1..=100).contains(n))
+    };
+    let mut lim_5h = key_5h.as_deref().and_then(read_pct);
+    let mut lim_7d = key_7d.as_deref().and_then(read_pct);
+    for (k, v) in obj {
+        let pct = v["limitPercent"]
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| (1..=100).contains(n));
+        match classify_quota_key_slot(k) {
+            Some("5h") => {
+                if key_5h.is_none() {
+                    key_5h = Some(k.clone());
+                }
+                if lim_5h.is_none() {
+                    lim_5h = pct;
+                }
+            }
+            Some("7d") => {
+                if key_7d.is_none() {
+                    key_7d = Some(k.clone());
+                }
+                if lim_7d.is_none() {
+                    lim_7d = pct;
+                }
+            }
+            _ => {}
+        }
+    }
+    (key_5h, lim_5h, key_7d, lim_7d)
+}
+
+/// Builds the next CPR `quotaSettings` object while preserving existing `warmup` settings
+/// and untouched buckets. Returns `None` when none of the requested patches can apply to
+/// this account (for example setting a 5h limit on a Pro account that only has a 7d window).
+pub fn build_next_quota_settings(
+    existing: &Value,
+    key_5h: Option<&str>,
+    key_7d: Option<&str>,
+    patch_5h: Option<Option<u8>>,
+    patch_7d: Option<Option<u8>>,
+) -> Option<Value> {
+    if patch_5h.is_none() && patch_7d.is_none() {
+        return None;
+    }
+    let mut map: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    if let Some(obj) = existing.as_object() {
+        for (k, v) in obj {
+            let lim = v.get("limitPercent").cloned().unwrap_or(Value::Null);
+            let warmup = v.get("warmup").cloned().unwrap_or(Value::Null);
+            if !lim.is_null() || !warmup.is_null() {
+                map.insert(k.clone(), json!({ "limitPercent": lim, "warmup": warmup }));
+            }
+        }
+    }
+
+    let mut apply_slot = |key: Option<&str>, patch: Option<Option<u8>>| -> bool {
+        let Some(p) = patch else {
+            return false;
+        };
+        match p {
+            Some(pct) => {
+                let Some(k) = key.filter(|s| !s.trim().is_empty()) else {
+                    return false;
+                };
+                let warmup = map
+                    .get(k)
+                    .and_then(|v| v.get("warmup"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                map.insert(
+                    k.to_owned(),
+                    json!({ "limitPercent": pct, "warmup": warmup }),
+                );
+                true
+            }
+            None => {
+                if let Some(k) = key.filter(|s| !s.trim().is_empty())
+                    && let Some(cur) = map.get(k).cloned()
+                {
+                    let warmup = cur.get("warmup").cloned().unwrap_or(Value::Null);
+                    if warmup.is_null() {
+                        map.remove(k);
+                    } else {
+                        map.insert(
+                            k.to_owned(),
+                            json!({ "limitPercent": Value::Null, "warmup": warmup }),
+                        );
+                    }
+                }
+                true
+            }
+        }
+    };
+
+    let applied_5h = apply_slot(key_5h, patch_5h);
+    let applied_7d = apply_slot(key_7d, patch_7d);
+    if !applied_5h && !applied_7d {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for (k, v) in map {
+        out.insert(k, v);
+    }
+    Some(Value::Object(out))
+}
+
+fn extract_quota_windows(windows: &Value) -> ExtractedQuotaWindows {
+    let Some(list) = windows.as_array() else {
+        return ExtractedQuotaWindows::default();
+    };
+    let mut out = ExtractedQuotaWindows::default();
     for prefer_account_wide in [true, false] {
         for w in list {
             let is_account_wide = w["accountWide"].as_bool().unwrap_or(true);
@@ -1186,7 +1545,12 @@ fn extract_quota_windows(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             let secs = w["windowSeconds"].as_u64().unwrap_or(0);
-            let key = w["key"].as_str().unwrap_or_default().to_ascii_lowercase();
+            let raw_key = w["key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let key = raw_key.as_deref().unwrap_or_default().to_ascii_lowercase();
             let role = w["role"].as_str().unwrap_or_default().to_ascii_lowercase();
             let label = w["windowLabelDisplay"]
                 .as_str()
@@ -1224,19 +1588,29 @@ fn extract_quota_windows(
                 None
             };
             match slot {
-                Some("5h") if u5.is_none() && (used.is_some() || reset.is_some()) => {
-                    u5 = used;
-                    r5 = reset;
+                Some("5h") => {
+                    if is_account_wide && out.key_5h.is_none() && raw_key.is_some() {
+                        out.key_5h = raw_key;
+                    }
+                    if out.used_5h.is_none() && (used.is_some() || reset.is_some()) {
+                        out.used_5h = used;
+                        out.reset_5h = reset;
+                    }
                 }
-                Some("7d") if u7.is_none() && (used.is_some() || reset.is_some()) => {
-                    u7 = used;
-                    r7 = reset;
+                Some("7d") => {
+                    if is_account_wide && out.key_7d.is_none() && raw_key.is_some() {
+                        out.key_7d = raw_key;
+                    }
+                    if out.used_7d.is_none() && (used.is_some() || reset.is_some()) {
+                        out.used_7d = used;
+                        out.reset_7d = reset;
+                    }
                 }
                 _ => {}
             }
         }
     }
-    (u5, r5, u7, r7)
+    out
 }
 
 fn extract_usage_usd(usage: &Value) -> Option<f64> {
@@ -2188,11 +2562,13 @@ mod tests {
                 "resetAt": "2027-01-03T14:00:00Z"
             }
         ]);
-        let (u5, r5, u7, r7) = extract_quota_windows(&single_7d);
-        assert_eq!(u5, None);
-        assert_eq!(r5, None);
-        assert_eq!(u7, Some(23.0));
-        assert_eq!(r7.as_deref(), Some("2027-01-03T14:00:00Z"));
+        let qw = extract_quota_windows(&single_7d);
+        assert_eq!(qw.used_5h, None);
+        assert_eq!(qw.reset_5h, None);
+        assert_eq!(qw.key_5h, None);
+        assert_eq!(qw.used_7d, Some(23.0));
+        assert_eq!(qw.reset_7d.as_deref(), Some("2027-01-03T14:00:00Z"));
+        assert_eq!(qw.key_7d.as_deref(), Some("codex.primary"));
 
         // Account-wide windows must win over per-model windows listed earlier.
         let mixed = json!([
@@ -2221,10 +2597,67 @@ mod tests {
                 "resetAt": "2027-01-07T00:00:00Z"
             }
         ]);
-        let (u5, r5, u7, r7) = extract_quota_windows(&mixed);
-        assert_eq!(u5, Some(12.0));
-        assert_eq!(r5.as_deref(), Some("2027-01-01T05:00:00Z"));
-        assert_eq!(u7, Some(45.0));
-        assert_eq!(r7.as_deref(), Some("2027-01-07T00:00:00Z"));
+        let qw = extract_quota_windows(&mixed);
+        assert_eq!(qw.used_5h, Some(12.0));
+        assert_eq!(qw.reset_5h.as_deref(), Some("2027-01-01T05:00:00Z"));
+        assert_eq!(qw.key_5h.as_deref(), Some("codex.primary"));
+        assert_eq!(qw.used_7d, Some(45.0));
+        assert_eq!(qw.reset_7d.as_deref(), Some("2027-01-07T00:00:00Z"));
+        assert_eq!(qw.key_7d.as_deref(), Some("codex.secondary"));
+    }
+
+    #[test]
+    fn build_next_quota_settings_preserves_warmup_and_skips_missing_windows() {
+        let existing = json!({
+            "codex:604800s": { "limitPercent": 90, "warmup": { "model": "gpt-6.3-astra" } }
+        });
+        // Setting 5h=80 and 7d=85 preserves existing warmup on 7d.
+        let next = build_next_quota_settings(
+            &existing,
+            Some("codex:18000s"),
+            Some("codex:604800s"),
+            Some(Some(80)),
+            Some(Some(85)),
+        )
+        .unwrap();
+        assert_eq!(next["codex:18000s"]["limitPercent"], 80);
+        assert_eq!(next["codex:604800s"]["limitPercent"], 85);
+        assert_eq!(next["codex:604800s"]["warmup"]["model"], "gpt-6.3-astra");
+
+        // Clearing 7d limit keeps warmup entry intact while setting limitPercent to null.
+        let cleared = build_next_quota_settings(
+            &next,
+            Some("codex:18000s"),
+            Some("codex:604800s"),
+            Some(None),
+            Some(None),
+        )
+        .unwrap();
+        assert!(cleared.get("codex:18000s").is_none());
+        assert!(cleared["codex:604800s"]["limitPercent"].is_null());
+        assert_eq!(cleared["codex:604800s"]["warmup"]["model"], "gpt-6.3-astra");
+
+        // Pro account with no 5h window: setting only 5h returns None so batch skips it safely.
+        assert!(
+            build_next_quota_settings(
+                &json!({}),
+                None,
+                Some("codex:604800s"),
+                Some(Some(85)),
+                None
+            )
+            .is_none()
+        );
+        // Setting both 5h and 7d on a Pro account applies 7d cleanly without inventing a 5h key.
+        let pro_only = build_next_quota_settings(
+            &json!({}),
+            None,
+            Some("codex:604800s"),
+            Some(Some(80)),
+            Some(Some(85)),
+        )
+        .unwrap();
+        assert!(pro_only.get("codex:18000s").is_none());
+        assert_eq!(pro_only["codex:604800s"]["limitPercent"], 85);
     }
 }

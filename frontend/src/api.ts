@@ -79,7 +79,14 @@ export const api = {
   retryGroup: (id: string) => request('POST', 'api/retry-group', { id }),
   moveAccountGroup: (accountId: string, group: 'normal' | 'degraded') => request<{ moved: boolean; name?: string }>('POST', `api/move-${group}`, { accountId }),
   refreshAccountToken: (accountId: string) => request<{ ok: boolean; accountId: string; status?: string | null; enabled?: boolean | null; accessTokenExpiresAt?: string | null; accessTokenExpiresAtDisplay?: string | null; subscription?: { expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; billingCurrency?: string | null; checkedAt: number } | null }>('POST', 'api/accounts/refresh', { accountId }),
-  updateAccountsLimits: (payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null }) => request<{ ok: boolean; updatedIds: string[] }>('POST', 'api/accounts/limits', payload),
+  updateAccountsLimits: (payload: {
+    accountIds: string[]
+    concurrencyLimit?: number | null
+    rpmLimit?: number | null
+    outboundProxyId?: string | null
+    quota5hLimitPercent?: number | null
+    quota7dLimitPercent?: number | null
+  }) => request<{ ok: boolean; updatedIds: string[]; quotaUpdatedIds?: string[]; skippedQuotaIds?: string[] }>('POST', 'api/accounts/limits', payload),
   updateAccountSettings: (payload: {
     accountId: string
     name?: string
@@ -90,6 +97,8 @@ export const api = {
     weight?: number
     groupIds?: string[]
     outboundProxyId?: string | null
+    quota5hLimitPercent?: number | null
+    quota7dLimitPercent?: number | null
   }) => request<{ ok: boolean; account?: Record<string, unknown> }>('POST', 'api/accounts/update', payload),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),

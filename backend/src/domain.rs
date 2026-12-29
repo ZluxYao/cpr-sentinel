@@ -890,9 +890,19 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_5h_reset_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_5h_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_5h_limit_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_7d_used: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_7d_reset_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_7d_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_7d_limit_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_settings_supported: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_limit_reached: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

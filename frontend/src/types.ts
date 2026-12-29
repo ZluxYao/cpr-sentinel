@@ -395,8 +395,9 @@ export interface OutboundProxy {
 }
 export interface Account {
   originalGroupIds?: string[]; id: string; name: string; email: string | null; provider: string; enabled: boolean; status: string; planType: string | null; groups: { id: string; name: string }[]; supported: boolean
-  quota5hUsed?: number | null; quota5hResetAt?: string | null
-  quota7dUsed?: number | null; quota7dResetAt?: string | null
+  quota5hUsed?: number | null; quota5hResetAt?: string | null; quota5hKey?: string | null; quota5hLimitPercent?: number | null
+  quota7dUsed?: number | null; quota7dResetAt?: string | null; quota7dKey?: string | null; quota7dLimitPercent?: number | null
+  quotaSettingsSupported?: boolean
   quotaLimitReached?: boolean; usageCostUsd?: number | null
   capacityUsed?: number | null; capacityTotal?: number | null
   concurrencyLimit?: number | null; rpmLimit?: number | null

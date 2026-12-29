@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.15`：批量 & 单号统一修改「使用额度上限（5h / 7d %）」+ 额度条上限标记 + 核实 85% 上限探针行为
+
+- **需求**：在插件中支持批量与单号一起修改账户使用额度上限（CPR 额度桶 `limitPercent`，如 85%）；核实账户设置 85% 并达到 85% 后探针能否继续工作。
+- **CPR 源码核实**：查阅 `refs/codex-proxy-rs-zyycn`（`providers/openai/src/credential/selector/scheduling.rs:359-372`、`gateway-core/src/engine/execution/service.rs:1324`、`gateway-core/src/account/selection.rs`、`gateway-admin/src/use_case/accounts/mod.rs:978-988`）：
+  - 账户额度触及 `limitPercent` 后变为 `quota_paused`（额度暂停）；仅 CPR 管理端连通性测试（`BypassForDiagnostic`）绕过本地调度资格，插件探针走 `host.model.execute`（`AccountEligibilityPolicy::Enforce`），会被 CPR 本地拦截返回 `503 no_available_provider` 直至窗口重置（不会打到上游、不消耗预留额度）。
+  - CPR `/api/admin/accounts/batch-update` 支持 `quotaSettings` 且严格要求仅修改已观测的通用额度桶（`accountWide`），`/api/admin/accounts/update` 不接收 `quotaSettings`。
+- **改动**：
+  - 后端：`backend/src/domain.rs` 为 `Account` 新增 `quota_5h_key / quota_5h_limit_percent / quota_7d_key / quota_7d_limit_percent / quota_settings_supported`；`backend/src/host.rs` 升级 `extract_quota_windows`、`extract_quota_limits`，新增纯函数 `build_next_quota_settings()`（完整保留原有 `warmup` 与未改动桶、对 Pro 等无 5h 窗口的账号安全跳过不炸批），升级 `update_accounts_limits` 按最终 `quotaSettings` 聚合调用 `/api/admin/accounts/batch-update` 并返回 `quotaUpdatedIds / skippedQuotaIds`，升级 `update_account_settings` 在单号更新后联动下发 `quotaSettings`；`backend/src/main.rs` 在 `POST api/accounts/limits` 与 `POST api/accounts/update` 接入 `quota5hLimitPercent / quota7dLimitPercent` 校验与缓存失效。新增单元测试 `build_next_quota_settings_preserves_warmup_and_skips_missing_windows`。
+  - 前端：`frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/App.vue`、`frontend/src/style.css`：主表 5h/7d 进度条新增上限刻度线与 `限N%` 徽章（达上限标琥珀色）；批量「改并发/限额」弹窗新增「使用额度上限（5h / 7d 调度上限 %）」分段设置与 `80% / 85% / 90% / 95%` 常用 7d 快选，支持与按付费等级改并发等一起提交；单号「账户设置」弹窗新增 `5h / 7d 额度上限 (%)`（无 5h 窗口自动置灰提示）；同步修复主表「分组 / 地区」列多分组（>2 自动折叠为可点击 `+N` 胶囊并悬停列全部分组）与超长分组名横向溢出遮挡「状态 / 负载」列的问题（改为列宽内自动换行 + 省略号截断，弹窗分组标签同步限宽）。
+  - 版本与文档：递增补丁版本至 `0.1.15`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.15.md`，更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（68 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证主表 5h/7d 进度条刻度线与 `限90% / 限85%`（超限琥珀态）零溢出、单号 `账户设置`（Pro 500 5h 禁用提示 + 修改 7d `90→85` 即时生效）、批量 `改并发/限额`（`按付费等级` + `5h=80% / 7d=85%` 联合提交全表 5 个账号即时更新、Pro 账号安全跳过 5h）；进一步用 4 个分组（含 `test33333333` 与超长 `test2人人人人人人人人人人`）复现并实测修复结果：4 分组展示 2 个标签 + `+2` 胶囊（悬停列全名、点击开账户设置）、超长分组名按省略号截断于列内（`pill.right=564.33 <= cell.right=576.33`），与「状态 / 负载」零重叠、零控制台报错与零失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 `batch-update` 修改 `quotaSettings` 后立即触发/解除 `quota_paused` 状态同步待推送更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — 新增脱敏推荐配置模板 `config.example.json` 并补充 `README.md` 导入说明
 
 - **需求**：将用户当前线上实战配置去除隐私并关闭企微 Webhook 后，以规范模板文件名纳入仓库供直接复用（含三态自动改名等完整策略），并在 `README.md` 写明导入后需要手动选择哪些分组与开关。
