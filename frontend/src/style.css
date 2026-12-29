@@ -636,7 +636,18 @@
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .region-chip:hover { background: var(--fill-2, rgba(120, 120, 128, 0.14)); border-color: var(--separator-strong); color: var(--label); }
-.region-chip.is-direct { color: var(--label-3); border-style: dashed; background: transparent; }
+.region-chip.is-manual {
+  color: #0f766e;
+  background: rgba(16, 185, 129, 0.10);
+  border-color: rgba(16, 185, 129, 0.28);
+  font-weight: 500;
+}
+.region-chip.is-auto {
+  color: #1d4ed8;
+  background: rgba(59, 130, 246, 0.09);
+  border-color: rgba(59, 130, 246, 0.24);
+}
+.region-chip.is-unset, .region-chip.is-direct { color: var(--label-3); border-style: dashed; background: transparent; }
 
 /* Per-account settings gear icon button */
 .row-gear-btn {

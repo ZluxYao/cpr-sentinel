@@ -1092,6 +1092,7 @@ impl LifecycleStore {
                         expires_at: item.subscription_expires_at,
                         will_renew: item.subscription_will_renew,
                         billing_period: None,
+                        billing_currency: None,
                         checked_at: now_ms,
                     });
                 }

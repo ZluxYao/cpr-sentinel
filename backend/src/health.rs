@@ -222,8 +222,8 @@ pub enum RecoveryOutcome {
     RelapsedToDegraded,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SubscriptionCache {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
@@ -231,6 +231,8 @@ pub struct SubscriptionCache {
     pub will_renew: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_period: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_currency: Option<String>,
     pub checked_at: u64,
 }
 
@@ -292,6 +294,9 @@ pub struct AccountHealthRecord {
     /// 用户在 UI 中手动标记的续订开关（优先于上游 personal-info 自动同步值）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew_override: Option<bool>,
+    /// 用户在 UI 中手动标记的充值账单地区（如 美区 / 土区 / 智利，优先于账单币种自动识别）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_override: Option<String>,
 }
 
 impl AccountHealthRecord {
@@ -379,6 +384,8 @@ pub struct AccountHealthView {
     pub subscription: Option<SubscriptionCache>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_override: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -411,6 +418,8 @@ pub struct AccountTimelineDetail {
     pub subscription: Option<SubscriptionCache>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew_override: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_override: Option<String>,
 }
 
 /// Computes blip-tolerant segments from raw RLE runs.
@@ -553,6 +562,7 @@ pub fn build_view(record: &AccountHealthRecord, cfg: &TimelineConfig) -> Account
         recovery: record.recovery.clone(),
         subscription: record.subscription.clone(),
         renew_override: record.renew_override,
+        region_override: record.region_override.clone(),
     }
 }
 
@@ -598,6 +608,7 @@ pub fn build_timeline_detail(
         recovery: view.recovery,
         subscription: view.subscription,
         renew_override: view.renew_override,
+        region_override: view.region_override,
     }
 }
 
@@ -849,6 +860,30 @@ impl HealthStore {
         }
         self.save_dirty(host).await?;
         self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub async fn set_region_overrides(
+        &mut self,
+        host: &HostClient,
+        account_ids: &[String],
+        region: Option<String>,
+    ) -> Result<(), PluginFault> {
+        self.load(host).await?;
+        for account_id in account_ids {
+            let shard = shard_of(account_id);
+            let bucket = &mut self.shards[shard];
+            let record = bucket.entries.entry(account_id.to_owned()).or_default();
+            record.region_override = region.clone();
+            bucket.dirty = true;
+            if self.index.shards.insert(shard) {
+                self.index_dirty = true;
+            }
+        }
+        if !account_ids.is_empty() {
+            self.save_dirty(host).await?;
+            self.revision = self.revision.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -1435,6 +1470,7 @@ mod tests {
                     expires_at: None,
                     will_renew: None,
                     billing_period: None,
+                    billing_currency: None,
                     checked_at: base,
                 }),
                 ..Default::default()
@@ -1452,6 +1488,7 @@ mod tests {
             expires_at: Some("2027-01-15T00:00:00Z".into()),
             will_renew: Some(true),
             billing_period: Some("monthly".into()),
+            billing_currency: Some("USD".into()),
             checked_at: base,
         });
         assert!(!store.subscription_missing_expiry("a"));

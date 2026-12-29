@@ -242,7 +242,72 @@ function showLastHit() {
   lastHit.value = { ...errorTrigger.value }
   hitOpen.value = true
 }
-const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), regionFilter = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚'] as const
+const CURRENCY_REGION_MAP: Record<string, string> = {
+  USD: '美区', PHP: '菲区', CLP: '智利', EGP: '埃及', TRY: '土区',
+  INR: '印度', BRL: '巴西', NGN: '尼日利亚', ARS: '阿根廷', KZT: '哈萨克斯坦',
+  JPY: '日区', GBP: '英区', EUR: '欧区', CAD: '加区', SGD: '新加坡',
+  HKD: '港区', TWD: '台区', KRW: '韩区', AUD: '澳区', MXN: '墨西哥',
+}
+function regionFromCurrency(code: string | null | undefined): string {
+  const cc = (code || '').trim().toUpperCase()
+  if (!cc) return ''
+  return CURRENCY_REGION_MAP[cc] || cc
+}
+function billingRegionInfo(a: Account): { label: string; raw: string; source: 'manual' | 'auto' | 'unset'; currency?: string; title: string } {
+  const h = healthOf(a)
+  const manual = (h?.regionOverride || '').trim()
+  const currency = (h?.subscription?.billingCurrency || '').trim().toUpperCase()
+  const autoRegion = regionFromCurrency(currency)
+  const proxyBits = [
+    a.outboundProxyName ? `出口代理：${a.outboundProxyName}` : '',
+    a.proxyCountry ? `代理出口：${[a.proxyCountry, a.proxyCity || a.proxyRegion].filter(Boolean).join(' · ')}` : '',
+    a.proxyExitIp ? `出口 IP：${a.proxyExitIp}` : '',
+  ].filter(Boolean)
+  if (manual) {
+    const lines = [
+      `充值账单地区：${manual}（手动设置）`,
+      ...(currency ? [`订阅账单币种：${currency}${autoRegion ? `（${autoRegion}）` : ''}`] : []),
+      ...proxyBits,
+      '点击打开该账户设置',
+    ]
+    return { label: manual, raw: manual, source: 'manual', currency: currency || undefined, title: lines.join('\n') }
+  }
+  if (autoRegion) {
+    const lines = [
+      `充值账单地区：${autoRegion}（由账单币种 ${currency} 自动识别）`,
+      ...proxyBits,
+      '点击可手动修改充值地区或账户设置',
+    ]
+    return { label: autoRegion, raw: autoRegion, source: 'auto', currency, title: lines.join('\n') }
+  }
+  const lines = [
+    '尚未设置充值账单地区（同步订阅后将按账单币种自动识别，也可手动设置）',
+    ...proxyBits,
+    '点击设置充值地区与账户参数',
+  ]
+  return { label: '设地区', raw: '', source: 'unset', title: lines.join('\n') }
+}
+const regionOptions = computed(() => {
+  const counts = new Map<string, number>()
+  let unset = 0
+  for (const a of accounts.value) {
+    const r = billingRegionInfo(a).raw
+    if (r) counts.set(r, (counts.get(r) || 0) + 1)
+    else unset++
+  }
+  const presetIdx = (r: string) => {
+    const i = (REGION_PRESETS as readonly string[]).indexOf(r)
+    return i >= 0 ? i : 999
+  }
+  const sorted = [...counts.keys()].sort((a, b) => presetIdx(a) - presetIdx(b) || a.localeCompare(b, 'zh-CN'))
+  return [
+    { value: '', label: '全部地区' },
+    ...sorted.map(r => ({ value: r, label: `${r} (${counts.get(r)})` })),
+    ...(unset > 0 ? [{ value: '__unset__', label: `未设置地区 (${unset})` }] : []),
+  ]
+})
 const upgradeDays = computed(() => Math.max(1, config.value?.wecom?.upgradeStreakDays ?? 7))
 const expiryWarnDays = computed(() => Math.max(1, config.value?.quotaEstimate?.expiryWarnDays ?? 7))
 function isPaidNonPro(a: Account): boolean {
@@ -286,23 +351,6 @@ function countryFlag(code: string | null | undefined): string {
   const cc = (code || '').trim().toUpperCase()
   if (!/^[A-Z]{2}$/.test(cc)) return ''
   return String.fromCodePoint(0x1F1E6 + cc.charCodeAt(0) - 65, 0x1F1E6 + cc.charCodeAt(1) - 65)
-}
-function regionDisplay(a: Account): { label: string; title: string; isDirect: boolean } {
-  const flag = countryFlag(a.proxyCountry)
-  const cc = (a.proxyCountry || '').trim().toUpperCase()
-  const city = (a.proxyCity || a.proxyRegion || '').trim()
-  const proxyName = (a.outboundProxyName || '').trim()
-  if (cc || proxyName) {
-    const shortLoc = cc ? `${flag ? flag + ' ' : ''}${cc}` : proxyName
-    const parts: string[] = []
-    if (proxyName) parts.push(`代理：${proxyName}`)
-    if (cc || city) parts.push(`地区：${[cc, a.proxyRegion, a.proxyCity].filter(Boolean).join(' · ')}`)
-    if (a.proxyExitIp) parts.push(`出口 IP：${a.proxyExitIp}`)
-    else if (a.outboundProxyEndpoint) parts.push(`地址：${a.outboundProxyEndpoint}`)
-    parts.push('点击打开该账户设置')
-    return { label: shortLoc, title: parts.join('\n'), isDirect: false }
-  }
-  return { label: '直连', title: '当前直连（未使用出口代理）\n点击打开该账户设置', isDirect: true }
 }
 function proxyOptionLabel(p: OutboundProxy): string {
   const flag = countryFlag(p.country)
@@ -355,11 +403,13 @@ const jobOf = (a: Account) => latest.value.get(a.id)
 const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
   const ren = effectiveRenew(a).value
+  const reg = billingRegionInfo(a).raw
   const kw = search.value.trim().toLowerCase()
   return (!plan.value || (a.planType || 'unknown') === plan.value)
     && (!state.value || (state.value === 'disabled' ? !a.enabled : a.enabled && a.status === state.value))
     && (!group.value || (group.value === '__ungrouped__' ? !a.groups.length : a.groups.some(g => g.id === group.value)))
-    && (!kw || `${a.name} ${a.email || ''} ${a.id} ${a.proxyCountry || ''} ${a.proxyCity || ''} ${a.outboundProxyName || ''} ${a.notes || ''}`.toLowerCase().includes(kw))
+    && (!regionFilter.value || (regionFilter.value === '__unset__' ? !reg : reg === regionFilter.value))
+    && (!kw || `${a.name} ${a.email || ''} ${a.id} ${reg} ${a.outboundProxyName || ''} ${a.notes || ''}`.toLowerCase().includes(kw))
     && (!queueOnly.value || jobs.value.some(j => j.accountId === a.id && active(j)))
     && (!resultFilter.value || (a.supported ? accountResultCategory(a) : 'other') === resultFilter.value)
     && (!renewFilter.value || (renewFilter.value === 'on' ? ren === true : renewFilter.value === 'off' ? ren === false : ren === null))
@@ -416,8 +466,8 @@ const degradedCount = computed(() => accounts.value.filter(a => a.supported && a
 const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
 const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a) && !hasHealthSignal(a)).length)
 const listMode = computed(() => queueOnly.value ? 'queue' : resultFilter.value === 'degraded' ? 'degraded' : resultFilter.value ? '' : 'all')
-const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || renewFilter.value || paidFilter.value || queueOnly.value))
-function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; renewFilter.value=''; paidFilter.value=''; queueOnly.value=false }
+const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || regionFilter.value || resultFilter.value || renewFilter.value || paidFilter.value || queueOnly.value))
+function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; regionFilter.value=''; resultFilter.value=''; renewFilter.value=''; paidFilter.value=''; queueOnly.value=false }
 const historyFiltersActive = computed(() => !!(historySearch.value.trim() || historyVerdict.value || historyPlan.value))
 function clearHistoryFilters() { historySearch.value=''; historyVerdict.value=''; historyPlan.value='' }
 const firstLoad = computed(() => accountsLoading.value && !accountsReady.value)
@@ -481,7 +531,7 @@ const selectedHistory = computed(() => jobs.value.filter(j => historySelected.va
 const allHistory = computed(() => historyCandidates.value.length > 0 && historyCandidates.value.every(j => historySelected.value.includes(j.id)))
 const visibleHistory = computed(() => history.value.slice((historyPage.value-1)*historySize.value,historyPage.value*historySize.value))
 const currentRound = computed(() => report.value?.rounds[roundIndex.value])
-watch([search,plan,state,group,resultFilter,renewFilter,paidFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
+watch([search,plan,state,group,regionFilter,resultFilter,renewFilter,paidFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
 watch([historySearch,historyVerdict,historyPlan,historySize], () => { historyPage.value=1 })
 watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.length/pageSize.value))) })
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
@@ -1011,6 +1061,8 @@ const limitsConcurrencyMode = ref<'keep' | 'set' | 'clear'>('set')
 const limitsConcurrencyValue = ref('5')
 const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRpmValue = ref('')
+const limitsRegionMode = ref<'keep' | 'set' | 'clear'>('keep')
+const limitsRegionValue = ref('')
 const limitsProxyMode = ref<'keep' | 'set' | 'direct'>('keep')
 const limitsProxyId = ref('')
 const limitsError = ref('')
@@ -1027,6 +1079,8 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(single.concurrencyLimit ?? single.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = single.rpmLimit != null ? String(single.rpmLimit) : ''
+    limitsRegionMode.value = 'keep'
+    limitsRegionValue.value = healthOf(single)?.regionOverride || ''
     limitsProxyMode.value = 'keep'
     limitsProxyId.value = single.outboundProxyId || allProxies.value[0]?.id || ''
   } else {
@@ -1037,6 +1091,8 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = ''
+    limitsRegionMode.value = 'keep'
+    limitsRegionValue.value = ''
     limitsProxyMode.value = 'keep'
     limitsProxyId.value = allProxies.value[0]?.id || ''
   }
@@ -1049,10 +1105,11 @@ async function submitLimits() {
     limitsError.value = '没有可修改的目标账户。'
     return
   }
-  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep' && limitsProxyMode.value === 'keep') {
-    limitsError.value = '请至少修改并发上限、RPM 上限或出口代理中的一项。'
+  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep' && limitsRegionMode.value === 'keep' && limitsProxyMode.value === 'keep') {
+    limitsError.value = '请至少修改并发上限、RPM 上限、充值地区或出口代理中的一项。'
     return
   }
+  const hasCprPatch = limitsConcurrencyMode.value !== 'keep' || limitsRpmMode.value !== 'keep' || limitsProxyMode.value !== 'keep'
   const payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null } = {
     accountIds: rows.map(a => a.id),
   }
@@ -1081,6 +1138,19 @@ async function submitLimits() {
     payload.rpmLimit = null
     parts.push('RPM 上限恢复全局默认')
   }
+  let nextRegion: string | null | undefined
+  if (limitsRegionMode.value === 'set') {
+    const r = limitsRegionValue.value.trim()
+    if (!r || [...r].length > 20) {
+      limitsError.value = '充值地区名称须为 1–20 个字符。'
+      return
+    }
+    nextRegion = r
+    parts.push(`充值地区设为「${r}」`)
+  } else if (limitsRegionMode.value === 'clear') {
+    nextRegion = null
+    parts.push('已清空手动充值地区')
+  }
   if (limitsProxyMode.value === 'set') {
     if (!limitsProxyId.value) {
       limitsError.value = '请选择要绑定的出口代理。'
@@ -1094,37 +1164,53 @@ async function submitLimits() {
     parts.push('出口代理改为直连')
   }
   await action(async () => {
-    const res = await api.updateAccountsLimits(payload)
-    const updatedSet = new Set(res.updatedIds)
-    const nextProxy = payload.outboundProxyId ? allProxies.value.find(p => p.id === payload.outboundProxyId) : undefined
-    for (const acct of accounts.value) {
-      if (!updatedSet.has(acct.id)) continue
-      if (payload.concurrencyLimit !== undefined) {
-        acct.concurrencyLimit = payload.concurrencyLimit
-        if (payload.concurrencyLimit !== null) acct.capacityTotal = payload.concurrencyLimit
-      }
-      if (payload.rpmLimit !== undefined) {
-        acct.rpmLimit = payload.rpmLimit
-      }
-      if (payload.outboundProxyId !== undefined) {
-        if (!payload.outboundProxyId) {
-          acct.outboundProxyId = null
-          acct.outboundProxyName = null
-          acct.outboundProxyEndpoint = null
-          acct.proxyCountry = null
-          acct.proxyRegion = null
-          acct.proxyCity = null
-          acct.proxyExitIp = null
-        } else {
-          acct.outboundProxyId = payload.outboundProxyId
-          if (nextProxy) {
-            acct.outboundProxyName = nextProxy.name
-            acct.outboundProxyEndpoint = nextProxy.endpoint
-            acct.proxyCountry = nextProxy.country ?? null
-            acct.proxyRegion = nextProxy.region ?? null
-            acct.proxyCity = nextProxy.city ?? null
-            acct.proxyExitIp = nextProxy.exitIp ?? null
+    let updatedCount = rows.length
+    if (hasCprPatch) {
+      const res = await api.updateAccountsLimits(payload)
+      updatedCount = res.updatedIds.length
+      const updatedSet = new Set(res.updatedIds)
+      const nextProxy = payload.outboundProxyId ? allProxies.value.find(p => p.id === payload.outboundProxyId) : undefined
+      for (const acct of accounts.value) {
+        if (!updatedSet.has(acct.id)) continue
+        if (payload.concurrencyLimit !== undefined) {
+          acct.concurrencyLimit = payload.concurrencyLimit
+          if (payload.concurrencyLimit !== null) acct.capacityTotal = payload.concurrencyLimit
+        }
+        if (payload.rpmLimit !== undefined) {
+          acct.rpmLimit = payload.rpmLimit
+        }
+        if (payload.outboundProxyId !== undefined) {
+          if (!payload.outboundProxyId) {
+            acct.outboundProxyId = null
+            acct.outboundProxyName = null
+            acct.outboundProxyEndpoint = null
+            acct.proxyCountry = null
+            acct.proxyRegion = null
+            acct.proxyCity = null
+            acct.proxyExitIp = null
+          } else {
+            acct.outboundProxyId = payload.outboundProxyId
+            if (nextProxy) {
+              acct.outboundProxyName = nextProxy.name
+              acct.outboundProxyEndpoint = nextProxy.endpoint
+              acct.proxyCountry = nextProxy.country ?? null
+              acct.proxyRegion = nextProxy.region ?? null
+              acct.proxyCity = nextProxy.city ?? null
+              acct.proxyExitIp = nextProxy.exitIp ?? null
+            }
           }
+        }
+      }
+    }
+    if (nextRegion !== undefined) {
+      const regRes = await api.setRegions(rows.map(a => a.id), nextRegion)
+      healthRevision.value = regRes.revision
+      for (const id of regRes.updatedIds) {
+        const existing = healthAccounts.value[id]
+        if (existing) {
+          existing.regionOverride = nextRegion
+        } else {
+          healthAccounts.value[id] = { currentState: 'unknown', blips: 0, bars: [], recentSegments: [], regionOverride: nextRegion }
         }
       }
     }
@@ -1134,7 +1220,7 @@ async function submitLimits() {
     }
     const label = limitsSingleAccount.value
       ? (limitsSingleAccount.value.email || limitsSingleAccount.value.name)
-      : `${res.updatedIds.length} 个账户`
+      : `${updatedCount} 个账户`
     notice.value = `已将 ${label} 的${parts.join('、')}。`
   }, 'update-limits')
 }
@@ -1195,6 +1281,7 @@ const acctSettingsOpen = ref(false)
 const acctSettingsTarget = ref<Account | null>(null)
 const acctForm = ref({
   name: '',
+  billingRegion: '',
   notes: '',
   enabled: true,
   outboundProxyId: '',
@@ -1209,6 +1296,7 @@ function openAccountSettings(a: Account) {
   acctSettingsTarget.value = a
   acctForm.value = {
     name: a.name || '',
+    billingRegion: healthOf(a)?.regionOverride || '',
     notes: a.notes || '',
     enabled: a.enabled,
     outboundProxyId: a.outboundProxyId || '',
@@ -1234,6 +1322,11 @@ async function submitAccountSettings() {
     acctSettingsError.value = '账户名称不能为空。'
     return
   }
+  const regionText = acctForm.value.billingRegion.trim()
+  if ([...regionText].length > 20) {
+    acctSettingsError.value = '充值地区名称不能超过 20 个字符。'
+    return
+  }
   let conc: number | null = null
   if (acctForm.value.concurrencyLimit.trim() !== '') {
     const n = Number(acctForm.value.concurrencyLimit.trim())
@@ -1257,18 +1350,33 @@ async function submitAccountSettings() {
     acctSettingsError.value = '调度权重须为 1–65535 的整数。'
     return
   }
+  const nextRegion = regionText || null
+  const prevRegion = healthOf(target)?.regionOverride ?? null
   await action(async () => {
-    await api.updateAccountSettings({
-      accountId: target.id,
-      name,
-      notes: acctForm.value.notes.trim() || null,
-      enabled: acctForm.value.enabled,
-      outboundProxyId: acctForm.value.outboundProxyId,
-      concurrencyLimit: conc,
-      rpmLimit: rpm,
-      weight,
-      groupIds: acctForm.value.groupIds,
-    })
+    const tasks: Promise<unknown>[] = [
+      api.updateAccountSettings({
+        accountId: target.id,
+        name,
+        notes: acctForm.value.notes.trim() || null,
+        enabled: acctForm.value.enabled,
+        outboundProxyId: acctForm.value.outboundProxyId,
+        concurrencyLimit: conc,
+        rpmLimit: rpm,
+        weight,
+        groupIds: acctForm.value.groupIds,
+      }),
+    ]
+    if (nextRegion !== prevRegion) {
+      tasks.push(
+        api.setRegions([target.id], nextRegion).then(res => {
+          healthRevision.value = res.revision
+          const existing = healthAccounts.value[target.id]
+          if (existing) existing.regionOverride = nextRegion
+          else healthAccounts.value[target.id] = { currentState: 'unknown', blips: 0, bars: [], recentSegments: [], regionOverride: nextRegion }
+        }),
+      )
+    }
+    await Promise.all(tasks)
     const row = accounts.value.find(item => item.id === target.id)
     if (row) {
       row.name = name
@@ -1452,6 +1560,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZSelect v-model="plan" class="list-filter" :options="plans" aria-label="订阅类型筛选" />
             <ZSelect v-model="state" class="list-filter" :options="statuses" aria-label="账户状态筛选" />
             <ZSelect v-model="group" class="list-filter" :options="groups" aria-label="账户分组筛选" />
+            <ZSelect v-model="regionFilter" class="list-filter" :options="regionOptions" aria-label="充值地区筛选" />
             <ZSelect v-model="resultFilter" class="list-filter" :options="resultOptions" aria-label="检测结果筛选" @change="queueOnly=false" />
             <ZSelect v-model="renewFilter" class="list-filter" :options="renewOptions" aria-label="续订标记筛选" />
           </div>
@@ -1539,9 +1648,15 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                   :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''">{{ g.name }}</span>
                 <span v-if="!row.groups.length" class="cell-empty">未分组</span>
               </div>
-              <button type="button" class="region-chip" :class="{ 'is-direct': regionDisplay(row).isDirect }" :title="regionDisplay(row).title" @click.stop="openAccountSettings(row)">
-                <Globe v-if="regionDisplay(row).isDirect || !countryFlag(row.proxyCountry)" :size="11" aria-hidden="true" />
-                <span>{{ regionDisplay(row).label }}</span>
+              <button
+                type="button"
+                class="region-chip"
+                :class="`is-${billingRegionInfo(row).source}`"
+                :title="billingRegionInfo(row).title"
+                @click.stop="openAccountSettings(row)"
+              >
+                <Globe :size="11" aria-hidden="true" />
+                <span>{{ billingRegionInfo(row).label }}</span>
               </button>
             </div>
           </template>
@@ -1744,7 +1859,30 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         </div>
 
         <div class="limits-field">
-          <label class="limits-label">出口代理 / 地区</label>
+          <label class="limits-label">充值账单地区</label>
+          <div class="limits-seg" role="radiogroup" aria-label="充值地区操作">
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRegionMode==='keep' }" @click="limitsRegionMode='keep'">不修改</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRegionMode==='set' }" @click="limitsRegionMode='set'">设为指定地区</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsRegionMode==='clear' }" @click="limitsRegionMode='clear'">清空手动地区</button>
+          </div>
+          <template v-if="limitsRegionMode==='set'">
+            <div class="acct-group-chips">
+              <button
+                v-for="r in REGION_PRESETS"
+                :key="r"
+                type="button"
+                class="acct-group-chip"
+                :class="{ active: limitsRegionValue.trim() === r }"
+                @click="limitsRegionValue = limitsRegionValue.trim() === r ? '' : r"
+              >{{ r }}</button>
+            </div>
+            <ZInput v-model="limitsRegionValue" placeholder="点选上方常用地区或直接输入，如：哈萨克斯坦" aria-label="批量充值地区" />
+          </template>
+          <p v-if="limitsRegionMode==='clear'" class="help">清除手动标记的充值地区，改回按订阅账单币种自动识别。</p>
+        </div>
+
+        <div class="limits-field">
+          <label class="limits-label">出口代理</label>
           <div class="limits-seg" role="radiogroup" aria-label="出口代理操作">
             <button type="button" class="limits-seg-btn" :class="{ active: limitsProxyMode==='keep' }" @click="limitsProxyMode='keep'">不修改</button>
             <button type="button" class="limits-seg-btn" :class="{ active: limitsProxyMode==='set' }" :disabled="!allProxies.length" @click="limitsProxyMode='set'">绑定代理</button>
@@ -1797,7 +1935,24 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </div>
         </div>
         <div class="limits-field">
-          <label class="limits-label">出口代理 / 地区</label>
+          <label class="limits-label">充值账单地区</label>
+          <div class="acct-group-chips">
+            <button
+              v-for="r in REGION_PRESETS"
+              :key="r"
+              type="button"
+              class="acct-group-chip"
+              :class="{ active: acctForm.billingRegion.trim() === r }"
+              @click="acctForm.billingRegion = acctForm.billingRegion.trim() === r ? '' : r"
+            >{{ r }}</button>
+          </div>
+          <ZInput v-model="acctForm.billingRegion" placeholder="如：美区 / 菲区 / 土区 / 智利（留空则按账单币种自动识别）" aria-label="充值账单地区" />
+          <p v-if="healthOf(acctSettingsTarget)?.subscription?.billingCurrency" class="help">
+            已从订阅同步账单币种：<b>{{ healthOf(acctSettingsTarget)!.subscription!.billingCurrency }}</b>（自动识别为 {{ regionFromCurrency(healthOf(acctSettingsTarget)!.subscription!.billingCurrency) }}）
+          </p>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">出口代理</label>
           <ZSelect v-model="acctForm.outboundProxyId" :options="proxyOptions" aria-label="账户出口代理" />
         </div>
         <div class="acct-set-grid3">

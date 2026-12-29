@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.10`：「地区」正式对齐为充值账单地区（自动识别账单币种 + 手动快选覆盖 + 动态地区筛选）
+
+- **需求**：澄清「地区」应为订阅**充值账单地区**（延续此前 `sub2api-z` 的 `美区 / 菲区 / 智利 / 埃及 / 土区 / 印度 / 巴西 / 尼日利亚` + 自定义输入与「全部地区」筛选设计），而非出口代理所在国家；出口代理仍可在账户设置中独立配置。
+- **改动**：
+  - 后端：
+    - `backend/src/host.rs`：`host::personal_info()` 解析 CPR `/api/admin/accounts/personal-info` 已返回的 `subscription.billingCurrency`（转大写）写入 `SubscriptionCache.billing_currency`。
+    - `backend/src/health.rs`、`backend/src/lifecycle.rs`、`backend/src/manager.rs`：`SubscriptionCache` 新增 `billing_currency`、`AccountHealthRecord` / `AccountHealthView` / `AccountTimelineDetail` 新增 `region_override`（自动纳入 `health` 状态与全量快照导入/导出）；新增 `HealthStore::set_region_overrides()` 与 `Manager::set_account_regions()` 支持单号与批量保存或清空回退自动识别。
+    - `backend/src/main.rs`：在 `registration()` 注册 `POST api/health/region`（并更新 `registration_exposes_all_account_and_management_routes` 单元测试覆盖），在无队列锁分支处理单号/批量地区保存（1–20 字符校验）。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补充 `SubscriptionCache.billingCurrency`、`AccountHealthView.regionOverride` 与 `api.setRegions()`。
+    - `frontend/src/App.vue`、`frontend/src/style.css`：新增 `REGION_PRESETS` 8 常用充值地区与 `CURRENCY_REGION_MAP`（覆盖 20 种常见币种）；主表「分组 / 地区」列改为展示账单地区徽章（手动青色 `.is-manual` > 币种自动识别蓝色 `.is-auto` > 未设虚线 `.is-unset`「设地区」），悬停提示同时保留出口代理与 IP 信息；筛选栏新增动态「全部地区」下拉（统计各地区账号数与「未设置地区」），搜索框支持检索账单地区；单号「账户设置」弹窗与批量「改并发」弹窗新增「充值账单地区」8 快选标签 + 自定义输入 + 自动识别币种提示，保存时与账户设置/批量限流并行落库。
+  - 版本与发布：递增补丁版本至 `0.1.10`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.10.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（63 项单元测试 + 1 项宿主兼容测试，含 `POST api/health/region` 注册断言）全部通过。
+  - 浏览器模拟实测（1440×900）：验证了主表手动青色（`土区`、`美区`）、自动蓝色（`美区`、`智利`）与未设虚线（`设地区`）区分展示；验证了工具栏「全部地区」下拉计数（`美区 (2) / 智利 (1) / 土区 (1) / 未设置地区 (1)`）与筛选/重置；验证了点击「设地区」打开「账户设置」8 快选标签选 `菲区` 保存后原地更新；验证了 `TRY` 自动识别提示与零控制台报错、零失败请求、零横向溢出。
+- **未验证项 / 限制**：真实 CPR 宿主机下各订阅账号 `personal-info` 返回的 `billingCurrency` 实际覆盖率及持久化落库待推送 `v0.1.10` 并更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.9`：快捷升级/到期筛选条、账号地区展示与单号/批量账户设置弹窗
 
 - **需求**：在账户列表增加「付费 | 可升级 ≥ N 天 | 观察中 < N 天 | 快到期 ≤ M 天 | 设置天数」快捷筛选条；展示每个账号的出口地区/代理；支持在插件内直接打开每个账号的设置弹窗（名称、备注、启停、代理、并发/RPM、权重、分组）。

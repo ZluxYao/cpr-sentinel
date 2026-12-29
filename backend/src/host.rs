@@ -1053,10 +1053,16 @@ pub async fn personal_info(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let billing_currency = sub["billingCurrency"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase());
     Ok(Some(crate::health::SubscriptionCache {
         expires_at,
         will_renew,
         billing_period,
+        billing_currency,
         checked_at: now(),
     }))
 }

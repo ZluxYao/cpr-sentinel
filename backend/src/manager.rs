@@ -239,6 +239,37 @@ impl Manager {
             "revision": self.health.revision(),
         }))
     }
+    pub async fn set_account_regions(
+        &mut self,
+        host: &HostClient,
+        account_ids: &[String],
+        region: Option<String>,
+    ) -> Result<Value, PluginFault> {
+        let mut seen = BTreeSet::new();
+        let mut clean = Vec::with_capacity(account_ids.len());
+        for id in account_ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                return Err(fault("账户ID无效"));
+            }
+            if seen.insert(trimmed.to_owned()) {
+                clean.push(trimmed.to_owned());
+            }
+        }
+        if clean.is_empty() {
+            return Err(fault("请至少选择一个账户"));
+        }
+        self.health
+            .set_region_overrides(host, &clean, region.clone())
+            .await?;
+        self.progress.set_health_revision(self.health.revision());
+        Ok(json!({
+            "ok": true,
+            "updatedIds": clean,
+            "region": region,
+            "revision": self.health.revision(),
+        }))
+    }
     async fn save_job(&mut self, host: &HostClient, i: usize) -> Result<(), PluginFault> {
         let (j, v) = &mut self.jobs[i];
         match host::state_put(host, "jobs", &j.id, j, *v).await {
@@ -3020,6 +3051,7 @@ impl Manager {
                                     expires_at: None,
                                     will_renew: None,
                                     billing_period: None,
+                                    billing_currency: None,
                                     checked_at: now(),
                                 },
                             )
@@ -3089,6 +3121,7 @@ impl Manager {
                     expires_at: None,
                     will_renew: None,
                     billing_period: None,
+                    billing_currency: None,
                     checked_at: now(),
                 },
             };

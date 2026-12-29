@@ -28,7 +28,7 @@ export interface RecoveryState {
   phase: LifecyclePhase; enteredAt?: number | null; passRounds: number; errorBlips: number; lastRestoredAt?: number | null
 }
 export interface SubscriptionCache {
-  expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; checkedAt: number
+  expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; billingCurrency?: string | null; checkedAt: number
 }
 export interface NamingTier { code: string; label: string }
 export interface NamingConfig {
@@ -108,6 +108,7 @@ export interface AccountHealthView {
   recovery?: RecoveryState
   subscription?: SubscriptionCache | null
   renewOverride?: boolean | null
+  regionOverride?: string | null
 }
 export interface AccountTimelineDetail {
   accountId: string
@@ -128,6 +129,7 @@ export interface AccountTimelineDetail {
   recovery?: RecoveryState
   subscription?: SubscriptionCache | null
   renewOverride?: boolean | null
+  regionOverride?: string | null
 }
 export interface HealthSnapshot {
   revision: number

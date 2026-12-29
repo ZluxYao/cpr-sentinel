@@ -46,6 +46,7 @@ export const api = {
   health: () => request<HealthSnapshot>('GET', 'api/health'),
   healthTimeline: (accountId: string) => request<AccountTimelineDetail>('GET', `api/health/timeline?accountId=${encodeURIComponent(accountId)}`),
   setRenew: (accountId: string, willRenew: boolean | null) => request<{ ok: boolean; accountId: string; willRenew: boolean | null; revision: number }>('POST', 'api/health/renew', { accountId, willRenew }),
+  setRegions: (accountIds: string[], region: string | null) => request<{ ok: boolean; updatedIds: string[]; region: string | null; revision: number }>('POST', 'api/health/region', { accountIds, region }),
   passive: () => request<PassiveStatus>('GET', 'api/passive'),
   resetPassive: (accountId: string, requestId: string) => request<{ok:boolean}>('POST', 'api/passive/reset', {accountId, requestId}),
   bootstrap: () => request<Bootstrap>('GET', 'api/bootstrap'),
@@ -75,7 +76,7 @@ export const api = {
   retryDisable: (id: string) => request('POST', 'api/retry-disable', { id }),
   retryGroup: (id: string) => request('POST', 'api/retry-group', { id }),
   moveAccountGroup: (accountId: string, group: 'normal' | 'degraded') => request<{ moved: boolean; name?: string }>('POST', `api/move-${group}`, { accountId }),
-  refreshAccountToken: (accountId: string) => request<{ ok: boolean; accountId: string; status?: string | null; enabled?: boolean | null; accessTokenExpiresAt?: string | null; accessTokenExpiresAtDisplay?: string | null; subscription?: { expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; checkedAt: number } | null }>('POST', 'api/accounts/refresh', { accountId }),
+  refreshAccountToken: (accountId: string) => request<{ ok: boolean; accountId: string; status?: string | null; enabled?: boolean | null; accessTokenExpiresAt?: string | null; accessTokenExpiresAtDisplay?: string | null; subscription?: { expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; billingCurrency?: string | null; checkedAt: number } | null }>('POST', 'api/accounts/refresh', { accountId }),
   updateAccountsLimits: (payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null }) => request<{ ok: boolean; updatedIds: string[] }>('POST', 'api/accounts/limits', payload),
   updateAccountSettings: (payload: {
     accountId: string

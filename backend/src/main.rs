@@ -61,6 +61,7 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/health"),
         ("GET", "api/health/timeline"),
         ("POST", "api/health/renew"),
+        ("POST", "api/health/region"),
         ("GET", "api/lifecycle"),
         ("POST", "api/lifecycle/sync"),
         ("POST", "api/lifecycle/update"),
@@ -669,6 +670,36 @@ async fn handle_locked(
             };
             m.set_account_renew(h, account_id, will_renew).await
         }
+        ("POST", "api/health/region") => {
+            let ids: Vec<String> = if let Some(arr) = body.get("accountIds") {
+                serde_json::from_value(arr.clone())
+                    .map_err(|_| host::fault("账户 ID 列表格式无效"))?
+            } else {
+                let id = body["accountId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| host::fault("缺少账户 ID"))?;
+                vec![id.to_owned()]
+            };
+            let region = match body.get("region") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .map(str::trim)
+                        .ok_or_else(|| host::fault("充值地区须为字符串或 null"))?;
+                    if s.is_empty() {
+                        None
+                    } else if s.chars().count() > 20 || s.chars().any(char::is_control) {
+                        return Err(host::fault("充值地区名称须为 1–20 个有效字符"));
+                    } else {
+                        Some(s.to_owned())
+                    }
+                }
+            };
+            m.set_account_regions(h, &ids, region).await
+        }
         ("POST", "api/wecom/test") => {
             let draft: Option<wecom::WeComConfig> = body
                 .get("wecom")
@@ -1029,6 +1060,7 @@ mod tests {
             ("POST", "api/move-degraded"),
             ("POST", "api/move-original"),
             ("POST", "api/health/renew"),
+            ("POST", "api/health/region"),
             ("POST", "api/wecom/preview"),
             ("POST", "api/wecom/test"),
         ] {
