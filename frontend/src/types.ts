@@ -292,6 +292,15 @@ export interface LifecycleDetailResponse {
   relatedProfiles: RelatedProfileSummary[]
   cnyPerUsd: number
 }
+export interface LifecycleReconcileStats {
+  total: number
+  active: number
+  archived: number
+  newlyArchived: number
+  restoredActive: number
+  mergedDuplicates: number
+  createdActive: number
+}
 export interface LifecycleResponse {
   profiles: LifecycleProfileView[]
   summary: {
@@ -301,6 +310,7 @@ export interface LifecycleResponse {
     avgNormalRatio?: number | null
   }
   cnyPerUsd?: number
+  reconcile?: LifecycleReconcileStats
 }
 export interface MigrationPreview {
   totalAccounts: number; matchedActive: number; archivedOnly: number

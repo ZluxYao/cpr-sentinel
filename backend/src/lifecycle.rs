@@ -1497,6 +1497,18 @@ pub struct MigratedAccount {
     pub events: Vec<LifecycleEvent>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileStats {
+    pub total: usize,
+    pub active: usize,
+    pub archived: usize,
+    pub newly_archived: usize,
+    pub restored_active: usize,
+    pub merged_duplicates: usize,
+    pub created_active: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FullSnapshot {
@@ -1726,16 +1738,76 @@ impl LifecycleStore {
         self.save_dirty(host).await
     }
 
-    pub async fn sync_accounts(
+    fn find_duplicate_keys_for_account(
+        &self,
+        canonical_key: &str,
+        cpr_id: &str,
+        upstream_id: Option<&str>,
+        email: Option<&str>,
+    ) -> Vec<String> {
+        let email_norm = email
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let upstream_norm = upstream_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut dups = Vec::new();
+        for bucket in &self.shards {
+            for (k, p) in &bucket.entries {
+                if k == canonical_key {
+                    continue;
+                }
+                let matches_cpr = p.cpr_account_id.as_deref() == Some(cpr_id);
+                let matches_upstream = upstream_norm.is_some()
+                    && p.upstream_account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        == upstream_norm;
+                let matches_email = email_norm.as_deref().is_some_and(|em| {
+                    p.email
+                        .as_deref()
+                        .is_some_and(|e| e.trim().eq_ignore_ascii_case(em))
+                }) && match (
+                    upstream_norm,
+                    p.upstream_account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if matches_cpr || matches_upstream || matches_email {
+                    dups.push(k.clone());
+                }
+            }
+        }
+        dups
+    }
+
+    fn take_profile(&mut self, key: &str) -> Option<LifecycleProfile> {
+        let shard = shard_of(key);
+        let bucket = &mut self.shards[shard];
+        let removed = bucket.entries.remove(key);
+        if removed.is_some() {
+            bucket.dirty = true;
+            if self.index.shards.insert(shard) {
+                self.index_dirty = true;
+            }
+        }
+        removed
+    }
+
+    pub fn reconcile_in_memory(
         &mut self,
-        host: &HostClient,
         accounts: &[Account],
         health: &HealthStore,
         timeline_cfg: &TimelineConfig,
         now_ms: u64,
-    ) -> Result<(), PluginFault> {
-        self.load(host).await?;
+    ) -> ReconcileStats {
+        let mut stats = ReconcileStats::default();
         let mut active_keys = BTreeSet::new();
+
         for acct in accounts.iter().filter(|a| a.supported) {
             let key = self
                 .find_key_by_identity(
@@ -1744,10 +1816,26 @@ impl LifecycleStore {
                     acct.email.as_deref(),
                 )
                 .unwrap_or_else(|| acct.id.clone());
+            let dup_keys = self.find_duplicate_keys_for_account(
+                &key,
+                &acct.id,
+                acct.upstream_account_id.as_deref(),
+                acct.email.as_deref(),
+            );
+            let mut dups = Vec::with_capacity(dup_keys.len());
+            for dk in dup_keys {
+                if let Some(d) = self.take_profile(&dk) {
+                    dups.push(d);
+                }
+            }
+
             active_keys.insert(key.clone());
             let shard = shard_of(&key);
             let bucket = &mut self.shards[shard];
             let existed = bucket.entries.contains_key(&key);
+            if !existed {
+                stats.created_active += 1;
+            }
             let profile = bucket.entries.entry(key.clone()).or_insert_with(|| {
                 let mut p = LifecycleProfile {
                     id: key.clone(),
@@ -1767,6 +1855,11 @@ impl LifecycleStore {
                 p
             });
             let mut changed = !existed;
+            for dup in dups {
+                merge_profile_into(profile, dup);
+                stats.merged_duplicates += 1;
+                changed = true;
+            }
             if profile.cpr_account_id.as_deref() != Some(acct.id.as_str()) {
                 profile.cpr_account_id = Some(acct.id.clone());
                 changed = true;
@@ -1802,7 +1895,14 @@ impl LifecycleStore {
             if profile.stage == LifecycleStage::Archived {
                 profile.stage = LifecycleStage::Active;
                 profile.archived_at = None;
+                if matches!(
+                    profile.archive_reason.as_str(),
+                    "已从 CPR 删除" | "不在当前 CPR 账户池"
+                ) {
+                    profile.archive_reason.clear();
+                }
                 profile.push_event(now_ms, "restored", "账号重新出现在 CPR 中", "");
+                stats.restored_active += 1;
                 changed = true;
             }
             if profile.record_plan(acct.plan_type.as_deref(), now_ms, "auto", "") {
@@ -1936,30 +2036,83 @@ impl LifecycleStore {
                 }
             }
         }
-        // Any previously active profile missing from the complete CPR directory is archived permanently — NEVER deleted.
+
+        // Preserve any existing profile whose account still exists in CPR even if non-OpenAI (e.g. Gemini/Antigravity).
+        for acct in accounts.iter().filter(|a| !a.supported) {
+            if let Some(key) = self.find_key_by_identity(
+                Some(&acct.id),
+                acct.upstream_account_id.as_deref(),
+                acct.email.as_deref(),
+            ) {
+                active_keys.insert(key);
+            }
+        }
+
+        // Any profile missing from the live CPR directory is archived permanently — NEVER deleted.
         for (shard_idx, bucket) in self.shards.iter_mut().enumerate() {
             for (key, profile) in &mut bucket.entries {
-                if profile.stage == LifecycleStage::Active && !active_keys.contains(key) {
-                    profile.stage = LifecycleStage::Archived;
-                    profile.archived_at = Some(now_ms);
-                    if profile.archive_reason.is_empty() {
-                        profile.archive_reason = "已从 CPR 删除".into();
-                    }
-                    let reason = profile.archive_reason.clone();
-                    profile.push_event(
-                        now_ms,
-                        "archived",
-                        "账号已从 CPR 移除，自动永久归档",
-                        reason,
-                    );
-                    bucket.dirty = true;
-                    if self.index.shards.insert(shard_idx) {
-                        self.index_dirty = true;
+                if !active_keys.contains(key) {
+                    let had_cpr = profile.cpr_account_id.is_some();
+                    if profile.stage != LifecycleStage::Archived {
+                        profile.stage = LifecycleStage::Archived;
+                        profile.cpr_account_id = None;
+                        profile.archived_at = profile.archived_at.or(Some(now_ms));
+                        if profile.archive_reason.trim().is_empty() {
+                            profile.archive_reason = if had_cpr {
+                                "已从 CPR 删除"
+                            } else {
+                                "不在当前 CPR 账户池"
+                            }
+                            .into();
+                        }
+                        let reason = profile.archive_reason.clone();
+                        profile.push_event(
+                            now_ms,
+                            "archived",
+                            "未在当前 CPR 账户池中，自动永久归档",
+                            reason,
+                        );
+                        stats.newly_archived += 1;
+                        bucket.dirty = true;
+                        if self.index.shards.insert(shard_idx) {
+                            self.index_dirty = true;
+                        }
+                    } else if had_cpr {
+                        profile.cpr_account_id = None;
+                        bucket.dirty = true;
+                        if self.index.shards.insert(shard_idx) {
+                            self.index_dirty = true;
+                        }
                     }
                 }
             }
         }
-        self.save_dirty(host).await
+
+        for bucket in &self.shards {
+            for p in bucket.entries.values() {
+                stats.total += 1;
+                if p.stage == LifecycleStage::Active {
+                    stats.active += 1;
+                } else {
+                    stats.archived += 1;
+                }
+            }
+        }
+        stats
+    }
+
+    pub async fn sync_accounts(
+        &mut self,
+        host: &HostClient,
+        accounts: &[Account],
+        health: &HealthStore,
+        timeline_cfg: &TimelineConfig,
+        now_ms: u64,
+    ) -> Result<ReconcileStats, PluginFault> {
+        self.load(host).await?;
+        let stats = self.reconcile_in_memory(accounts, health, timeline_cfg, now_ms);
+        self.save_dirty(host).await?;
+        Ok(stats)
     }
 
     /// Queries CPR usage statistics for all billing cycles of one profile and persists improvements.
@@ -2640,12 +2793,30 @@ impl LifecycleStore {
                 profile.account_name = acct.name.clone();
                 profile.stage = LifecycleStage::Active;
                 profile.archived_at = None;
+                if matches!(
+                    profile.archive_reason.as_str(),
+                    "已从 CPR 删除" | "不在当前 CPR 账户池"
+                ) {
+                    profile.archive_reason.clear();
+                }
             } else {
+                profile.cpr_account_id = None;
                 if profile.account_name.is_empty() {
                     profile.account_name = item.account_name.clone();
                 }
-                profile.stage = item.stage.unwrap_or(LifecycleStage::Archived);
+                // Any account not present in CPR is always treated as archived (never active in CPR).
+                profile.stage = LifecycleStage::Archived;
                 profile.archived_at = item.archived_at.or(Some(now_ms));
+                if profile.archive_reason.trim().is_empty()
+                    && item
+                        .archive_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                {
+                    profile.archive_reason = "不在当前 CPR 账户池".into();
+                }
             }
             if item.upstream_account_id.is_some() {
                 profile.upstream_account_id = item.upstream_account_id.clone();
@@ -2900,6 +3071,143 @@ impl LifecycleStore {
     }
 }
 
+fn merge_profile_into(target: &mut LifecycleProfile, dup: LifecycleProfile) {
+    if dup.first_seen_at > 0
+        && (target.first_seen_at == 0 || dup.first_seen_at < target.first_seen_at)
+    {
+        target.first_seen_at = dup.first_seen_at;
+    }
+    target.last_seen_at = target.last_seen_at.max(dup.last_seen_at);
+    if let Some(r) = dup.registered_at {
+        target.registered_at = Some(target.registered_at.map_or(r, |cur| cur.min(r)));
+    }
+    if let Some(u) = dup.first_used_at {
+        target.first_used_at = Some(target.first_used_at.map_or(u, |cur| cur.min(u)));
+    }
+    if let Some(u) = dup.last_used_at {
+        target.last_used_at = Some(target.last_used_at.map_or(u, |cur| cur.max(u)));
+    }
+    target.output.migrated_usd = target.output.migrated_usd.max(dup.output.migrated_usd);
+    target.output.migrated_tokens = target
+        .output
+        .migrated_tokens
+        .max(dup.output.migrated_tokens);
+    target.output.migrated_requests = target
+        .output
+        .migrated_requests
+        .max(dup.output.migrated_requests);
+    target.output.cpr_usd = target.output.cpr_usd.max(dup.output.cpr_usd);
+    target.output.cpr_tokens = target.output.cpr_tokens.max(dup.output.cpr_tokens);
+    target.output.cpr_requests = target.output.cpr_requests.max(dup.output.cpr_requests);
+    target.output.observed_usd = target.output.observed_usd.max(dup.output.observed_usd);
+    target.output.observed_tokens = target
+        .output
+        .observed_tokens
+        .max(dup.output.observed_tokens);
+    target.output.observed_requests = target
+        .output
+        .observed_requests
+        .max(dup.output.observed_requests);
+
+    if target.source_batch.is_empty() && !dup.source_batch.is_empty() {
+        target.source_batch = dup.source_batch;
+    }
+    if !dup.notes.is_empty() {
+        if target.notes.is_empty() {
+            target.notes = dup.notes;
+        } else if !target.notes.contains(&dup.notes) && target.notes.len() + dup.notes.len() < 4090
+        {
+            target.notes.push('\n');
+            target.notes.push_str(&dup.notes);
+        }
+    }
+    if target.billing_region.is_none() && dup.billing_region.is_some() {
+        target.billing_region = dup.billing_region;
+    }
+    if target.monthly_cost.is_none() && dup.monthly_cost.is_some() {
+        target.monthly_cost = dup.monthly_cost;
+        if !dup.monthly_cost_currency.is_empty() {
+            target.monthly_cost_currency = dup.monthly_cost_currency;
+        }
+    }
+    if target.subscription_expires_at.is_none() && dup.subscription_expires_at.is_some() {
+        target.subscription_expires_at = dup.subscription_expires_at;
+    }
+    if target.subscription_will_renew.is_none() && dup.subscription_will_renew.is_some() {
+        target.subscription_will_renew = dup.subscription_will_renew;
+    }
+    if target.billing_period.is_none() && dup.billing_period.is_some() {
+        target.billing_period = dup.billing_period;
+    }
+    if !dup.plan_history.is_empty() {
+        for step in dup.plan_history {
+            if !target
+                .plan_history
+                .iter()
+                .any(|s| s.plan == step.plan && s.at == step.at)
+            {
+                target.plan_history.push(step);
+            }
+        }
+        target.plan_history.sort_by_key(|s| s.at);
+    }
+    if target.segments.is_empty() && !dup.segments.is_empty() {
+        target.set_segments(dup.segments);
+    }
+    if target.recent_bars.is_empty() && !dup.recent_bars.is_empty() {
+        target.recent_bars = dup.recent_bars;
+    }
+    for (day, st) in dup.daily_stats {
+        let dst = target.daily_stats.entry(day).or_default();
+        dst.usd = dst.usd.max(st.usd);
+        dst.input_tokens = dst.input_tokens.max(st.input_tokens);
+        dst.output_tokens = dst.output_tokens.max(st.output_tokens);
+        dst.cached_tokens = dst.cached_tokens.max(st.cached_tokens);
+        dst.cache_write_tokens = dst.cache_write_tokens.max(st.cache_write_tokens);
+        dst.total_tokens = dst.total_tokens.max(st.total_tokens);
+        dst.requests = dst.requests.max(st.requests);
+        dst.succeeded = dst.succeeded.max(st.succeeded);
+        dst.failed = dst.failed.max(st.failed);
+        dst.cancelled = dst.cancelled.max(st.cancelled);
+        dst.probe_normal = dst.probe_normal.max(st.probe_normal);
+        dst.probe_degraded = dst.probe_degraded.max(st.probe_degraded);
+        if dst.plan.is_empty() && !st.plan.is_empty() {
+            dst.plan = st.plan;
+        }
+    }
+    target.trim_daily_stats(MAX_DAILY_STATS);
+    for c in dup.billing_cycles {
+        if !target
+            .billing_cycles
+            .iter()
+            .any(|e| e.start_at == c.start_at && e.end_at == c.end_at)
+        {
+            target.billing_cycles.push(c);
+        }
+    }
+    target
+        .billing_cycles
+        .sort_by_key(|c| (c.start_at, c.end_at));
+    if target.billing_cycles.len() > MAX_CYCLES {
+        let cut = target.billing_cycles.len() - MAX_CYCLES;
+        target.billing_cycles.drain(..cut);
+    }
+    for ev in dup.events {
+        if !target
+            .events
+            .iter()
+            .any(|e| e.at == ev.at && e.kind == ev.kind && e.title == ev.title)
+        {
+            target.events.push(ev);
+        }
+    }
+    target.events.sort_by_key(|e| e.at);
+    if target.events.len() > MAX_EVENTS {
+        let cut = target.events.len() - MAX_EVENTS;
+        target.events.drain(..cut);
+    }
+}
+
 fn match_cpr_account<'a>(item: &MigratedAccount, accounts: &'a [Account]) -> Option<&'a Account> {
     if let Some(uid) = item
         .upstream_account_id
@@ -3096,5 +3404,109 @@ mod tests {
         assert_eq!(cells.len(), 3);
         assert_eq!(cells[0].status, "mixed");
         assert!((cells[0].usd - 12.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reconcile_archives_missing_cpr_accounts_and_merges_duplicates() {
+        let now_ms = 1_798_558_000_000u64;
+        let mut store = LifecycleStore {
+            loaded: true,
+            ..Default::default()
+        };
+
+        // 1) Active CPR account with an existing profile + a duplicate imported archive profile for same email
+        let cpr_acct = Account {
+            id: "cpr_1".into(),
+            name: "0-2-pro200-keep@example.com".into(),
+            provider: "openai".into(),
+            email: Some("keep@example.com".into()),
+            upstream_account_id: Some("up_keep".into()),
+            plan_type: Some("pro200".into()),
+            enabled: true,
+            supported: true,
+            ..Default::default()
+        };
+        let s1 = shard_of("cpr_1");
+        store.shards[s1].entries.insert(
+            "cpr_1".into(),
+            LifecycleProfile {
+                id: "cpr_1".into(),
+                cpr_account_id: Some("cpr_1".into()),
+                email: Some("keep@example.com".into()),
+                account_name: "keep".into(),
+                stage: LifecycleStage::Archived,
+                archive_reason: "不在当前 CPR 账户池".into(),
+                first_seen_at: now_ms - DAY_MS,
+                last_seen_at: now_ms - DAY_MS,
+                ..Default::default()
+            },
+        );
+        let dup_key = "archive:dup001";
+        let s_dup = shard_of(dup_key);
+        store.shards[s_dup].entries.insert(
+            dup_key.into(),
+            LifecycleProfile {
+                id: dup_key.into(),
+                email: Some("keep@example.com".into()),
+                account_name: "keep old".into(),
+                stage: LifecycleStage::Active,
+                output: LifetimeOutput {
+                    migrated_usd: 1234.5,
+                    migrated_tokens: 9_000_000,
+                    migrated_requests: 500,
+                    ..Default::default()
+                },
+                billing_region: Some("智利".into()),
+                first_seen_at: now_ms - 10 * DAY_MS,
+                last_seen_at: now_ms - DAY_MS,
+                ..Default::default()
+            },
+        );
+
+        // 2) Account imported as Active from sub2api that does NOT exist in CPR (e.g. "000 cpr")
+        let ghost_key = "archive:ghost001";
+        let s_ghost = shard_of(ghost_key);
+        store.shards[s_ghost].entries.insert(
+            ghost_key.into(),
+            LifecycleProfile {
+                id: ghost_key.into(),
+                account_name: "000 cpr".into(),
+                current_plan: "api".into(),
+                stage: LifecycleStage::Active,
+                output: LifetimeOutput {
+                    migrated_usd: 5636.7,
+                    ..Default::default()
+                },
+                first_seen_at: now_ms - 5 * DAY_MS,
+                last_seen_at: now_ms - DAY_MS,
+                ..Default::default()
+            },
+        );
+
+        let health = HealthStore::default();
+        let stats =
+            store.reconcile_in_memory(&[cpr_acct], &health, &TimelineConfig::default(), now_ms);
+
+        assert_eq!(stats.total, 2);
+        assert_eq!(stats.active, 1);
+        assert_eq!(stats.archived, 1);
+        assert_eq!(stats.newly_archived, 1);
+        assert_eq!(stats.restored_active, 1);
+        assert_eq!(stats.merged_duplicates, 1);
+
+        // Active profile restored, duplicate merged and removed
+        let kept = store.profile_of("cpr_1").expect("active profile kept");
+        assert_eq!(kept.stage, LifecycleStage::Active);
+        assert_eq!(kept.archive_reason, "");
+        assert!((kept.output.migrated_usd - 1234.5).abs() < 1e-6);
+        assert_eq!(kept.billing_region.as_deref(), Some("智利"));
+        assert!(store.profile_of(dup_key).is_none());
+
+        // Missing CPR account archived permanently with history preserved
+        let ghost = store.profile_of(ghost_key).expect("archived profile kept");
+        assert_eq!(ghost.stage, LifecycleStage::Archived);
+        assert_eq!(ghost.archive_reason, "不在当前 CPR 账户池");
+        assert!((ghost.output.migrated_usd - 5636.7).abs() < 1e-6);
+        assert!(ghost.archived_at.is_some());
     }
 }

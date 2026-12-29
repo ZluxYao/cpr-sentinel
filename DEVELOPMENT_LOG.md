@@ -1,5 +1,27 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.23`：生命周期非 CPR 账号一律归档 +「一键整理」+ 默认「正常使用中」
+
+- **问题与需求**：用户从 `sub2api-z` 迁入生命周期数据后，原 `sub2api` 中不在当前 CPR 账户池里的账号（如外部 API 账号 `000 cpr`、`00 team fast` 等）仍被标为「正常使用中」，且生命周期页默认未筛选「正常使用中」；需要「不在 CPR 的账号一律算已删除归档」、提供「一键整理」功能，并默认显示「正常使用中」。
+- **根因**：
+  1. `backend/src/lifecycle.rs` 的 `apply_migration` 在未匹配到当前 CPR 账号（`matched.is_none()`）时沿用了导入 JSON 的 `item.stage.unwrap_or(LifecycleStage::Archived)`，导致 `sub2api` 中仍为 `active` 的非 CPR 账号落成了 `Active`。
+  2. `frontend/src/components/LifecycleView.vue` 的 `stageFilter` 默认值为 `''`（全部沉淀档案），而非 `'active'`（正常使用中），且缺少独立的即时整理入口。
+- **改动**：
+  - 后端 `backend/src/lifecycle.rs`、`backend/src/manager.rs`、`backend/src/main.rs`：
+    - 修复 `apply_migration`：未匹配到当前 CPR 现存账号的导入记录强制归为 `LifecycleStage::Archived`、`cpr_account_id = None`、默认归档原因 `不在当前 CPR 账户池`，历史产额与轨迹完整保留。
+    - 重构 `reconcile_in_memory` + `merge_profile_into` + `ReconcileStats`：比对当前 CPR 实时账户池，不在 CPR 中的档案一律自动归入 `Archived`（永不删除历史数据），回到 CPR 的档案自动恢复 `Active`，同账号重复档案安全合并（保留最大历史产额/日历/周期/套餐历程/事件流）。
+    - 新增并注册路由 `POST api/lifecycle/reconcile`（「一键整理」，即时核对并返还新归档/恢复/合并统计，无需等待全池周期产额查询）；`POST api/lifecycle/sync` 与后台定时同步复用同一核对合并逻辑。
+    - 新增单元测试 `reconcile_archives_missing_cpr_accounts_and_merges_duplicates` 与路由注册断言。
+  - 前端 `frontend/src/components/LifecycleView.vue`、`frontend/src/api.ts`、`frontend/src/types.ts`：
+    - `stageFilter` 默认值改为 `'active'`（正常使用中）；
+    - 将状态筛选升级为 `正常使用中 / 已删除归档 / 全部` 三态快切标签（带实时数量），顶部第一张概览卡对齐「正常使用中」，切换到「已删除归档」时展示永久沉淀说明横幅；
+    - 工具栏新增「**一键整理**」按钮（调用 `POST api/lifecycle/reconcile` 并在 Toast 汇报具体新归档/恢复/合并数量）。
+  - 版本与文档：递增补丁版本至 `0.1.23`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.23.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过，`node scripts/api_smoke.mjs` 通过，Python 严格校验 `plugin.json` / `package.json` / `Cargo.toml` 语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（71 项单元测试含 `reconcile_archives_missing_cpr_accounts_and_merges_duplicates` 与路由注册校验 + 1 项宿主兼容测试）全部通过。
+- **未验证项 / 限制**：本次未在本地模拟浏览器截图走查与真实 CPR 宿主机实测「一键整理」对 96 条真实档案的归档效果，待推送发版并更新插件后在 CPR 中直接点击「一键整理」验证。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.22`：修复 Antigravity（Gemini）账号保存无反应及同类弹窗保存/校验隐患
 
 - **问题**：用户反馈 Antigravity（Gemini）账号在设置窗口点击保存无反应，同时希望排查并修复同类问题。

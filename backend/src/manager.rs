@@ -3179,7 +3179,8 @@ impl Manager {
         }
         let accounts = host::accounts(host).await?;
         self.health.load(host).await?;
-        self.lifecycle
+        let stats = self
+            .lifecycle
             .sync_accounts(
                 host,
                 &accounts,
@@ -3190,7 +3191,37 @@ impl Manager {
             .await?;
         let _ = self.lifecycle.refresh_active_current_cycles(host, ts).await;
         self.last_lifecycle_sync_at = ts;
-        Ok(self.lifecycle.snapshot(Some(&self.health), ts))
+        let mut snap = self.lifecycle.snapshot(Some(&self.health), ts);
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("reconcile".into(), json!(stats));
+        }
+        Ok(snap)
+    }
+
+    pub async fn reconcile_lifecycle(&mut self, host: &HostClient) -> Result<Value, PluginFault> {
+        let ts = now();
+        let deltas = self.usage_acc.take();
+        if !deltas.is_empty() {
+            self.lifecycle.flush_usage(host, deltas, ts).await?;
+        }
+        let accounts = host::accounts(host).await?;
+        self.health.load(host).await?;
+        let stats = self
+            .lifecycle
+            .sync_accounts(
+                host,
+                &accounts,
+                &self.health,
+                &self.control.config.timeline,
+                ts,
+            )
+            .await?;
+        self.last_lifecycle_sync_at = ts;
+        let mut snap = self.lifecycle.snapshot(Some(&self.health), ts);
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("reconcile".into(), json!(stats));
+        }
+        Ok(snap)
     }
 
     pub async fn lifecycle_detail(

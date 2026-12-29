@@ -65,6 +65,7 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/lifecycle"),
         ("POST", "api/lifecycle/detail"),
         ("POST", "api/lifecycle/sync"),
+        ("POST", "api/lifecycle/reconcile"),
         ("POST", "api/lifecycle/update"),
         ("POST", "api/migration/preview"),
         ("POST", "api/migration/import"),
@@ -926,6 +927,7 @@ async fn handle_locked(
             m.lifecycle_detail(h, req).await
         }
         ("POST", "api/lifecycle/sync") => m.sync_lifecycle(h).await,
+        ("POST", "api/lifecycle/reconcile") => m.reconcile_lifecycle(h).await,
         ("POST", "api/lifecycle/update") => {
             let patch: lifecycle::ProfileUpdatePatch =
                 serde_json::from_value(body).map_err(|_| host::fault("档案更新参数无效"))?;
@@ -1787,6 +1789,7 @@ mod tests {
             ("POST", "api/health/region"),
             ("POST", "api/lifecycle/detail"),
             ("POST", "api/lifecycle/sync"),
+            ("POST", "api/lifecycle/reconcile"),
             ("POST", "api/lifecycle/update"),
             ("POST", "api/wecom/preview"),
             ("POST", "api/wecom/test"),

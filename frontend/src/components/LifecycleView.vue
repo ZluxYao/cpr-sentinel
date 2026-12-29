@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Archive, ArrowRight, Calendar, CircleCheck, Copy, DollarSign, Download, Layers, Pencil, Plus, RefreshCw, Search, SearchX, Trash2, TrendingUp, Upload } from '@lucide/vue'
+import { Archive, ArrowRight, Calendar, CircleCheck, Copy, DollarSign, Download, Layers, ListChecks, Pencil, Plus, RefreshCw, Search, SearchX, Trash2, TrendingUp, Upload } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -47,21 +47,16 @@ const RANGE_OPTIONS = [
 
 const loading = ref(false)
 const busy = ref(false)
+const reconciling = ref(false)
 const data = ref<LifecycleResponse>({
   profiles: [],
   summary: { total: 0, active: 0, archived: 0, totalOutputUsd: 0, totalCostUsd: 0, overallRoi: null, totalTokens: 0, totalRequests: 0, avgNormalRatio: null },
   cnyPerUsd: 7.2,
 })
 const search = ref('')
-const stageFilter = ref<'' | LifecycleStage>('')
+const stageFilter = ref<'' | LifecycleStage>('active')
 const planFilter = ref('')
 const regionFilter = ref('')
-
-const stageOptions = [
-  { value: '', label: '全部沉淀档案' },
-  { value: 'active', label: '正常使用中' },
-  { value: 'archived', label: '已删除归档' },
-]
 const planOptions = computed(() => {
   const plans = Array.from(new Set(data.value.profiles.map(p => p.currentPlan || 'unknown'))).sort()
   return [{ value: '', label: '全部套餐' }, ...plans.map(p => ({ value: p, label: planDisplayName(p) }))]
@@ -193,11 +188,43 @@ async function load() {
   }
 }
 
+function formatReconcileChanges(r?: LifecycleResponse['reconcile']): string {
+  if (!r) return ''
+  const parts: string[] = []
+  if (r.newlyArchived > 0) parts.push(`新归档 ${r.newlyArchived} 个`)
+  if (r.restoredActive > 0) parts.push(`恢复使用 ${r.restoredActive} 个`)
+  if (r.mergedDuplicates > 0) parts.push(`合并重复 ${r.mergedDuplicates} 个`)
+  if (r.createdActive > 0) parts.push(`新增档案 ${r.createdActive} 个`)
+  return parts.length ? `（${parts.join('，')}）` : '（全部档案状态已与当前 CPR 一致）'
+}
+
+async function reconcileNow() {
+  reconciling.value = true
+  busy.value = true
+  try {
+    const res = await api.reconcileLifecycle()
+    data.value = res
+    emit(
+      'notice',
+      `一键整理完成：正常使用中 ${res.summary.active} 个，已删除归档 ${res.summary.archived} 个${formatReconcileChanges(res.reconcile)}。`,
+    )
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    reconciling.value = false
+    busy.value = false
+  }
+}
+
 async function syncNow() {
   busy.value = true
   try {
-    data.value = await api.syncLifecycle()
-    emit('notice', `生命周期同步完成：共 ${data.value.summary.total} 个沉淀档案（正常使用中 ${data.value.summary.active}，已删除归档 ${data.value.summary.archived}）。`)
+    const res = await api.syncLifecycle()
+    data.value = res
+    emit(
+      'notice',
+      `生命周期同步完成：正常使用中 ${res.summary.active} 个，已删除归档 ${res.summary.archived} 个${formatReconcileChanges(res.reconcile)}。`,
+    )
   } catch (e) {
     emit('error', (e as Error).message)
   } finally {
@@ -650,10 +677,10 @@ onMounted(load)
 <template>
   <div class="view lifecycle-view">
     <section class="overview overview-history" aria-label="生命周期沉淀概览">
-      <button type="button" class="ov-tile ov-filter tone-primary" :class="{ active: !stageFilter }" @click="stageFilter=''">
-        <span class="ov-head"><span class="ov-icon"><Layers :size="15" /></span><span class="ov-label">全部沉淀档案</span></span>
-        <span class="ov-value tabular">{{ data.summary.total }}</span>
-        <span class="ov-foot">正常使用中 {{ data.summary.active }} · 已删除归档 {{ data.summary.archived }}（永不删除）</span>
+      <button type="button" class="ov-tile ov-filter tone-primary" :class="{ active: stageFilter === 'active' }" @click="stageFilter = 'active'">
+        <span class="ov-head"><span class="ov-icon"><Layers :size="15" /></span><span class="ov-label">正常使用中</span></span>
+        <span class="ov-value tabular">{{ data.summary.active }}</span>
+        <span class="ov-foot">全部沉淀 {{ data.summary.total }} · 已删除归档 {{ data.summary.archived }}（永不删除）</span>
       </button>
       <div class="ov-tile ov-status tone-success">
         <span class="ov-head"><span class="ov-icon"><DollarSign :size="15" /></span><span class="ov-label">累计总产出</span></span>
@@ -667,8 +694,8 @@ onMounted(load)
         </span>
         <span class="ov-foot">累计投入 {{ fmtUsd(data.summary.totalCostUsd || 0) }}（CNY 按 {{ data.cnyPerUsd || 7.2 }} 折算）</span>
       </div>
-      <button type="button" class="ov-tile ov-filter" :class="{ active: stageFilter==='archived' }" @click="stageFilter = stageFilter === 'archived' ? '' : 'archived'">
-        <span class="ov-head"><span class="ov-icon"><Archive :size="15" /></span><span class="ov-label">已删除沉淀 / 正常率</span></span>
+      <button type="button" class="ov-tile ov-filter" :class="{ active: stageFilter==='archived' }" @click="stageFilter = stageFilter === 'archived' ? 'active' : 'archived'">
+        <span class="ov-head"><span class="ov-icon"><Archive :size="15" /></span><span class="ov-label">已删除归档 / 正常率</span></span>
         <span class="ov-value tabular">{{ data.summary.archived }} 个</span>
         <span class="ov-foot">全池平均正常占比 {{ data.summary.avgNormalRatio == null ? '—' : `${data.summary.avgNormalRatio.toFixed(1)}%` }} · 点击筛归档</span>
       </button>
@@ -678,15 +705,31 @@ onMounted(load)
       <div class="list-toolbar">
         <div class="list-filters">
           <ZInput v-model="search" class="list-search" placeholder="搜索邮箱、名称、地区、代理、批次或备注" clearable aria-label="搜索生命周期档案"><template #prefix><Search :size="15" /></template></ZInput>
-          <ZSelect v-model="stageFilter" class="list-filter" :options="stageOptions" aria-label="沉淀状态筛选" />
+          <div class="seg-toggle stage-tabs" role="tablist" aria-label="沉淀状态切换">
+            <button type="button" role="tab" :aria-selected="stageFilter === 'active'" :class="{ active: stageFilter === 'active' }" @click="stageFilter = 'active'">
+              正常使用中 <span class="tab-cnt tabular">{{ data.summary.active }}</span>
+            </button>
+            <button type="button" role="tab" :aria-selected="stageFilter === 'archived'" :class="{ active: stageFilter === 'archived' }" @click="stageFilter = 'archived'">
+              已删除归档 <span class="tab-cnt tabular">{{ data.summary.archived }}</span>
+            </button>
+            <button type="button" role="tab" :aria-selected="stageFilter === ''" :class="{ active: stageFilter === '' }" @click="stageFilter = ''">
+              全部 <span class="tab-cnt tabular">{{ data.summary.total }}</span>
+            </button>
+          </div>
           <ZSelect v-model="planFilter" class="list-filter" :options="planOptions" aria-label="套餐筛选" />
           <ZSelect v-model="regionFilter" class="list-filter" :options="regionOptions" aria-label="地区筛选" />
         </div>
         <div class="list-actions">
           <ZButton :disabled="busy" @click="importOpen = true"><template #icon><Upload :size="15" /></template>导入迁移 / 快照</ZButton>
-          <ZButton :disabled="busy" @click="exportFullSnapshot"><template #icon><Download :size="15" /></template>导出全量快照</ZButton>
-          <ZButton type="primary" :disabled="busy" :loading="busy" @click="syncNow"><template #icon><RefreshCw :size="15" /></template>同步账户与周期</ZButton>
+          <ZButton :disabled="busy" @click="exportFullSnapshot"><template #icon><Download :size="15" /></template>导出快照</ZButton>
+          <ZButton :disabled="busy" :loading="reconciling" title="比对当前 CPR 账户池：不存在于 CPR 的账号全部归入已删除归档，重复档案自动合并，历史数据永不删除" @click="reconcileNow"><template #icon><ListChecks :size="15" /></template>一键整理</ZButton>
+          <ZButton type="primary" :disabled="busy" :loading="busy && !reconciling" @click="syncNow"><template #icon><RefreshCw :size="15" /></template>同步账户与周期</ZButton>
         </div>
+      </div>
+
+      <div v-if="stageFilter === 'archived'" class="archived-banner">
+        <Archive :size="14" />
+        <span>已从 CPR 删除或未在当前 CPR 账户池中的账号均永久归档于此，历史产出、周期与智商轨迹完整保留、永不删除。</span>
       </div>
 
       <div v-if="exportedSnapshot" class="snapshot-box">
@@ -1276,6 +1319,11 @@ onMounted(load)
 
 <style scoped>
 .lc-clickable { cursor: pointer; }
+.stage-tabs { flex-shrink: 0; align-items: center; }
+.stage-tabs button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
+.stage-tabs .tab-cnt { font-size: 11px; padding: 0 5px; border-radius: 999px; background: var(--fill-2); color: var(--label-3); font-weight: 500; }
+.stage-tabs button.active .tab-cnt { background: rgba(79, 70, 229, 0.14); color: var(--accent-text); }
+.archived-banner { display: flex; align-items: center; gap: 7px; padding: 8px 16px; border-bottom: 1px solid var(--separator); background: rgba(245, 158, 11, 0.08); color: var(--orange-text); font-size: 12px; }
 .avatar.is-archived { opacity: 0.65; filter: grayscale(0.4); }
 .lc-sub { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; flex-wrap: wrap; }
 .region-tag { background: rgba(13, 148, 136, 0.14); color: var(--teal-text); border: 1px solid rgba(13, 148, 136, 0.30); }

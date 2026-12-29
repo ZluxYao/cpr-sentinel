@@ -119,6 +119,7 @@ export const api = {
   lifecycleDetail: (payload: { id: string; range?: string; startMs?: number; endMs?: number; refreshCycles?: boolean }) =>
     request<LifecycleDetailResponse>('POST', 'api/lifecycle/detail', payload),
   syncLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/sync', {}),
+  reconcileLifecycle: () => request<LifecycleResponse>('POST', 'api/lifecycle/reconcile', {}),
   updateLifecycle: (patch: Record<string, unknown>) => request<{ profile: LifecycleProfileView }>('POST', 'api/lifecycle/update', patch),
   previewMigration: (bundle: unknown) => request<MigrationPreview>('POST', 'api/migration/preview', bundle),
   importMigration: (bundle: unknown) => request<{ matchedActive: number; archivedOnly: number; importedCases: number }>('POST', 'api/migration/import', bundle),
