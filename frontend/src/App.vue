@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -24,7 +24,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, Report, ScheduleStates, TriggerCode, WeComState } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TriggerCode, WeComState } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -221,6 +221,7 @@ function promptIsolateSetup() {
   notice.value = '请先在「降智处理 → 降智隔离分组」中选择一个隔离分组并保存，之后即可一键移入隔离。'
 }
 const allGroups = ref<Group[]>([])
+const allProxies = ref<OutboundProxy[]>([])
 const settingsSection = ref('request')
 // Saving remounts the settings form. Keep the user's disclosure state.
 const fingerprintOpen = ref(false)
@@ -241,7 +242,78 @@ function showLastHit() {
   lastHit.value = { ...errorTrigger.value }
   hitOpen.value = true
 }
-const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), resultFilter = ref(''), renewFilter = ref(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const upgradeDays = computed(() => Math.max(1, config.value?.wecom?.upgradeStreakDays ?? 7))
+const expiryWarnDays = computed(() => Math.max(1, config.value?.quotaEstimate?.expiryWarnDays ?? 7))
+function isPaidNonPro(a: Account): boolean {
+  const tier = normalizeTierKey(a.planType)
+  return tier === 'plus' || tier === 'team' || tier === 'go'
+}
+function matchesPaidFilter(a: Account, kind: 'upgradeable' | 'observing' | 'expiring'): boolean {
+  if (kind === 'expiring') {
+    const exp = healthOf(a)?.subscription?.expiresAt
+    if (!exp) return false
+    const ts = Date.parse(exp)
+    if (!Number.isFinite(ts)) return false
+    const remainDays = Math.ceil((ts - clock.value) / 86_400_000)
+    return remainDays <= expiryWarnDays.value
+  }
+  if (!isPaidNonPro(a) || !a.supported) return false
+  const h = healthOf(a)
+  const thresholdMs = upgradeDays.value * 86_400_000
+  const streakMs = h?.currentState === 'normal' && h.streakSince ? Math.max(0, clock.value - h.streakSince) : null
+  const isNormal = accountResultCategory(a) === 'no_match'
+  if (kind === 'upgradeable') {
+    return isNormal && streakMs != null && streakMs >= thresholdMs
+  }
+  // observing < N days: paid non-pro account currently normal or recovering with streak < N days
+  return (isNormal && (streakMs == null || streakMs < thresholdMs))
+    || (h?.recovery?.phase === 'recovering' && (streakMs == null || streakMs < thresholdMs))
+}
+const paidFilterCounts = computed(() => {
+  let upgradeable = 0, observing = 0, expiring = 0
+  for (const a of accounts.value) {
+    if (matchesPaidFilter(a, 'upgradeable')) upgradeable++
+    if (matchesPaidFilter(a, 'observing')) observing++
+    if (matchesPaidFilter(a, 'expiring')) expiring++
+  }
+  return { upgradeable, observing, expiring }
+})
+function togglePaidFilter(kind: 'upgradeable' | 'observing' | 'expiring') {
+  paidFilter.value = paidFilter.value === kind ? '' : kind
+}
+function countryFlag(code: string | null | undefined): string {
+  const cc = (code || '').trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(cc)) return ''
+  return String.fromCodePoint(0x1F1E6 + cc.charCodeAt(0) - 65, 0x1F1E6 + cc.charCodeAt(1) - 65)
+}
+function regionDisplay(a: Account): { label: string; title: string; isDirect: boolean } {
+  const flag = countryFlag(a.proxyCountry)
+  const cc = (a.proxyCountry || '').trim().toUpperCase()
+  const city = (a.proxyCity || a.proxyRegion || '').trim()
+  const proxyName = (a.outboundProxyName || '').trim()
+  if (cc || proxyName) {
+    const shortLoc = cc ? `${flag ? flag + ' ' : ''}${cc}` : proxyName
+    const parts: string[] = []
+    if (proxyName) parts.push(`代理：${proxyName}`)
+    if (cc || city) parts.push(`地区：${[cc, a.proxyRegion, a.proxyCity].filter(Boolean).join(' · ')}`)
+    if (a.proxyExitIp) parts.push(`出口 IP：${a.proxyExitIp}`)
+    else if (a.outboundProxyEndpoint) parts.push(`地址：${a.outboundProxyEndpoint}`)
+    parts.push('点击打开该账户设置')
+    return { label: shortLoc, title: parts.join('\n'), isDirect: false }
+  }
+  return { label: '直连', title: '当前直连（未使用出口代理）\n点击打开该账户设置', isDirect: true }
+}
+function proxyOptionLabel(p: OutboundProxy): string {
+  const flag = countryFlag(p.country)
+  const loc = [p.country, p.city || p.region].filter(Boolean).join(' · ')
+  const suffix = [loc, p.exitIp].filter(Boolean).join(' | ')
+  return `${flag ? flag + ' ' : ''}${p.name}${suffix ? ` (${suffix})` : ''}${p.enabled ? '' : ' [已停用]'}`
+}
+const proxyOptions = computed(() => [
+  { value: '', label: '直连（不使用代理）' },
+  ...allProxies.value.map(p => ({ value: p.id, label: proxyOptionLabel(p) })),
+])
 const queueOnly = ref(false)
 const resultOptions = [{value:'',label:'全部检测结果'},{value:'degraded',label:'降智'},{value:'no_match',label:'未降智'},{value:'other',label:'其他'}]
 const renewOptions = [{value:'',label:'全部续订'},{value:'on',label:'已标续订'},{value:'off',label:'已标不续'},{value:'unset',label:'未标记'}]
@@ -283,13 +355,15 @@ const jobOf = (a: Account) => latest.value.get(a.id)
 const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
   const ren = effectiveRenew(a).value
+  const kw = search.value.trim().toLowerCase()
   return (!plan.value || (a.planType || 'unknown') === plan.value)
     && (!state.value || (state.value === 'disabled' ? !a.enabled : a.enabled && a.status === state.value))
     && (!group.value || (group.value === '__ungrouped__' ? !a.groups.length : a.groups.some(g => g.id === group.value)))
-    && (!search.value.trim() || `${a.name} ${a.email || ''} ${a.id}`.toLowerCase().includes(search.value.trim().toLowerCase()))
+    && (!kw || `${a.name} ${a.email || ''} ${a.id} ${a.proxyCountry || ''} ${a.proxyCity || ''} ${a.outboundProxyName || ''} ${a.notes || ''}`.toLowerCase().includes(kw))
     && (!queueOnly.value || jobs.value.some(j => j.accountId === a.id && active(j)))
     && (!resultFilter.value || (a.supported ? accountResultCategory(a) : 'other') === resultFilter.value)
     && (!renewFilter.value || (renewFilter.value === 'on' ? ren === true : renewFilter.value === 'off' ? ren === false : ren === null))
+    && (!paidFilter.value || matchesPaidFilter(a, paidFilter.value))
 }))
 const accountSort = ref<TableSort>()
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -342,8 +416,8 @@ const degradedCount = computed(() => accounts.value.filter(a => a.supported && a
 const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
 const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a) && !hasHealthSignal(a)).length)
 const listMode = computed(() => queueOnly.value ? 'queue' : resultFilter.value === 'degraded' ? 'degraded' : resultFilter.value ? '' : 'all')
-const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || renewFilter.value || queueOnly.value))
-function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; renewFilter.value=''; queueOnly.value=false }
+const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || resultFilter.value || renewFilter.value || paidFilter.value || queueOnly.value))
+function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; resultFilter.value=''; renewFilter.value=''; paidFilter.value=''; queueOnly.value=false }
 const historyFiltersActive = computed(() => !!(historySearch.value.trim() || historyVerdict.value || historyPlan.value))
 function clearHistoryFilters() { historySearch.value=''; historyVerdict.value=''; historyPlan.value='' }
 const firstLoad = computed(() => accountsLoading.value && !accountsReady.value)
@@ -407,13 +481,13 @@ const selectedHistory = computed(() => jobs.value.filter(j => historySelected.va
 const allHistory = computed(() => historyCandidates.value.length > 0 && historyCandidates.value.every(j => historySelected.value.includes(j.id)))
 const visibleHistory = computed(() => history.value.slice((historyPage.value-1)*historySize.value,historyPage.value*historySize.value))
 const currentRound = computed(() => report.value?.rounds[roundIndex.value])
-watch([search,plan,state,group,resultFilter,renewFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
+watch([search,plan,state,group,resultFilter,renewFilter,paidFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
 watch([historySearch,historyVerdict,historyPlan,historySize], () => { historyPage.value=1 })
 watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.length/pageSize.value))) })
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:42},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:168},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:210},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:96},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:112},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:238},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:96},{key:'actions',label:'操作',kind:'actions',width:340}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:204},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:110},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:228},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:94},{key:'actions',label:'操作',kind:'actions',width:374}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -671,6 +745,7 @@ async function loadConfig() {
     banks.value = b.banks
     keys.value = b.keys
     allGroups.value = b.groups
+    allProxies.value = b.proxies ?? []
     jobs.value = b.jobs
     scheduleStates.value = b.scheduleStates ?? {}
     nextDue.value = b.nextDue
@@ -936,6 +1011,8 @@ const limitsConcurrencyMode = ref<'keep' | 'set' | 'clear'>('set')
 const limitsConcurrencyValue = ref('5')
 const limitsRpmMode = ref<'keep' | 'set' | 'clear'>('keep')
 const limitsRpmValue = ref('')
+const limitsProxyMode = ref<'keep' | 'set' | 'direct'>('keep')
+const limitsProxyId = ref('')
 const limitsError = ref('')
 const limitsTargetRows = computed(() => {
   if (limitsSingleAccount.value) return [limitsSingleAccount.value]
@@ -950,6 +1027,8 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(single.concurrencyLimit ?? single.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = single.rpmLimit != null ? String(single.rpmLimit) : ''
+    limitsProxyMode.value = 'keep'
+    limitsProxyId.value = single.outboundProxyId || allProxies.value[0]?.id || ''
   } else {
     limitsSingleAccount.value = null
     limitsScope.value = selectedAccounts.value.length ? 'selected' : 'filtered'
@@ -958,6 +1037,8 @@ function openLimitsDialog(single?: Account) {
     limitsConcurrencyValue.value = String(sample?.concurrencyLimit ?? sample?.capacityTotal ?? 5)
     limitsRpmMode.value = 'keep'
     limitsRpmValue.value = ''
+    limitsProxyMode.value = 'keep'
+    limitsProxyId.value = allProxies.value[0]?.id || ''
   }
   limitsOpen.value = true
 }
@@ -968,11 +1049,11 @@ async function submitLimits() {
     limitsError.value = '没有可修改的目标账户。'
     return
   }
-  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep') {
-    limitsError.value = '请至少修改「并发上限」或「RPM 上限」中的一项。'
+  if (limitsConcurrencyMode.value === 'keep' && limitsRpmMode.value === 'keep' && limitsProxyMode.value === 'keep') {
+    limitsError.value = '请至少修改并发上限、RPM 上限或出口代理中的一项。'
     return
   }
-  const payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null } = {
+  const payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null } = {
     accountIds: rows.map(a => a.id),
   }
   const parts: string[] = []
@@ -1000,9 +1081,22 @@ async function submitLimits() {
     payload.rpmLimit = null
     parts.push('RPM 上限恢复全局默认')
   }
+  if (limitsProxyMode.value === 'set') {
+    if (!limitsProxyId.value) {
+      limitsError.value = '请选择要绑定的出口代理。'
+      return
+    }
+    payload.outboundProxyId = limitsProxyId.value
+    const p = allProxies.value.find(item => item.id === limitsProxyId.value)
+    parts.push(`出口代理设为 ${p?.name || limitsProxyId.value}`)
+  } else if (limitsProxyMode.value === 'direct') {
+    payload.outboundProxyId = ''
+    parts.push('出口代理改为直连')
+  }
   await action(async () => {
     const res = await api.updateAccountsLimits(payload)
     const updatedSet = new Set(res.updatedIds)
+    const nextProxy = payload.outboundProxyId ? allProxies.value.find(p => p.id === payload.outboundProxyId) : undefined
     for (const acct of accounts.value) {
       if (!updatedSet.has(acct.id)) continue
       if (payload.concurrencyLimit !== undefined) {
@@ -1011,6 +1105,27 @@ async function submitLimits() {
       }
       if (payload.rpmLimit !== undefined) {
         acct.rpmLimit = payload.rpmLimit
+      }
+      if (payload.outboundProxyId !== undefined) {
+        if (!payload.outboundProxyId) {
+          acct.outboundProxyId = null
+          acct.outboundProxyName = null
+          acct.outboundProxyEndpoint = null
+          acct.proxyCountry = null
+          acct.proxyRegion = null
+          acct.proxyCity = null
+          acct.proxyExitIp = null
+        } else {
+          acct.outboundProxyId = payload.outboundProxyId
+          if (nextProxy) {
+            acct.outboundProxyName = nextProxy.name
+            acct.outboundProxyEndpoint = nextProxy.endpoint
+            acct.proxyCountry = nextProxy.country ?? null
+            acct.proxyRegion = nextProxy.region ?? null
+            acct.proxyCity = nextProxy.city ?? null
+            acct.proxyExitIp = nextProxy.exitIp ?? null
+          }
+        }
       }
     }
     limitsOpen.value = false
@@ -1022,6 +1137,173 @@ async function submitLimits() {
       : `${res.updatedIds.length} 个账户`
     notice.value = `已将 ${label} 的${parts.join('、')}。`
   }, 'update-limits')
+}
+
+const daysOpen = ref(false)
+const daysUpgradeInput = ref('7')
+const daysExpiryInput = ref('7')
+const daysError = ref('')
+function openDaysDialog() {
+  daysError.value = ''
+  daysUpgradeInput.value = String(upgradeDays.value)
+  daysExpiryInput.value = String(expiryWarnDays.value)
+  daysOpen.value = true
+}
+async function saveDaysConfig() {
+  daysError.value = ''
+  const up = Number(daysUpgradeInput.value.trim())
+  const exp = Number(daysExpiryInput.value.trim())
+  if (!Number.isInteger(up) || up < 1 || up > 365) {
+    daysError.value = '可升级连续正常天数须为 1–365 的整数。'
+    return
+  }
+  if (!Number.isInteger(exp) || exp < 1 || exp > 90) {
+    daysError.value = '快到期提醒天数须为 1–90 的整数。'
+    return
+  }
+  if (!config.value) return
+  const next: Config = JSON.parse(JSON.stringify(config.value))
+  next.quotaEstimate = {
+    enabled: true,
+    estimateFromUsage: true,
+    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
+    ...(next.quotaEstimate ?? {}),
+    expiryWarnDays: exp,
+  }
+  if (next.wecom) {
+    next.wecom.upgradeStreakDays = up
+    next.wecom.expiringDays = exp
+  } else {
+    next.wecom = {
+      enabled: false, webhookUrl: '', notifyOnDegraded: true, notifyOnRecovering: false, notifyOnRestored: true,
+      digestEnabled: false, digestKind: 'daily', digestTime: '08:30', digestIntervalMinutes: 360,
+      digestTimezone: 'Asia/Shanghai', reportMode: 'standard', customTemplate: '',
+      expiringDays: exp, upgradeStreakDays: up,
+    }
+  }
+  await action(async () => {
+    const r = await api.save(next, revision.value)
+    config.value = r.config
+    revision.value = r.revision
+    settingsKey.value++
+    daysOpen.value = false
+    notice.value = `已更新天数阈值：可升级 ≥ ${up} 天、快到期 ≤ ${exp} 天。`
+  }, 'save-days')
+}
+
+const acctSettingsOpen = ref(false)
+const acctSettingsTarget = ref<Account | null>(null)
+const acctForm = ref({
+  name: '',
+  notes: '',
+  enabled: true,
+  outboundProxyId: '',
+  concurrencyLimit: '',
+  rpmLimit: '',
+  weight: '100',
+  groupIds: [] as string[],
+})
+const acctSettingsError = ref('')
+function openAccountSettings(a: Account) {
+  acctSettingsError.value = ''
+  acctSettingsTarget.value = a
+  acctForm.value = {
+    name: a.name || '',
+    notes: a.notes || '',
+    enabled: a.enabled,
+    outboundProxyId: a.outboundProxyId || '',
+    concurrencyLimit: a.concurrencyLimit != null ? String(a.concurrencyLimit) : '',
+    rpmLimit: a.rpmLimit != null ? String(a.rpmLimit) : '',
+    weight: String(a.weight ?? 100),
+    groupIds: a.groups.map(g => g.id),
+  }
+  acctSettingsOpen.value = true
+}
+function toggleAcctGroup(groupId: string) {
+  const list = acctForm.value.groupIds
+  acctForm.value.groupIds = list.includes(groupId)
+    ? list.filter(id => id !== groupId)
+    : [...list, groupId]
+}
+async function submitAccountSettings() {
+  const target = acctSettingsTarget.value
+  if (!target) return
+  acctSettingsError.value = ''
+  const name = acctForm.value.name.trim()
+  if (!name) {
+    acctSettingsError.value = '账户名称不能为空。'
+    return
+  }
+  let conc: number | null = null
+  if (acctForm.value.concurrencyLimit.trim() !== '') {
+    const n = Number(acctForm.value.concurrencyLimit.trim())
+    if (!Number.isInteger(n) || n < 1 || n > 100000) {
+      acctSettingsError.value = '并发上限须为大于 0 的整数（留空表示跟随全局默认）。'
+      return
+    }
+    conc = n
+  }
+  let rpm: number | null = null
+  if (acctForm.value.rpmLimit.trim() !== '') {
+    const n = Number(acctForm.value.rpmLimit.trim())
+    if (!Number.isInteger(n) || n < 0 || n > 1000000) {
+      acctSettingsError.value = 'RPM 上限须为大于等于 0 的整数（0 不限，留空跟随全局默认）。'
+      return
+    }
+    rpm = n
+  }
+  const weight = Number(acctForm.value.weight.trim())
+  if (!Number.isInteger(weight) || weight < 1 || weight > 65535) {
+    acctSettingsError.value = '调度权重须为 1–65535 的整数。'
+    return
+  }
+  await action(async () => {
+    await api.updateAccountSettings({
+      accountId: target.id,
+      name,
+      notes: acctForm.value.notes.trim() || null,
+      enabled: acctForm.value.enabled,
+      outboundProxyId: acctForm.value.outboundProxyId,
+      concurrencyLimit: conc,
+      rpmLimit: rpm,
+      weight,
+      groupIds: acctForm.value.groupIds,
+    })
+    const row = accounts.value.find(item => item.id === target.id)
+    if (row) {
+      row.name = name
+      row.notes = acctForm.value.notes.trim() || null
+      row.enabled = acctForm.value.enabled
+      row.concurrencyLimit = conc
+      if (conc !== null) row.capacityTotal = conc
+      row.rpmLimit = rpm
+      row.weight = weight
+      row.groups = acctForm.value.groupIds.map(id => ({ id, name: groupName(id) }))
+      if (!acctForm.value.outboundProxyId) {
+        row.outboundProxyId = null
+        row.outboundProxyName = null
+        row.outboundProxyEndpoint = null
+        row.proxyCountry = null
+        row.proxyRegion = null
+        row.proxyCity = null
+        row.proxyExitIp = null
+      } else {
+        row.outboundProxyId = acctForm.value.outboundProxyId
+        const p = allProxies.value.find(item => item.id === acctForm.value.outboundProxyId)
+        if (p) {
+          row.outboundProxyName = p.name
+          row.outboundProxyEndpoint = p.endpoint
+          row.proxyCountry = p.country ?? null
+          row.proxyRegion = p.region ?? null
+          row.proxyCity = p.city ?? null
+          row.proxyExitIp = p.exitIp ?? null
+        }
+      }
+    }
+    acctSettingsOpen.value = false
+    if (conc === null) void loadAccounts('verify')
+    notice.value = `已保存 ${target.email || name} 的账户设置。`
+  }, 'save-acct-settings')
 }
 async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
   if (movingAccounts.value[a.id]) return
@@ -1166,7 +1448,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       <section class="panel list-panel">
         <div class="list-toolbar">
           <div class="list-filters">
-            <ZInput v-model="search" class="list-search" placeholder="搜索名称、邮箱或账户ID" clearable aria-label="搜索账户"><template #prefix><Search :size="15" /></template></ZInput>
+            <ZInput v-model="search" class="list-search" placeholder="搜索名称、邮箱、地区或备注" clearable aria-label="搜索账户"><template #prefix><Search :size="15" /></template></ZInput>
             <ZSelect v-model="plan" class="list-filter" :options="plans" aria-label="订阅类型筛选" />
             <ZSelect v-model="state" class="list-filter" :options="statuses" aria-label="账户状态筛选" />
             <ZSelect v-model="group" class="list-filter" :options="groups" aria-label="账户分组筛选" />
@@ -1189,7 +1471,20 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <ZCheckbox :model-value="allPage" :disabled="!pageCandidates.length || busy" label="选择当前页" @change="selectPage" />
           <span class="selection-count">已选 <b>{{ selectedAccounts.length }}</b> 个 · 匹配 <b>{{ filtered.length }}</b> 个</span>
           <ZButton v-if="selected.length" size="small" variant="text" :disabled="busy" @click="selected=[]">清空选择</ZButton>
-          <ZButton v-if="resultFilter || queueOnly" size="small" variant="text" @click="resultFilter='';queueOnly=false">清除结果筛选</ZButton>
+          <ZButton v-if="resultFilter || queueOnly || paidFilter" size="small" variant="text" @click="resultFilter='';paidFilter='';queueOnly=false">清除结果筛选</ZButton>
+          <div class="paid-quick-bar" role="group" aria-label="付费账户快捷筛选">
+            <span class="pq-tag">付费</span>
+            <button type="button" class="pq-btn" :class="{ active: paidFilter==='upgradeable' }" @click="togglePaidFilter('upgradeable')">
+              可升级 ≥ {{ upgradeDays }} 天<b v-if="paidFilterCounts.upgradeable" class="tabular">{{ paidFilterCounts.upgradeable }}</b>
+            </button>
+            <button type="button" class="pq-btn" :class="{ active: paidFilter==='observing' }" @click="togglePaidFilter('observing')">
+              观察中 &lt; {{ upgradeDays }} 天<b v-if="paidFilterCounts.observing" class="tabular">{{ paidFilterCounts.observing }}</b>
+            </button>
+            <button type="button" class="pq-btn tone-warn" :class="{ active: paidFilter==='expiring' }" @click="togglePaidFilter('expiring')">
+              快到期 ≤ {{ expiryWarnDays }} 天<b v-if="paidFilterCounts.expiring" class="tabular">{{ paidFilterCounts.expiring }}</b>
+            </button>
+            <button type="button" class="pq-btn pq-days-btn" :disabled="!config" @click="openDaysDialog">设置天数</button>
+          </div>
         </div>
         <ZSelect v-model="mobileSort" class="mobile-sort" :options="mobileSortOptions" aria-label="账户排序" />
         <ZTable class="account-table" :sort="accountSort" @sort-change="accountSort=$event" :columns="columns" :data="visible" :row-key="a=>a.id" :loading="firstLoad" empty-text="没有匹配的账户">
@@ -1238,10 +1533,16 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             </div>
           </template>
           <template #groups="{row}">
-            <div class="tag-list">
-              <span v-for="g in row.groups" :key="g.id" class="pill group-pill" :title="g.name"
-                :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''">{{ g.name }}</span>
-              <span v-if="!row.groups.length" class="cell-empty">未分组</span>
+            <div class="group-region-cell">
+              <div class="tag-list">
+                <span v-for="g in row.groups" :key="g.id" class="pill group-pill" :title="g.name"
+                  :class="g.id === config?.targetGroupId ? 'tone-danger' : g.id === config?.pendingGroupId ? 'test-group' : ''">{{ g.name }}</span>
+                <span v-if="!row.groups.length" class="cell-empty">未分组</span>
+              </div>
+              <button type="button" class="region-chip" :class="{ 'is-direct': regionDisplay(row).isDirect }" :title="regionDisplay(row).title" @click.stop="openAccountSettings(row)">
+                <Globe v-if="regionDisplay(row).isDirect || !countryFlag(row.proxyCountry)" :size="11" aria-hidden="true" />
+                <span>{{ regionDisplay(row).label }}</span>
+              </button>
             </div>
           </template>
           <template #status="{row}">
@@ -1287,6 +1588,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <ZButton v-if="row.canRefreshToken" size="small" :disabled="!!refreshingTokens[row.id]" :loading="!!refreshingTokens[row.id]" :title="tokenRefreshTitle(row)" @click="refreshAccountToken(row)">刷令牌</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
               <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
+              <button type="button" class="row-gear-btn" :disabled="busy" :title="`设置 ${row.email || row.name}（名称、备注、代理地区、并发/RPM、权重、分组）`" :aria-label="`设置 ${row.email || row.name}`" @click="openAccountSettings(row)"><Settings2 :size="14" /></button>
             </div>
           </template>
         </ZTable>
@@ -1441,11 +1743,100 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <p v-if="limitsRpmMode==='clear'" class="help">清除单账户覆盖，改回跟随 CPR 系统设置中的默认 RPM 上限。</p>
         </div>
 
+        <div class="limits-field">
+          <label class="limits-label">出口代理 / 地区</label>
+          <div class="limits-seg" role="radiogroup" aria-label="出口代理操作">
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsProxyMode==='keep' }" @click="limitsProxyMode='keep'">不修改</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsProxyMode==='set' }" :disabled="!allProxies.length" @click="limitsProxyMode='set'">绑定代理</button>
+            <button type="button" class="limits-seg-btn" :class="{ active: limitsProxyMode==='direct' }" @click="limitsProxyMode='direct'">恢复直连</button>
+          </div>
+          <ZSelect v-if="limitsProxyMode==='set'" v-model="limitsProxyId" :options="allProxies.map(p => ({ value: p.id, label: proxyOptionLabel(p) }))" aria-label="选择出口代理" />
+          <p v-if="limitsProxyMode==='direct'" class="help">解除代理绑定，改回服务器直连。</p>
+        </div>
+
         <div v-if="limitsError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ limitsError }}</span></div>
       </div>
       <template #footer>
         <ZButton :disabled="busy" @click="limitsOpen=false">取消</ZButton>
         <ZButton type="primary" :loading="pending==='update-limits'" :disabled="busy || !limitsTargetRows.length" @click="submitLimits">确认修改（{{ limitsTargetRows.length }}）</ZButton>
+      </template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="daysOpen" title="设置筛选天数" width="26rem" :close-on-click-modal="!busy">
+      <div class="dlg limits-dlg">
+        <div class="limits-field">
+          <label class="limits-label">可升级连续正常天数（N）</label>
+          <ZInput v-model="daysUpgradeInput" type="number" min="1" max="365" placeholder="默认 7" aria-label="可升级连续正常天数" />
+          <p class="help">Plus 等非 Pro 付费账户连续正常达到该天数进入「可升级」，未达到进入「观察中」。同时同步企微日报口径。</p>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">快到期提醒天数（M）</label>
+          <ZInput v-model="daysExpiryInput" type="number" min="1" max="90" placeholder="默认 7" aria-label="快到期提醒天数" />
+          <p class="help">订阅剩余天数 ≤ 该值时标黄提醒，并纳入「快到期」筛选与企微日报。</p>
+        </div>
+        <div v-if="daysError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ daysError }}</span></div>
+      </div>
+      <template #footer>
+        <ZButton :disabled="busy" @click="daysOpen=false">取消</ZButton>
+        <ZButton type="primary" :loading="pending==='save-days'" :disabled="busy" @click="saveDaysConfig">保存设置</ZButton>
+      </template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="acctSettingsOpen" :title="acctSettingsTarget ? `账户设置 · ${acctSettingsTarget.email || acctSettingsTarget.name}` : '账户设置'" width="36rem" :close-on-click-modal="!busy">
+      <div v-if="acctSettingsTarget" class="dlg limits-dlg">
+        <div class="acct-set-row">
+          <div class="limits-field" style="flex:1">
+            <label class="limits-label">账户名称</label>
+            <ZInput v-model="acctForm.name" placeholder="输入账户显示名称" aria-label="账户名称" />
+          </div>
+          <div class="limits-field acct-enable-box">
+            <label class="limits-label">调度状态</label>
+            <button type="button" class="acct-enable-btn" :class="acctForm.enabled ? 'is-on' : 'is-off'" @click="acctForm.enabled = !acctForm.enabled">
+              <i aria-hidden="true" />{{ acctForm.enabled ? '已启用' : '已停用' }}
+            </button>
+          </div>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">出口代理 / 地区</label>
+          <ZSelect v-model="acctForm.outboundProxyId" :options="proxyOptions" aria-label="账户出口代理" />
+        </div>
+        <div class="acct-set-grid3">
+          <div class="limits-field">
+            <label class="limits-label">并发上限</label>
+            <ZInput v-model="acctForm.concurrencyLimit" type="number" min="1" placeholder="留空跟随默认" aria-label="并发上限" />
+          </div>
+          <div class="limits-field">
+            <label class="limits-label">RPM 上限</label>
+            <ZInput v-model="acctForm.rpmLimit" type="number" min="0" placeholder="0不限 / 留空默认" aria-label="RPM 上限" />
+          </div>
+          <div class="limits-field">
+            <label class="limits-label">调度权重</label>
+            <ZInput v-model="acctForm.weight" type="number" min="1" max="65535" placeholder="默认 100" aria-label="调度权重" />
+          </div>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">所属分组</label>
+          <div class="acct-group-chips">
+            <button
+              v-for="g in allGroups"
+              :key="g.id"
+              type="button"
+              class="acct-group-chip"
+              :class="{ active: acctForm.groupIds.includes(g.id) }"
+              @click="toggleAcctGroup(g.id)"
+            >{{ g.name }}</button>
+            <span v-if="!allGroups.length" class="cell-empty">暂无可选分组</span>
+          </div>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">备注</label>
+          <ZInput v-model="acctForm.notes" placeholder="可选：记录来源批次、地区卡种或注意事项" aria-label="账户备注" />
+        </div>
+        <div v-if="acctSettingsError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ acctSettingsError }}</span></div>
+      </div>
+      <template #footer>
+        <ZButton :disabled="busy" @click="acctSettingsOpen=false">取消</ZButton>
+        <ZButton type="primary" :loading="pending==='save-acct-settings'" :disabled="busy" @click="submitAccountSettings">保存设置</ZButton>
       </template>
     </ViewportDialog>
 

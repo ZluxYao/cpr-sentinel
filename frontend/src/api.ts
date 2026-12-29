@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleProfileView, LifecycleResponse, MigrationPreview, OutboundProxy, PassiveStatus, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -41,7 +41,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   }
   throw new Error('数据正在更新，请稍后重试')
 }
-export interface Bootstrap { config: Config; configRevision: number; healthRevision?: number; wecomState?: WeComState; groups: Group[]; keys: { id: string; name: string }[]; jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }
+export interface Bootstrap { config: Config; configRevision: number; healthRevision?: number; wecomState?: WeComState; groups: Group[]; proxies?: OutboundProxy[]; keys: { id: string; name: string }[]; jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }
 export const api = {
   health: () => request<HealthSnapshot>('GET', 'api/health'),
   healthTimeline: (accountId: string) => request<AccountTimelineDetail>('GET', `api/health/timeline?accountId=${encodeURIComponent(accountId)}`),
@@ -76,7 +76,18 @@ export const api = {
   retryGroup: (id: string) => request('POST', 'api/retry-group', { id }),
   moveAccountGroup: (accountId: string, group: 'normal' | 'degraded') => request<{ moved: boolean; name?: string }>('POST', `api/move-${group}`, { accountId }),
   refreshAccountToken: (accountId: string) => request<{ ok: boolean; accountId: string; status?: string | null; enabled?: boolean | null; accessTokenExpiresAt?: string | null; accessTokenExpiresAtDisplay?: string | null; subscription?: { expiresAt?: string | null; willRenew?: boolean | null; billingPeriod?: string | null; checkedAt: number } | null }>('POST', 'api/accounts/refresh', { accountId }),
-  updateAccountsLimits: (payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null }) => request<{ ok: boolean; updatedIds: string[] }>('POST', 'api/accounts/limits', payload),
+  updateAccountsLimits: (payload: { accountIds: string[]; concurrencyLimit?: number | null; rpmLimit?: number | null; outboundProxyId?: string | null }) => request<{ ok: boolean; updatedIds: string[] }>('POST', 'api/accounts/limits', payload),
+  updateAccountSettings: (payload: {
+    accountId: string
+    name?: string
+    notes?: string | null
+    enabled?: boolean
+    concurrencyLimit?: number | null
+    rpmLimit?: number | null
+    weight?: number
+    groupIds?: string[]
+    outboundProxyId?: string | null
+  }) => request<{ ok: boolean; account?: Record<string, unknown> }>('POST', 'api/accounts/update', payload),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; refreshed?: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),

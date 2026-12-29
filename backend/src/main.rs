@@ -73,6 +73,7 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/accounts"),
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
+        ("POST", "api/accounts/update"),
         ("GET", "api/models"),
         ("GET", "api/jobs"),
         ("GET", "api/progress"),
@@ -287,17 +288,121 @@ async fn handle(
                 Some(Some(n))
             }
         };
-        if concurrency_limit.is_none() && rpm_limit.is_none() {
-            return Err(host::fault("请至少指定并发上限或 RPM 上限中的一项"));
+        let outbound_proxy_id = match body.get("outboundProxyId") {
+            None => None,
+            Some(Value::Null) => Some(String::new()),
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .map(str::trim)
+                    .ok_or_else(|| host::fault("出口代理 ID 格式无效"))?;
+                if s.len() > 128 {
+                    return Err(host::fault("出口代理 ID 过长"));
+                }
+                Some(s.to_owned())
+            }
+        };
+        if concurrency_limit.is_none() && rpm_limit.is_none() && outbound_proxy_id.is_none() {
+            return Err(host::fault(
+                "请至少指定并发上限、RPM 上限或出口代理中的一项",
+            ));
         }
-        let updated_ids =
-            host::update_accounts_limits(h, &account_ids, concurrency_limit, rpm_limit).await?;
-        runtime
-            .passive
-            .patch_cached_accounts_limits(&updated_ids, concurrency_limit, rpm_limit);
+        let updated_ids = host::update_accounts_limits(
+            h,
+            &account_ids,
+            concurrency_limit,
+            rpm_limit,
+            outbound_proxy_id.as_deref(),
+        )
+        .await?;
+        runtime.passive.patch_cached_accounts_limits(
+            &updated_ids,
+            concurrency_limit,
+            rpm_limit,
+            outbound_proxy_id.as_deref(),
+        );
         return Ok(json!({
             "ok": true,
             "updatedIds": updated_ids,
+        }));
+    }
+    if route == ("POST", "api/accounts/update") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let account_id = body["accountId"].as_str().unwrap_or("").trim();
+        if account_id.is_empty() || account_id.len() > 128 {
+            return Err(host::fault("账户ID无效"));
+        }
+        let patch = host::AccountSettingsPatch {
+            account_id: account_id.to_owned(),
+            name: body
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned()),
+            notes: body.get("notes").map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            }),
+            enabled: body.get("enabled").and_then(Value::as_bool),
+            concurrency_limit: match body.get("concurrencyLimit") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(v) => {
+                    let n = v
+                        .as_u64()
+                        .filter(|&n| n >= 1 && n <= u32::MAX as u64)
+                        .ok_or_else(|| host::fault("并发上限须为大于 0 的整数"))?;
+                    Some(Some(n))
+                }
+            },
+            rpm_limit: match body.get("rpmLimit") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(v) => {
+                    let n = v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| host::fault("RPM 上限须为非负整数"))?;
+                    Some(Some(n))
+                }
+            },
+            weight: match body.get("weight") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let n = v
+                        .as_u64()
+                        .filter(|&n| (1..=65535).contains(&n))
+                        .ok_or_else(|| host::fault("权重须为 1 至 65535 的整数"))?;
+                    Some(n)
+                }
+            },
+            group_ids: match body.get("groupIds") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    serde_json::from_value(v.clone())
+                        .map_err(|_| host::fault("分组列表格式无效"))?,
+                ),
+            },
+            outbound_proxy_id: match body.get("outboundProxyId") {
+                None => None,
+                Some(Value::Null) => Some(String::new()),
+                Some(v) => Some(
+                    v.as_str()
+                        .map(|s| s.trim().to_owned())
+                        .ok_or_else(|| host::fault("出口代理 ID 格式无效"))?,
+                ),
+            },
+        };
+        let account = host::update_account_settings(h, &patch).await?;
+        runtime.passive.invalidate_accounts_cache();
+        return Ok(json!({
+            "ok": true,
+            "account": account,
         }));
     }
     if route == ("POST", "api/wecom/preview") {
@@ -364,12 +469,15 @@ async fn handle(
         return Ok(m.health_timeline(&account_id));
     }
     if route == ("GET", "api/bootstrap") {
-        let keys = host::keys(h).await?;
-        let groups = host::groups(h).await?;
+        let (keys_res, groups_res, proxies_res) =
+            tokio::join!(host::keys(h), host::groups(h), host::proxies(h));
+        let keys = keys_res?;
+        let groups = groups_res?;
+        let proxies = proxies_res.unwrap_or_default();
         let mut m = runtime.state.lock().await;
         m.load(h).await?;
         return Ok(
-            json!({"config":m.control.config,"configRevision":m.control.config_revision,"healthRevision":m.health.revision(),"wecomState":m.control.wecom_state,"banks":m.bank_status(),"keys":keys,"groups":groups,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
+            json!({"config":m.control.config,"configRevision":m.control.config_revision,"healthRevision":m.health.revision(),"wecomState":m.control.wecom_state,"banks":m.bank_status(),"keys":keys,"groups":groups,"proxies":proxies,"jobs":m.summaries(),"scheduleStates":m.control.schedule_states,"nextDue":m.control.next_due,"scheduleError":m.control.schedule_error,"lastScheduleAt":m.control.last_schedule_at,"errorTrigger":m.trigger_status()}),
         );
     }
 
@@ -916,6 +1024,7 @@ mod tests {
             ("GET", "api/accounts"),
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
+            ("POST", "api/accounts/update"),
             ("POST", "api/move-normal"),
             ("POST", "api/move-degraded"),
             ("POST", "api/move-original"),

@@ -1,5 +1,6 @@
 use crate::domain::{
-    Account, AudioSignal, DetectionMethod, Group, Identity, ProbeFailure, TriggerCode,
+    Account, AudioSignal, DetectionMethod, Group, Identity, OutboundProxy, ProbeFailure,
+    TriggerCode,
 };
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -218,6 +219,7 @@ pub async fn update_accounts_limits(
     account_ids: &[String],
     concurrency_limit: Option<Option<u64>>,
     rpm_limit: Option<Option<u32>>,
+    outbound_proxy_id: Option<&str>,
 ) -> Result<Vec<String>, PluginFault> {
     if account_ids.is_empty() {
         return Ok(vec![]);
@@ -243,6 +245,9 @@ pub async fn update_accounts_limits(
                     None => Value::Null,
                 },
             );
+        }
+        if let Some(proxy_id) = outbound_proxy_id {
+            payload.insert("outboundProxyId".into(), json!(proxy_id));
         }
         let body = HttpBody::from_bytes(serde_json::to_vec(&Value::Object(payload)).unwrap());
         let mut r = host
@@ -346,6 +351,51 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let notes = a["notes"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let weight = a["weight"].as_u64();
+            let outbound_proxy_id = a["outboundProxyId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let outbound_proxy_endpoint = a["outboundProxyEndpoint"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let proxy_summary = &a["outboundProxySummary"];
+            let outbound_proxy_name = proxy_summary["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let loc = &proxy_summary["detectedLocation"]["location"];
+            let proxy_country = loc["country"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let proxy_region = loc["region"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let proxy_city = loc["city"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let proxy_exit_ip = proxy_summary["exitIpv4"]
+                .as_str()
+                .or_else(|| proxy_summary["detectedLocation"]["exitIpv4"].as_str())
+                .or_else(|| proxy_summary["exitIpv6"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             result.push(Account {
                 id,
                 name: a["name"].as_str().unwrap_or_default().into(),
@@ -375,6 +425,15 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 current_rpm: None,
                 can_refresh_token,
                 access_token_expires_at,
+                notes,
+                weight,
+                outbound_proxy_id,
+                outbound_proxy_name,
+                outbound_proxy_endpoint,
+                proxy_country,
+                proxy_region,
+                proxy_city,
+                proxy_exit_ip,
             });
         }
         if items.len() < 100
@@ -722,8 +781,231 @@ pub async fn rename_account(
     if let Some(ma) = acct.get("modelAccess").filter(|v| !v.is_null()) {
         payload["modelAccess"] = ma.clone();
     }
+    if let Some(proxy_id) = acct.get("outboundProxyId").and_then(Value::as_str) {
+        payload["outboundProxyId"] = json!(proxy_id);
+    }
     admin(host, "POST", "/api/admin/accounts/update", Some(payload)).await?;
     Ok(true)
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettingsPatch {
+    pub account_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub notes: Option<Option<String>>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub concurrency_limit: Option<Option<u64>>,
+    #[serde(default)]
+    pub rpm_limit: Option<Option<u32>>,
+    #[serde(default)]
+    pub weight: Option<u64>,
+    #[serde(default)]
+    pub group_ids: Option<Vec<String>>,
+    /// `Some("")` switches to direct (no proxy); `Some(id)` selects saved proxy; `None` keeps current.
+    #[serde(default)]
+    pub outbound_proxy_id: Option<String>,
+}
+
+pub async fn update_account_settings(
+    host: &HostClient,
+    patch: &AccountSettingsPatch,
+) -> Result<Value, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("accountId", &patch.account_id)
+        .finish();
+    let data = admin(
+        host,
+        "GET",
+        &format!("/api/admin/accounts/detail?{query}"),
+        None,
+    )
+    .await?;
+    let acct = &data["account"];
+    if acct["id"].as_str() != Some(patch.account_id.as_str()) {
+        return Err(fault("宿主返回了不同账户，更新已终止"));
+    }
+    let current_groups: Vec<String> = acct["groups"]
+        .as_array()
+        .ok_or_else(|| fault("账户分组信息缺失"))?
+        .iter()
+        .filter_map(|g| g["id"].as_str().map(str::to_owned))
+        .collect();
+    let next_name = patch
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| acct["name"].as_str())
+        .unwrap_or_default();
+    let next_notes = match &patch.notes {
+        Some(Some(s)) if !s.trim().is_empty() => json!(s.trim()),
+        Some(_) => Value::Null,
+        None => acct.get("notes").cloned().unwrap_or(Value::Null),
+    };
+    let next_enabled = patch
+        .enabled
+        .unwrap_or_else(|| acct["enabled"].as_bool().unwrap_or(true));
+    let next_conc = match patch.concurrency_limit {
+        Some(Some(v)) => json!(v),
+        Some(None) => Value::Null,
+        None => acct.get("concurrencyLimit").cloned().unwrap_or(Value::Null),
+    };
+    let next_weight = patch
+        .weight
+        .unwrap_or_else(|| acct["weight"].as_u64().unwrap_or(100));
+    let next_groups = patch.group_ids.as_ref().unwrap_or(&current_groups);
+    let mut payload = json!({
+        "accountId": patch.account_id,
+        "name": next_name,
+        "notes": next_notes,
+        "enabled": next_enabled,
+        "concurrencyLimit": next_conc,
+        "weight": next_weight,
+        "groupIds": next_groups,
+    });
+    match patch.rpm_limit {
+        Some(Some(v)) => payload["rpmLimit"] = json!(v),
+        Some(None) => payload["rpmLimit"] = Value::Null,
+        None => {
+            if let Some(rpm) = acct.get("rpmLimit") {
+                payload["rpmLimit"] = rpm.clone();
+            }
+        }
+    }
+    if let Some(ma) = acct.get("modelAccess").filter(|v| !v.is_null()) {
+        payload["modelAccess"] = ma.clone();
+    }
+    match patch.outbound_proxy_id.as_deref() {
+        Some(proxy_id) => payload["outboundProxyId"] = json!(proxy_id.trim()),
+        None => {
+            if let Some(proxy_id) = acct.get("outboundProxyId").and_then(Value::as_str) {
+                payload["outboundProxyId"] = json!(proxy_id);
+            }
+        }
+    }
+    let body = HttpBody::from_bytes(serde_json::to_vec(&payload).unwrap());
+    let mut r = host
+        .dispatch_http(DispatchRequest {
+            settings: Value::Null,
+            method: "POST".into(),
+            uri: "/api/admin/accounts/update".into(),
+            version: Version::Http11,
+            headers: vec![MiddlewareHeader {
+                name: "content-type".into(),
+                value: b"application/json".to_vec(),
+            }],
+            timeout_ms: Some(20_000),
+            body,
+        })
+        .await?;
+    let mut bytes = vec![];
+    while let Some(frame) = r.body.read().await? {
+        if let HttpFrame::Data(c) = frame {
+            if bytes.len() + c.len() > 2 * 1024 * 1024 {
+                let _ = r.body.close().await;
+                return Err(fault("更新账户设置响应过大"));
+            }
+            bytes.extend(c);
+        }
+    }
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let host_msg = parsed
+        .as_ref()
+        .and_then(|v| v["message"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if !(200..300).contains(&r.status) {
+        return Err(fault(match (r.status, host_msg.as_deref()) {
+            (_, Some(msg)) => format!("更新账户设置失败：{msg}"),
+            (408 | 504, None) => format!("更新账户设置超时（HTTP {}）", r.status),
+            (_, None) => format!("更新账户设置失败（HTTP {}）", r.status),
+        }));
+    }
+    let v = parsed.ok_or_else(|| fault("更新账户设置返回格式无效"))?;
+    if v["code"] != 200 {
+        let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
+        return Err(fault(format!("更新账户设置失败：{msg}")));
+    }
+    // Re-read account detail so caller gets refreshed proxy summary / groups / capacity.
+    let refreshed = admin(
+        host,
+        "GET",
+        &format!("/api/admin/accounts/detail?{query}"),
+        None,
+    )
+    .await
+    .ok();
+    Ok(refreshed
+        .map(|d| d["account"].clone())
+        .unwrap_or_else(|| v["data"]["account"].clone()))
+}
+
+pub async fn proxies(host: &HostClient) -> Result<Vec<OutboundProxy>, PluginFault> {
+    let mut result = vec![];
+    let mut seen = BTreeSet::new();
+    for page in 1..=20 {
+        let data = admin(
+            host,
+            "GET",
+            &format!("/api/admin/proxies?page={page}&pageSize=100"),
+            None,
+        )
+        .await?;
+        let Some(items) = data["items"].as_array() else {
+            break;
+        };
+        for p in items {
+            let Some(id) = p["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            let loc = if p["detectedLocation"]["location"].is_object() {
+                &p["detectedLocation"]["location"]
+            } else {
+                &p["location"]
+            };
+            result.push(OutboundProxy {
+                id: id.to_owned(),
+                name: p["name"].as_str().unwrap_or(id).into(),
+                endpoint: p["endpoint"].as_str().unwrap_or_default().into(),
+                enabled: p["enabled"].as_bool().unwrap_or(true),
+                country: loc["country"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                region: loc["region"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                city: loc["city"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                exit_ip: p["detectedLocation"]["exitIpv4"]
+                    .as_str()
+                    .or_else(|| p["lastTest"]["exitIpv4"].as_str())
+                    .or_else(|| p["lastTest"]["exitIp"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            });
+        }
+        if items.len() < 100 {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 pub async fn set_account_enabled(

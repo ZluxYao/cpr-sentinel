@@ -1,5 +1,22 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.9`：快捷升级/到期筛选条、账号地区展示与单号/批量账户设置弹窗
+
+- **需求**：在账户列表增加「付费 | 可升级 ≥ N 天 | 观察中 < N 天 | 快到期 ≤ M 天 | 设置天数」快捷筛选条；展示每个账号的出口地区/代理；支持在插件内直接打开每个账号的设置弹窗（名称、备注、启停、代理、并发/RPM、权重、分组）。
+- **改动**：
+  - 后端：
+    - `backend/src/domain.rs`、`backend/src/host.rs`：`Account` 补充 `notes`、`weight`、`outboundProxyId`、`outboundProxyName`、`outboundProxyEndpoint`、`proxyCountry`、`proxyRegion`、`proxyCity`、`proxyExitIp`，新增 `OutboundProxy` 与 `host::proxies()`（读取 CPR `/api/admin/proxies`）；新增 `host::update_account_settings()` 对接 CPR `/api/admin/accounts/detail` + `/api/admin/accounts/update`（并修复 `rename_account` 保留 `outboundProxyId`）；`host::update_accounts_limits()` 支持可选批量修改 `outboundProxyId`。
+    - `backend/src/passive.rs`、`backend/src/main.rs`：注册并实现无锁路由 `POST api/accounts/update`（更新单测路由覆盖列表）；`GET api/bootstrap` 并发附带 `proxies`；`POST api/accounts/limits` 扩展支持批量修改 `outboundProxyId`。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补充 `OutboundProxy`、账号地区/备注/权重字段与 `api.updateAccountSettings()`。
+    - `frontend/src/App.vue`、`frontend/src/style.css`：在 `.selection-bar` 新增胶囊式「付费 | 可升级 ≥ N 天 | 观察中 < N 天 | 快到期 ≤ M 天 | 设置天数」快捷筛选条与天数设置弹窗（同步更新 `quotaEstimate.expiryWarnDays`、`wecom.expiringDays` 与 `wecom.upgradeStreakDays`）；「分组」列升级为「分组 / 地区」，展示国旗地区/代理名或「直连」并支持点击直达设置；操作列新增紧凑设置图标按钮，打开单号「账户设置」弹窗（改名、启停、出口代理、并发/RPM、权重、分组、备注），同时批量「改并发」弹窗支持批量绑定/解除出口代理；搜索框支持按地区/代理名/备注检索。
+  - 版本与发布：递增补丁版本至 `0.1.9`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.9.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（63 项单元测试 + 1 项宿主兼容测试，含 `POST api/accounts/update` 注册校验）全部通过。
+  - 浏览器模拟实测（1440×900 与 390×780）：验证了快捷筛选条点击筛选与清除、「设置天数」持久化即时更新胶囊数值、「分组 / 地区」国旗显示与直连切换代理、单号「账户设置」保存并原地刷新地区与并发、7 控件操作列单行零溢出（`-7px` 余量）以及移动端弹窗与筛选条无横向溢出，零控制台报错与失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机 `/api/admin/proxies` 与 `/api/admin/accounts/update` 落库待推送 `v0.1.9` 并更新后实测。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.8`：缺失到期日期账户自动刷令牌补齐与 6 路并发同步到期
 
 - **需求**：部分已付费账号在 CPR 中未显示订阅到期日期（`personal-info` 返回空），需在缺少到期日期时自动刷新一次 OAuth 令牌再拉取。

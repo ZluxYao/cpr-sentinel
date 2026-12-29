@@ -884,6 +884,40 @@ pub struct Account {
     pub can_refresh_token: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_token_expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_proxy_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_proxy_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_proxy_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_exit_ip: Option<String>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboundProxy {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_ip: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {

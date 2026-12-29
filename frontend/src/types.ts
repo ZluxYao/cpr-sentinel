@@ -229,6 +229,10 @@ export interface ScheduleState {
 }
 export type ScheduleStates = Record<string, ScheduleState>
 export interface Group { id: string; name: string }
+export interface OutboundProxy {
+  id: string; name: string; endpoint: string; enabled: boolean
+  country?: string | null; region?: string | null; city?: string | null; exitIp?: string | null
+}
 export interface Account {
   originalGroupIds?: string[]; id: string; name: string; email: string | null; provider: string; enabled: boolean; status: string; planType: string | null; groups: { id: string; name: string }[]; supported: boolean
   quota5hUsed?: number | null; quota5hResetAt?: string | null
@@ -238,6 +242,9 @@ export interface Account {
   concurrencyLimit?: number | null; rpmLimit?: number | null
   activeSessions?: number | null; currentRpm?: number | null
   canRefreshToken?: boolean; accessTokenExpiresAt?: string | null
+  notes?: string | null; weight?: number | null
+  outboundProxyId?: string | null; outboundProxyName?: string | null; outboundProxyEndpoint?: string | null
+  proxyCountry?: string | null; proxyRegion?: string | null; proxyCity?: string | null; proxyExitIp?: string | null
 }
 export interface Model { id: string; label: string; family: string }
 export interface Bank { chunks?: number; rawBytes?: number; storedBytes?: number; hash: string; commit: string; builtAt: string; models: Model[]; calibrated?: boolean }

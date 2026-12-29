@@ -701,6 +701,7 @@ impl Monitor {
         account_ids: &[String],
         concurrency_limit: Option<Option<u64>>,
         rpm_limit: Option<Option<u32>>,
+        outbound_proxy_id: Option<&str>,
     ) {
         let ids: BTreeSet<&str> = account_ids.iter().map(String::as_str).collect();
         let mut s = self.state.lock().unwrap();
@@ -718,8 +719,26 @@ impl Monitor {
                 if let Some(limit) = rpm_limit {
                     acct.rpm_limit = limit;
                 }
+                if let Some(proxy_id) = outbound_proxy_id {
+                    let trimmed = proxy_id.trim();
+                    if trimmed.is_empty() {
+                        acct.outbound_proxy_id = None;
+                        acct.outbound_proxy_name = None;
+                        acct.outbound_proxy_endpoint = None;
+                        acct.proxy_country = None;
+                        acct.proxy_region = None;
+                        acct.proxy_city = None;
+                        acct.proxy_exit_ip = None;
+                    } else {
+                        acct.outbound_proxy_id = Some(trimmed.to_owned());
+                    }
+                }
             }
         }
+    }
+
+    pub fn invalidate_accounts_cache(&self) {
+        self.state.lock().unwrap().cached_accounts = None;
     }
 
     pub async fn flush(&self, host: &HostClient) -> Result<(), PluginFault> {
