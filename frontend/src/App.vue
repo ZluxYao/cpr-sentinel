@@ -124,6 +124,7 @@ function accountQuotaInfo(a: Account) {
   const qe = config.value?.quotaEstimate
   const planQuota = qe?.planQuota ?? { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 }
   const estimateFromUsage = qe?.estimateFromUsage ?? true
+  const useLimit = qe?.useLimit ?? true
   const tier = normalizeTierKey(a.planType)
   let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
   let source: 'plan' | 'estimate' = 'plan'
@@ -133,12 +134,34 @@ function accountQuotaInfo(a: Account) {
     cap = usedUsd / share
     source = 'estimate'
   }
-  const remainingUsd = cap > 0 ? cap * Math.max(0, 1 - (share ?? 0)) : null
+  const limitPct = a.quota7dLimitPercent != null && a.quota7dLimitPercent >= 0 && a.quota7dLimitPercent < 100
+    ? a.quota7dLimitPercent
+    : null
+  const rawRemainingUsd = cap > 0 ? cap * Math.max(0, 1 - (share ?? 0)) : null
+  const limitedCapUsd = cap > 0 && limitPct != null ? cap * (limitPct / 100) : null
+  const limitedRemainingUsd = cap > 0 && limitPct != null
+    ? cap * Math.max(0, limitPct / 100 - (share ?? 0))
+    : rawRemainingUsd
+  const canSchedule = a.enabled && a.status === 'normal' && !a.quotaLimitReached
+  const remainingUsd = cap > 0
+    ? (useLimit ? (canSchedule ? limitedRemainingUsd : 0) : rawRemainingUsd)
+    : null
   if (cap <= 0 && usedUsd == null) return null
   const parts: string[] = []
   if (usedUsd != null) parts.push(`已用费用 $${usedUsd.toFixed(2)}`)
   if (cap > 0) parts.push(`7天预估总额 $${cap.toFixed(2)}（${source === 'estimate' ? '按消费÷7天比例反推' : '3% 之前按套餐默认'}）`)
-  if (remainingUsd != null) parts.push(`预计7天剩余 $${remainingUsd.toFixed(2)}`)
+  if (limitedCapUsd != null && limitPct != null) {
+    parts.push(`限${limitPct}%可用上限 $${limitedCapUsd.toFixed(2)}`)
+  }
+  if (remainingUsd != null) {
+    if (useLimit && !canSchedule) {
+      parts.push(`按限制剩余 $0.00（当前不可调度，不限剩余 $${(rawRemainingUsd ?? 0).toFixed(2)}）`)
+    } else if (useLimit && limitPct != null) {
+      parts.push(`按限制剩余 $${remainingUsd.toFixed(2)}（不限剩余 $${(rawRemainingUsd ?? 0).toFixed(2)}）`)
+    } else {
+      parts.push(`预计7天剩余 $${remainingUsd.toFixed(2)}`)
+    }
+  }
   return { usedUsd, capUsd: cap > 0 ? cap : null, remainingUsd, source, title: parts.join(' · ') }
 }
 

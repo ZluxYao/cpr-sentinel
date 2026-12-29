@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.20`：按限制额度口径接入 7d 调度上限 % 折算（顶部统计条 + 账户行 + 企微日报）
+
+- **问题**：用户反馈在账号普遍设置 7d 调度上限（如 `限85%`）的情况下，顶部 `按限制最大额度` / `剩余可用（按限制）` 与不限数值几乎一致，单账号行内 `剩 $X` 及悬停提示仍按 `100% - 已用%` 计算，未扣除 7d 上限限制。
+- **根因**：此前 `QuotaSummaryStrip.vue`、`App.vue`（`accountQuotaInfo`）与 `backend/src/wecom.rs`（`build_digest_vars`）的「按限制」分支仅过滤了 `enabled && status == "normal" && !quota_limit_reached`，未乘以单账号的 `quota7dLimitPercent / 100`。
+- **改动**：
+  - 前端 `frontend/src/components/QuotaSummaryStrip.vue`：在 `stats` 计算中读取 `a.quota7dLimitPercent`（`limitShare = quota7dLimitPercent / 100`），可调度账号按 `maxLimited += cap * limitShare`、`remainingLimited += cap * max(0, limitShare - share)` 累加，并统计设上限账号数与更新悬停卡片说明。
+  - 前端 `frontend/src/App.vue`：`accountQuotaInfo(a)` 接入 `useLimit` 与 `quota7dLimitPercent`，开启按限制时单行 `剩 $X` 显示按 7d 上限与可调度状态折算后的剩余额度，并在悬停提示中同时列出 `限N%可用上限`、`按限制剩余` 与 `不限剩余`。
+  - 前端 `frontend/src/components/Settings.vue`：更新「按限制计算可用额度」开关说明文案，明确包含 7d 上限 % 折算。
+  - 后端 `backend/src/wecom.rs`：`build_digest_vars` 同步按 `acct.quota_7d_limit_percent` 计算 `quota_max_limited` 与 `quota_remaining_limited`，并新增单元测试 `digest_limited_quota_respects_7d_limit_percent`（覆盖 85% 限额正常号、超上限号与 `quota_paused` 号）。
+  - 版本与文档：递增补丁版本至 `0.1.20`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.20.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（69 项单元测试含 `digest_limited_quota_respects_7d_limit_percent` + 1 项宿主兼容性测试）全部通过。
+  - 浏览器模拟实测（1440×900）：验证顶部 `不限最大额度 $3,464` vs `按限制最大额度 $3,177`、`剩余可用（不限） $3,288` vs `剩余可用（按限制） $3,001`，悬停提示完整展示设 7d 上限数量与折算说明；验证 `限90%` Pro 500 行显示 `剩 $2.5K`（tooltip `限90%可用上限 $2520.00 · 按限制剩余 $2464.00（不限剩余 $2744.00）`）、`限85%` Plus 行显示 `剩 $21.5`、`quota_paused` 行显示 `剩 $0`，零报错与零溢出。
+- **未验证项 / 限制**：真实 CPR 宿主机线上 78 账号场景下的实测与企微日报真实发送待用户推送构建并更新插件后确认。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.19`：使用额度上限支持按付费等级单独设置 + 工具栏「一键改名」+ 账户默认按命名升序
 
 - **需求**：批量修改使用额度上限（5h / 7d %）支持按不同付费套餐单独设置；主表工具栏增加「一键改名」快捷按钮；账户列表默认按三态账户名升序排列。

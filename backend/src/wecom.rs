@@ -859,9 +859,13 @@ pub fn build_digest_vars(
         let rem_share = (1.0 - share).max(0.0);
         max_unlimited += cap;
         rem_unlimited += cap * rem_share;
+        let limit_share = acct
+            .quota_7d_limit_percent
+            .filter(|&p| p <= 100)
+            .map_or(1.0, |p| f64::from(p) / 100.0);
         if acct.enabled && acct.status == "normal" && !acct.quota_limit_reached {
-            max_limited += cap;
-            rem_limited += cap * rem_share;
+            max_limited += cap * limit_share;
+            rem_limited += cap * (limit_share - share).max(0.0);
         }
     }
 
@@ -1311,5 +1315,82 @@ mod tests {
         )
         .unwrap();
         assert!(ev.contains("账号确认降智"));
+    }
+
+    #[test]
+    fn digest_limited_quota_respects_7d_limit_percent() {
+        let cfg = Config::default();
+        let accounts = vec![
+            // Pro 500 ($2800), 2% used, 85% 7d cap -> unlimited max 2800 / rem 2744; limited max 2380 / rem 2324.
+            Account {
+                id: "a1".into(),
+                name: "pro500-capped".into(),
+                enabled: true,
+                status: "normal".into(),
+                plan_type: Some("pro500".into()),
+                supported: true,
+                quota_7d_used: Some(2.0),
+                quota_7d_limit_percent: Some(85),
+                usage_cost_usd: Some(130.98),
+                ..Default::default()
+            },
+            // Plus ($70), 88% used, 85% 7d cap -> exceeded cap so limited rem = 0 while unlimited rem = 8.4.
+            Account {
+                id: "a2".into(),
+                name: "plus-over-cap".into(),
+                enabled: true,
+                status: "normal".into(),
+                plan_type: Some("plus".into()),
+                supported: true,
+                quota_7d_used: Some(88.0),
+                quota_7d_limit_percent: Some(85),
+                usage_cost_usd: None,
+                ..Default::default()
+            },
+            // Plus ($70), paused -> limited max & rem both 0; unlimited max 70 / rem 35.
+            Account {
+                id: "a3".into(),
+                name: "plus-paused".into(),
+                enabled: true,
+                status: "quota_paused".into(),
+                plan_type: Some("plus".into()),
+                supported: true,
+                quota_7d_used: Some(50.0),
+                quota_7d_limit_percent: Some(85),
+                ..Default::default()
+            },
+        ];
+        let health_map = BTreeMap::new();
+        let usage_pair = WeComUsagePair::default();
+        let slot = cfg.wecom.digest_schedules[0].clone();
+        let vars = build_digest_vars(
+            &cfg,
+            &accounts,
+            &health_map,
+            0.0,
+            &usage_pair,
+            &slot,
+            1_798_500_000_000,
+        );
+        // Unlimited max = 2800 + 70 + 70 = 2940 -> "$2,940"
+        // Limited max   = 2800*0.85 + 70*0.85 + 0 = 2380 + 59.5 = 2439.5 -> "$2,440"
+        // Unlimited rem = 2744 + 8.4 + 35 = 2787.4 -> "$2,787"
+        // Limited rem   = 2324 + 0 + 0 = 2324 -> "$2,324"
+        assert_eq!(
+            vars.get("quota_max_unlimited").map(String::as_str),
+            Some("$2,940")
+        );
+        assert_eq!(
+            vars.get("quota_max_limited").map(String::as_str),
+            Some("$2,440")
+        );
+        assert_eq!(
+            vars.get("quota_remaining_unlimited").map(String::as_str),
+            Some("$2,787")
+        );
+        assert_eq!(
+            vars.get("quota_remaining_limited").map(String::as_str),
+            Some("$2,324")
+        );
     }
 }

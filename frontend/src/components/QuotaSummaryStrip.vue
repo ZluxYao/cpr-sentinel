@@ -264,6 +264,7 @@ const stats = computed(() => {
   let unpriced = 0
   let estimated = 0
   let schedulable = 0
+  let cappedCount = 0
   let expiringSoon = 0
 
   const normalGroupIds = props.config?.normalGroupIds?.length
@@ -366,19 +367,24 @@ const stats = computed(() => {
     maxUnlimited += cap
     const remShare = Math.max(0, 1 - share)
     remainingUnlimited += cap * remShare
+    const hasLimitPct = a.quota7dLimitPercent != null && a.quota7dLimitPercent >= 0 && a.quota7dLimitPercent < 100
+    const limitShare = hasLimitPct ? a.quota7dLimitPercent! / 100 : 1
+    if (hasLimitPct) cappedCount++
     const canSchedule = a.enabled && a.status === 'normal' && !a.quotaLimitReached
     if (canSchedule) {
       schedulable++
-      maxLimited += cap
-      remainingLimited += cap * remShare
+      maxLimited += cap * limitShare
+      remainingLimited += cap * Math.max(0, limitShare - share)
     }
   }
 
   const quotaNote = [
-    `统计 ${priced} 个非降智账户（其中可调度 ${schedulable} 个）`,
+    `统计 ${priced} 个非降智账户（可调度 ${schedulable} 个${cappedCount ? `，含 ${cappedCount} 个设 7d 上限` : ''}）`,
     unpriced ? `${unpriced} 个未配置套餐额度` : '',
-    estimated ? `${estimated} 个按真实消费反推（7天已用 > 3%）` : '',
-    useLimit ? '按限制：已停用、限流、超额或停调账户计为 $0' : '剩余 = 最大额度 × (1 - 7天已用)',
+    estimated ? `${estimated} 个按真实消费反推（7天已用 ≥ 3%）` : '',
+    useLimit
+      ? '按限制：按各号 7d 调度上限 % 折算（上限×预估额 - 已用），停用/限流/超额计 $0'
+      : '剩余 = 最大额度 × (1 - 7天已用)',
   ].filter(Boolean).join('；')
 
   const normalCapTiers = [...TIER_ORDER, 'free', 'unknown']
@@ -594,7 +600,7 @@ onUnmounted(() => {
 
       <span
         class="qs-pill"
-        @mouseenter="showHoverTip($event, stats.useLimit ? '不限最大额度' : '7天最大额度', `不计停调/限流限制的 7 天总额度。${stats.quotaNote}`)"
+        @mouseenter="showHoverTip($event, stats.useLimit ? '不限最大额度' : '7天最大额度', `不计停调与 7d 上限 % 的 7 天总额度。${stats.quotaNote}`)"
         @mouseleave="hideHoverTip"
       >
         <span class="qs-label">{{ stats.useLimit ? '不限最大额度' : '7天最大额度' }}</span>
@@ -603,7 +609,7 @@ onUnmounted(() => {
       <span
         v-if="stats.useLimit && stats.priced"
         class="qs-pill"
-        @mouseenter="showHoverTip($event, '按限制最大额度', `仅统计当前可调度账户的 7 天总额度。${stats.quotaNote}`)"
+        @mouseenter="showHoverTip($event, '按限制最大额度', `仅统计当前可调度账户，并按各号 7d 调度上限 % 折算最大可用额度。${stats.quotaNote}`)"
         @mouseleave="hideHoverTip"
       >
         <span class="qs-label">按限制最大额度</span>
@@ -612,7 +618,7 @@ onUnmounted(() => {
       <span
         v-if="stats.useLimit && stats.priced"
         class="qs-pill"
-        @mouseenter="showHoverTip($event, '剩余可用（不限）', `不计停调限制的剩余可用额度。${stats.quotaNote}`)"
+        @mouseenter="showHoverTip($event, '剩余可用（不限）', `不计停调与 7d 上限 % 的剩余可用额度。${stats.quotaNote}`)"
         @mouseleave="hideHoverTip"
       >
         <span class="qs-label">剩余可用（不限）</span>

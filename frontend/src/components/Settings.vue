@@ -1258,7 +1258,7 @@ function save() {
           </div>
           <div class="field">
             <span class="field-label">按限制计算可用额度</span>
-            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.useLimit" label="区分不限 / 按限制（停用、限流、超额计 0）" /></div>
+            <div class="switch-cell"><ZSwitch v-model="cfg.quotaEstimate.useLimit" label="区分不限 / 按限制（按各号 7d 上限 % 折算，停用、限流、超额计 0）" /></div>
           </div>
           <div class="field">
             <span class="field-label">正常 / 降智统计划分方式</span>
