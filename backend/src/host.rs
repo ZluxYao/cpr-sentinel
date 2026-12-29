@@ -162,6 +162,57 @@ pub async fn admin(
     }
     Ok(v["data"].clone())
 }
+pub async fn refresh_account_token(
+    host: &HostClient,
+    account_id: &str,
+) -> Result<Value, PluginFault> {
+    let body =
+        HttpBody::from_bytes(serde_json::to_vec(&json!({ "accountId": account_id })).unwrap());
+    let mut r = host
+        .dispatch_http(DispatchRequest {
+            settings: Value::Null,
+            method: "POST".into(),
+            uri: "/api/admin/accounts/refresh".into(),
+            version: Version::Http11,
+            headers: vec![MiddlewareHeader {
+                name: "content-type".into(),
+                value: b"application/json".to_vec(),
+            }],
+            timeout_ms: Some(30_000),
+            body,
+        })
+        .await?;
+    let mut bytes = vec![];
+    while let Some(frame) = r.body.read().await? {
+        if let HttpFrame::Data(c) = frame {
+            if bytes.len() + c.len() > 2 * 1024 * 1024 {
+                let _ = r.body.close().await;
+                return Err(fault("刷新令牌接口响应过大"));
+            }
+            bytes.extend(c);
+        }
+    }
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let host_msg = parsed
+        .as_ref()
+        .and_then(|v| v["message"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if !(200..300).contains(&r.status) {
+        return Err(fault(match (r.status, host_msg.as_deref()) {
+            (_, Some(msg)) => format!("刷新令牌失败：{msg}"),
+            (408 | 504, None) => format!("刷新令牌超时（HTTP {}）", r.status),
+            (_, None) => format!("刷新令牌失败（HTTP {}）", r.status),
+        }));
+    }
+    let v = parsed.ok_or_else(|| fault("刷新令牌接口返回格式无效"))?;
+    if v["code"] != 200 {
+        let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
+        return Err(fault(format!("刷新令牌失败：{msg}")));
+    }
+    Ok(v["data"].clone())
+}
 pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
     let mut result = vec![];
     let mut seen = BTreeSet::new();
@@ -195,6 +246,19 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let capacity_used = a["capacity"]["usedSlots"].as_u64();
+            let capacity_total = a["capacity"]["totalSlots"].as_u64();
+            let concurrency_limit = a["concurrencyLimit"].as_u64();
+            let rpm_limit = a["rpmLimit"].as_u64().and_then(|v| u32::try_from(v).ok());
+            let can_refresh_token = a["capabilities"]["credentialRefresh"]
+                .as_bool()
+                .unwrap_or(false)
+                || a["hasRefreshToken"].as_bool().unwrap_or(false);
+            let access_token_expires_at = a["accessTokenExpiresAt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             result.push(Account {
                 id,
                 name: a["name"].as_str().unwrap_or_default().into(),
@@ -216,6 +280,14 @@ pub async fn accounts(host: &HostClient) -> Result<Vec<Account>, PluginFault> {
                 usage_tokens,
                 usage_requests,
                 upstream_account_id,
+                capacity_used,
+                capacity_total,
+                concurrency_limit,
+                rpm_limit,
+                active_sessions: None,
+                current_rpm: None,
+                can_refresh_token,
+                access_token_expires_at,
             });
         }
         if items.len() < 100

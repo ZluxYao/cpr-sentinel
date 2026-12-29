@@ -868,6 +868,22 @@ pub struct Account {
     pub usage_requests: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_sessions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_rpm: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_refresh_token: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token_expires_at: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {

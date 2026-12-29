@@ -10,6 +10,7 @@ import { ZPagination } from '@codex-proxy/ui/pagination'
 import ViewportDialog from './components/ViewportDialog.vue'
 import Observations from './components/Observations.vue'
 import HealthCell from './components/HealthCell.vue'
+import ProbeBarTooltip from './components/ProbeBarTooltip.vue'
 import LifecycleView from './components/LifecycleView.vue'
 import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
 import TimelineModal from './components/TimelineModal.vue'
@@ -412,7 +413,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:44},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:186},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:216},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:104},{key:'status',label:'账户状态',sortable:true,kind:'custom',width:86},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:250},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:120},{key:'actions',label:'操作',kind:'actions',width:264}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:42},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:168},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:210},{key:'groups',label:'分组',sortable:true,kind:'custom',minWidth:96},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:112},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:238},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:96},{key:'actions',label:'操作',kind:'actions',width:340}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -854,6 +855,67 @@ async function moveSelected() {
     }
   }, 'move-selected')
 }
+const refreshingTokens = ref<Record<string, boolean>>({})
+function effectiveConcurrencyTotal(a: Account): number | null {
+  const total = a.capacityTotal ?? a.concurrencyLimit ?? null
+  return total != null && total > 0 ? total : null
+}
+function concurrencyTone(a: Account): string {
+  const used = a.capacityUsed ?? 0
+  const total = effectiveConcurrencyTotal(a)
+  if (total != null && used >= total) return 'tone-danger'
+  if (used > 0) return 'tone-active'
+  return ''
+}
+function rpmTone(a: Account): string {
+  const rpm = a.currentRpm ?? 0
+  const limit = a.rpmLimit && a.rpmLimit > 0 ? a.rpmLimit : null
+  if (limit != null && rpm >= limit) return 'tone-danger'
+  if (rpm > 0) return 'tone-active'
+  return ''
+}
+function loadTooltip(a: Account): string {
+  const used = a.capacityUsed ?? 0
+  const total = effectiveConcurrencyTotal(a)
+  const sessions = a.activeSessions ?? 0
+  const rpm = a.currentRpm ?? 0
+  const rpmLim = a.rpmLimit && a.rpmLimit > 0 ? a.rpmLimit : null
+  const lines = [
+    `并发：${used} / ${total ?? '∞'}（CPR 实时占用槽位 / 上限）`,
+    `会话：${sessions}（近 15 分钟活跃会话，哨兵实时观测）`,
+    `RPM：${rpm} / ${rpmLim ?? '∞'}（近 60 秒请求数 / 上限）`,
+  ]
+  if (a.accessTokenExpiresAt) lines.push(`令牌到期：${date(a.accessTokenExpiresAt)}`)
+  return lines.join('\n')
+}
+function tokenRefreshTitle(a: Account): string {
+  return a.accessTokenExpiresAt
+    ? `刷新 OAuth 令牌（当前到期：${date(a.accessTokenExpiresAt)}）`
+    : '立即刷新该账户 OAuth 访问令牌'
+}
+async function refreshAccountToken(a: Account) {
+  if (refreshingTokens.value[a.id]) return
+  error.value = ''
+  refreshingTokens.value = { ...refreshingTokens.value, [a.id]: true }
+  try {
+    const res = await api.refreshAccountToken(a.id)
+    const target = accounts.value.find(item => item.id === a.id)
+    if (target) {
+      if (res.status) target.status = res.status
+      if (typeof res.enabled === 'boolean') target.enabled = res.enabled
+      if (res.accessTokenExpiresAt !== undefined) target.accessTokenExpiresAt = res.accessTokenExpiresAt
+    }
+    const label = a.email || a.name
+    const expText = res.accessTokenExpiresAtDisplay || (res.accessTokenExpiresAt ? date(res.accessTokenExpiresAt) : '')
+    notice.value = expText ? `已刷新 ${label} 的令牌（到期：${expText}）。` : `已刷新 ${label} 的令牌。`
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    const next = { ...refreshingTokens.value }
+    delete next[a.id]
+    refreshingTokens.value = next
+  }
+}
 async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
   await action(async () => {
     const { moved, name: nextName } = await api.moveAccountGroup(a.id, group)
@@ -1065,7 +1127,16 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <span v-if="!row.groups.length" class="cell-empty">未分组</span>
             </div>
           </template>
-          <template #status="{row}"><span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span></template>
+          <template #status="{row}">
+            <div class="status-load-cell" :title="loadTooltip(row)">
+              <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
+              <div class="load-metrics tabular">
+                <span class="lm-row" :class="concurrencyTone(row)"><span class="lm-k">并发</span><b>{{ row.capacityUsed ?? 0 }}/{{ effectiveConcurrencyTotal(row) ?? '∞' }}</b></span>
+                <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
+                <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
+              </div>
+            </div>
+          </template>
           <template #result="{row}">
             <span v-if="!row.supported" class="cell-empty">暂不支持此提供方</span>
             <div v-else-if="jobOf(row) || hasHealthSignal(row)" class="cell-stack">
@@ -1096,6 +1167,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveGroup(row, normalTargets)" :loading="pending===`move:${row.id}:normal`" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">回正常</ZButton>
               <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveGroup(row, degradedTargets)" :loading="pending===`move:${row.id}:degraded`" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>
               <ZButton v-else-if="row.supported" size="small" :disabled="busy" title="尚未配置降智隔离分组，点击前往「参数配置 → 降智处理」设置" @click="promptIsolateSetup">移隔离</ZButton>
+              <ZButton v-if="row.canRefreshToken" size="small" :disabled="!!refreshingTokens[row.id]" :loading="!!refreshingTokens[row.id]" :title="tokenRefreshTitle(row)" @click="refreshAccountToken(row)">刷令牌</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
               <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
             </div>
@@ -1207,6 +1279,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       @open-lifecycle="openLifecycleFor"
       @open-report="timelineOpen = false; openReport($event)"
     />
+    <ProbeBarTooltip />
 
     <ViewportDialog v-model="hitOpen" title="最近命中" width="25rem">
       <dl v-if="lastHit" class="rpt-kv">

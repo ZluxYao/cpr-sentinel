@@ -673,6 +673,29 @@ impl Monitor {
         }
     }
 
+    pub fn patch_cached_account_token(
+        &self,
+        account_id: &str,
+        status: Option<&str>,
+        enabled: Option<bool>,
+        access_token_expires_at: Option<Option<&str>>,
+    ) {
+        let mut s = self.state.lock().unwrap();
+        if let Some((_, rows)) = &mut s.cached_accounts
+            && let Some(acct) = rows.iter_mut().find(|a| a.id == account_id)
+        {
+            if let Some(st) = status {
+                acct.status = st.to_owned();
+            }
+            if let Some(en) = enabled {
+                acct.enabled = en;
+            }
+            if let Some(exp) = access_token_expires_at {
+                acct.access_token_expires_at = exp.map(str::to_owned);
+            }
+        }
+    }
+
     pub async fn flush(&self, host: &HostClient) -> Result<(), PluginFault> {
         let n = self.state.lock().unwrap().buckets.len();
         for i in 0..n {

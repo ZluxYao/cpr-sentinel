@@ -4,7 +4,7 @@ import { Check, Copy, FileText, LoaderCircle } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import ViewportDialog from './ViewportDialog.vue'
 import { date } from '../api'
-import type { Account, AccountTimelineDetail, ProbeBar } from '../types'
+import type { Account, AccountTimelineDetail } from '../types'
 
 const open = defineModel<boolean>({ required: true })
 const props = defineProps<{
@@ -119,17 +119,6 @@ const phaseBadge = computed(() => {
   if (d.currentState === 'normal') return { text: '全部正常', tone: 'success' }
   return { text: '尚未检测', tone: 'neutral' }
 })
-
-function barTitle(seriesName: string, bar: ProbeBar): string {
-  const st = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求报错'
-  return [
-    `${seriesName} · ${st}`,
-    date(bar.at),
-    bar.model ? `模型 ${bar.model}` : '',
-    bar.elapsedMs ? `${(bar.elapsedMs / 1000).toFixed(1)}s` : '',
-    bar.preview ? `${bar.outcome === 'error' ? '报错' : '回复'}：${bar.preview}` : '',
-  ].filter(Boolean).join('\n')
-}
 </script>
 
 <template>
@@ -211,7 +200,7 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
       <section v-if="detail.bars.length" class="tl-section">
         <div class="tl-sec-head">
           <h4>探针最近 30 轮色条（左新右旧）</h4>
-          <span class="tl-hint">最左为最新一轮，点击任意色格查看完整回复或报错详情</span>
+          <span class="tl-hint">最左为最新一轮，悬停或点击色格即刻查看完整回复与报错</span>
         </div>
         <div class="tl-bars">
           <div v-for="series in detail.bars" :key="series.key" class="tl-bar-row">
@@ -223,8 +212,9 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
                 type="button"
                 class="tl-pill"
                 :class="[`is-${bar.outcome}`, { active: activeBar?.series.key === series.key && activeBar?.idx === series.items.length - 1 - revIdx }]"
-                :title="barTitle(series.name, bar)"
                 :aria-label="`${series.name} 第 ${series.items.length - revIdx} 轮`"
+                @mouseenter="selectedBarRef = { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx }"
+                @focus="selectedBarRef = { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx }"
                 @click="selectedBarRef = { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx }"
               />
             </span>

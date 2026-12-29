@@ -234,6 +234,10 @@ export interface Account {
   quota5hUsed?: number | null; quota5hResetAt?: string | null
   quota7dUsed?: number | null; quota7dResetAt?: string | null
   quotaLimitReached?: boolean; usageCostUsd?: number | null
+  capacityUsed?: number | null; capacityTotal?: number | null
+  concurrencyLimit?: number | null; rpmLimit?: number | null
+  activeSessions?: number | null; currentRpm?: number | null
+  canRefreshToken?: boolean; accessTokenExpiresAt?: string | null
 }
 export interface Model { id: string; label: string; family: string }
 export interface Bank { chunks?: number; rawBytes?: number; storedBytes?: number; hash: string; commit: string; builtAt: string; models: Model[]; calibrated?: boolean }

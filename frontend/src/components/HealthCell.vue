@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { date } from '../api'
+import { hideProbeTooltip, showProbeTooltip } from '../probeTooltip'
 import type { AccountHealthView, ProbeBar } from '../types'
 
 const props = defineProps<{
@@ -81,17 +82,18 @@ const streakTitle = computed(() => {
   return h.blips > 0 ? `${base}（已容错忽略 ${h.blips} 次偶发异常）` : base
 })
 
-function barTitle(seriesName: string, bar: ProbeBar): string {
-  const state = bar.outcome === 'pass' ? '通过' : bar.outcome === 'fail' ? '异常/答错' : '请求报错'
-  const meta = [
-    `${seriesName} · ${state}`,
-    date(bar.at),
-    bar.model ? `模型 ${bar.model}` : '',
-    bar.elapsedMs ? `${(bar.elapsedMs / 1000).toFixed(1)}s` : '',
-    bar.preview ? `${bar.outcome === 'error' ? '报错' : '回复'}：${bar.preview}` : '',
-    '点击查看完整返回内容 / 报错详情',
-  ].filter(Boolean)
-  return meta.join('\n')
+function onBarEnter(e: Event, seriesName: string, bar: ProbeBar, roundIndex: number, totalRounds: number) {
+  showProbeTooltip(e.currentTarget as HTMLElement | null, seriesName, bar, roundIndex, totalRounds)
+}
+function onBarFocus(e: Event, seriesName: string, bar: ProbeBar, roundIndex: number, totalRounds: number) {
+  const el = e.currentTarget as HTMLElement | null
+  if (el?.matches(':focus-visible')) {
+    showProbeTooltip(el, seriesName, bar, roundIndex, totalRounds)
+  }
+}
+function onBarClick(seriesKey: string, barIndex: number) {
+  hideProbeTooltip()
+  emit('openTimeline', { seriesKey, barIndex })
 }
 </script>
 
@@ -128,9 +130,12 @@ function barTitle(seriesName: string, bar: ProbeBar): string {
             type="button"
             class="hc-pill"
             :class="`is-${bar.outcome}`"
-            :title="barTitle(series.name, bar)"
             :aria-label="`${series.name} 第 ${series.items.length - revIdx} 轮详情`"
-            @click.stop="emit('openTimeline', { seriesKey: series.key, barIndex: series.items.length - 1 - revIdx })"
+            @mouseenter="onBarEnter($event, series.name, bar, series.items.length - 1 - revIdx, series.items.length)"
+            @focus="onBarFocus($event, series.name, bar, series.items.length - 1 - revIdx, series.items.length)"
+            @mouseleave="hideProbeTooltip"
+            @blur="hideProbeTooltip"
+            @click.stop="onBarClick(series.key, series.items.length - 1 - revIdx)"
           />
         </span>
       </div>

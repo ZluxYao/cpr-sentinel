@@ -7,6 +7,7 @@ mod lifecycle;
 mod lmfpd;
 mod management;
 mod manager;
+mod metrics;
 mod naming;
 mod passive;
 mod probe;
@@ -134,6 +135,8 @@ fn registration() -> ManagementRegistration {
 struct Runtime {
     queue: Mutex<()>,
     state: Mutex<manager::Manager>,
+    passive: Arc<passive::Monitor>,
+    metrics: Arc<metrics::RuntimeMetrics>,
 }
 
 fn query(request: &ManagementRequest, key: &str) -> String {
@@ -163,7 +166,8 @@ async fn handle(
             return Ok(monitor.status());
         }
         let offset = query(&call.request, "offset").parse::<usize>().unwrap_or(0);
-        let rows = monitor.accounts(h).await?;
+        let mut rows = monitor.accounts(h).await?;
+        runtime.metrics.enrich_accounts(&mut rows, host::now());
         let end = offset.saturating_add(500).min(rows.len());
         if offset > rows.len() {
             return Err(host::fault("账户分页位置无效，请刷新"));
@@ -172,6 +176,47 @@ async fn handle(
         return Ok(
             json!({"accounts":accounts,"nextOffset":if end<rows.len(){Some(end)}else{None}}),
         );
+    }
+    if route == ("POST", "api/accounts/refresh") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let account_id = body["accountId"].as_str().unwrap_or("").trim();
+        if account_id.is_empty() || account_id.len() > 128 {
+            return Err(host::fault("账户ID无效"));
+        }
+        let data = host::refresh_account_token(h, account_id).await?;
+        let acct = &data["account"];
+        let status = acct["status"].as_str();
+        let enabled = acct["enabled"].as_bool();
+        let expires_at = acct["accessTokenExpiresAt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let expires_display = acct["accessTokenExpiresAtDisplay"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        runtime.passive.patch_cached_account_token(
+            account_id,
+            status,
+            enabled,
+            if acct.is_object() {
+                Some(expires_at)
+            } else {
+                None
+            },
+        );
+        return Ok(json!({
+            "ok": true,
+            "accountId": account_id,
+            "status": status,
+            "enabled": enabled,
+            "accessTokenExpiresAt": expires_at,
+            "accessTokenExpiresAtDisplay": expires_display,
+        }));
     }
     if route == ("POST", "api/wecom/preview") {
         let body: Value = if call.payload.is_empty() {
@@ -614,6 +659,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Stage::Management, 170_000),
     ]))?;
     let progress = Arc::new(progress::Progress::new());
+    let metrics = Arc::new(metrics::RuntimeMetrics::new());
+    let metrics_mw = metrics.clone();
+    let metrics_obs = metrics.clone();
     let manager = manager::Manager::new(progress.clone());
     let passive = manager.passive.clone();
     let completion = passive.clone();
@@ -622,6 +670,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = Arc::new(Runtime {
         queue: Mutex::new(()),
         state: Mutex::new(manager),
+        passive: passive.clone(),
+        metrics,
     });
     let background = manager.clone();
     let shutdown = manager.clone();
@@ -704,6 +754,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?
         .middleware(move |call: gateway_plugin_sdk::client::RequestCall| {
+            metrics_mw.observe_middleware(&call, host::now());
             passive.clone().inspect(call)
         })?
         // Keep existing CPR scheduler bindings valid on upgrade. Passive
@@ -717,6 +768,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             use gateway_plugin_sdk::call::observation::Event;
             // Older CPR instances may still deliver standalone WebSocket frames.
             if let Event::RequestCompleted(event) = call.request {
+                metrics_obs.observe_completed(&event, host::now());
                 completion.complete(&event);
                 usage_acc.record(&event);
             }

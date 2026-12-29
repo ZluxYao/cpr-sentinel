@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.6`：每号实时并发 / 会话 / RPM 展示与一键「刷令牌」
+
+- **需求**：在账户主表中展示每个账号的并发、活跃会话数与 RPM，并支持直接在哨兵页面一键刷新 OAuth 访问令牌。
+- **改动**：
+  - 后端：
+    - `backend/src/domain.rs`、`backend/src/host.rs`：`Account` 新增 `capacityUsed`、`capacityTotal`、`concurrencyLimit`、`rpmLimit`、`activeSessions`、`currentRpm`、`canRefreshToken`、`accessTokenExpiresAt`；`host::accounts()` 直接解析 CPR `GET /api/admin/accounts` 已返回的 `capacity.usedSlots/totalSlots`、`concurrencyLimit`、`rpmLimit`、`capabilities.credentialRefresh`、`hasRefreshToken` 与 `accessTokenExpiresAt`（零额外 RPC）；新增 `host::refresh_account_token()` 对接 CPR `POST /api/admin/accounts/refresh`（30s 超时并透传宿主错误消息）。
+    - `backend/src/metrics.rs`（新增）：轻量纯内存 `RuntimeMetrics`（有界容量，零磁盘 IO），在 `middleware`（`attempt` 阶段）与 `OBSERVE`（`RequestCompleted`）实时采集单账号 60 秒滑动窗口 RPM（按 `request_id` 去重）与 15 分钟活跃会话数（优先解析 `session_id` / `x-session-id` / `conversation_id` 头与 `prompt_cache_key` / `previous_response_id` / `conversation` 正文字段，缺失时回退按 `client_key_id` 聚合，自动跳过内部/管理/探测请求）；新增 2 项单元测试覆盖滑动窗口裁剪、去重与正文会话键提取。
+    - `backend/src/passive.rs`、`backend/src/main.rs`：将 `passive` 与 `metrics` 挂入 `Runtime`，`GET api/accounts` 返回前注入实时 RPM 与活跃会话数；新增 100% 无锁路由 `POST api/accounts/refresh`，刷新后调用 `patch_cached_account_token()` 原地更新内存缓存。
+  - 前端：
+    - `frontend/src/types.ts`、`frontend/src/api.ts`：补充 `Account` 负载/令牌字段与 `api.refreshAccountToken()`。
+    - `frontend/src/App.vue`、`frontend/src/style.css`：原「账户状态」列升级为「**状态 / 负载**」（在状态胶囊下方垂直对齐展示 `并发`、`会话`、`RPM`，活跃蓝字/满载红字，悬停显示完整说明与令牌到期时间；移动端窄屏横向流式排布）；操作列对 `canRefreshToken` 账号新增「**刷令牌**」按钮，支持单行独立加载态与原地更新状态/到期提示，并调整列宽确保 6 按钮行在 1440×900 桌面端单行无溢出。
+    - `frontend/src/probeTooltip.ts`、`frontend/src/components/ProbeBarTooltip.vue`、`frontend/src/components/HealthCell.vue`、`frontend/src/components/TimelineModal.vue`：移除主表 30 格探针色条的慢速原生 `title`，改为 `Teleport` 单例 0ms 即时悬浮详情卡片（含状态徽章、耗时、时间、模型与回复/报错摘要，`pointer-events: none` 不挡点击，仅键盘 `:focus-visible` 时聚焦显示避免关闭弹窗误弹）；生命线弹窗内 30 格色条支持悬停即刻切换下方完整详情。
+  - 版本与发布：递增补丁版本至 `0.1.6`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.6.md`。
+- **验证**：
+  - `pnpm --dir frontend build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（61 项单元测试 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 与 390×780）：验证了「状态 / 负载」展示（含满载红字与 `∞` 不限）、行 1–4 展示「刷令牌」且行 5 隐藏、点击行 2「刷令牌」即时弹窗提示到期时间并将状态由「异常」翻为「正常」、6 按钮行单行排版无溢出（`0px` 越界）、主表色条 0ms 悬浮卡片即时显示红/黄/绿详情且点击直达弹窗、弹窗内悬停色格即刻切换详情以及移动端无横向溢出，零控制台报错与失败请求。
+- **未验证项 / 限制**：真实 CPR 宿主机在线流量下的实时会话/RPM 观测与 OAuth 刷新响应待推送 `v0.1.6` 并在宿主机更新后验证；`会话` 与 `RPM` 为插件进程内滑动观测值（重启插件后从 0 重新累积），`并发` 与 `上限` 为 CPR 宿主实时权威值。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.5`：手动「回正常 / 移隔离」与自动改名响应提速
 
 - **问题**：用户点击单行「回正常」后按钮长时间转圈且整页按钮灰掉，响应耗时 5–10 秒以上。
