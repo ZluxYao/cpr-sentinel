@@ -1052,6 +1052,14 @@ pub async fn rename_account(
         "weight": acct["weight"].as_u64().unwrap_or(100),
         "groupIds": group_ids,
     });
+    if let Some(icon) = acct
+        .get("platformIcon")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["platformIcon"] = json!(icon);
+    }
     if let Some(rpm) = acct.get("rpmLimit") {
         payload["rpmLimit"] = rpm.clone();
     }
@@ -1094,40 +1102,25 @@ pub struct AccountSettingsPatch {
     pub quota_7d_limit_percent: Option<Option<u8>>,
 }
 
-pub async fn update_account_settings(
-    host: &HostClient,
+pub(crate) fn build_update_account_payload(
+    acct: &Value,
     patch: &AccountSettingsPatch,
 ) -> Result<Value, PluginFault> {
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("accountId", &patch.account_id)
-        .finish();
-    let data = admin(
-        host,
-        "GET",
-        &format!("/api/admin/accounts/detail?{query}"),
-        None,
-    )
-    .await?;
-    let acct = &data["account"];
-    if acct["id"].as_str() != Some(patch.account_id.as_str()) {
-        return Err(fault("宿主返回了不同账户，更新已终止"));
-    }
     let current_groups: Vec<String> = acct["groups"]
         .as_array()
         .ok_or_else(|| fault("账户分组信息缺失"))?
         .iter()
         .filter_map(|g| g["id"].as_str().map(str::to_owned))
         .collect();
-    let next_name = patch
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| acct["name"].as_str())
-        .unwrap_or_default();
+    let next_name = match patch.name.as_deref() {
+        // Empty string is valid in CPR and clears custom name to display email (common for Antigravity/Gemini OAuth).
+        Some(s) => s.trim(),
+        None => acct["name"].as_str().unwrap_or_default(),
+    };
     let next_notes = match &patch.notes {
-        Some(Some(s)) if !s.trim().is_empty() => json!(s.trim()),
-        Some(_) => Value::Null,
+        Some(Some(s)) => json!(s.trim()),
+        // CPR treats empty string as "clear notes" while null/absent keeps existing notes.
+        Some(None) => json!(""),
         None => acct.get("notes").cloned().unwrap_or(Value::Null),
     };
     let next_enabled = patch
@@ -1140,7 +1133,7 @@ pub async fn update_account_settings(
     };
     let next_weight = patch
         .weight
-        .unwrap_or_else(|| acct["weight"].as_u64().unwrap_or(100));
+        .unwrap_or_else(|| acct["weight"].as_u64().filter(|&w| w >= 1).unwrap_or(100));
     let next_groups = patch.group_ids.as_ref().unwrap_or(&current_groups);
     let mut payload = json!({
         "accountId": patch.account_id,
@@ -1151,6 +1144,14 @@ pub async fn update_account_settings(
         "weight": next_weight,
         "groupIds": next_groups,
     });
+    if let Some(icon) = acct
+        .get("platformIcon")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["platformIcon"] = json!(icon);
+    }
     match patch.rpm_limit {
         Some(Some(v)) => payload["rpmLimit"] = json!(v),
         Some(None) => payload["rpmLimit"] = Value::Null,
@@ -1171,6 +1172,28 @@ pub async fn update_account_settings(
             }
         }
     }
+    Ok(payload)
+}
+
+pub async fn update_account_settings(
+    host: &HostClient,
+    patch: &AccountSettingsPatch,
+) -> Result<Value, PluginFault> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("accountId", &patch.account_id)
+        .finish();
+    let data = admin(
+        host,
+        "GET",
+        &format!("/api/admin/accounts/detail?{query}"),
+        None,
+    )
+    .await?;
+    let acct = &data["account"];
+    if acct["id"].as_str() != Some(patch.account_id.as_str()) {
+        return Err(fault("宿主返回了不同账户，更新已终止"));
+    }
+    let payload = build_update_account_payload(acct, patch)?;
     let body = HttpBody::from_bytes(serde_json::to_vec(&payload).unwrap());
     let mut r = host
         .dispatch_http(DispatchRequest {
@@ -1216,6 +1239,12 @@ pub async fn update_account_settings(
         return Err(fault(format!("更新账户设置失败：{msg}")));
     }
     if patch.quota_5h_limit_percent.is_some() || patch.quota_7d_limit_percent.is_some() {
+        let quota_supported = acct["capabilities"]["quotaSettingsSupported"]
+            .as_bool()
+            .unwrap_or_else(|| acct["provider"].as_str() == Some("openai"));
+        if !quota_supported {
+            return Err(fault("当前提供方暂不支持设置 5h / 7d 额度上限"));
+        }
         let qw = extract_quota_windows(&acct["quota"]["windows"]);
         let (key_5h, _, key_7d, _) =
             extract_quota_limits(&acct["quotaSettings"], qw.key_5h, qw.key_7d);
@@ -2659,5 +2688,49 @@ mod tests {
         .unwrap();
         assert!(pro_only.get("codex:18000s").is_none());
         assert_eq!(pro_only["codex:604800s"]["limitPercent"], 85);
+    }
+
+    #[test]
+    fn build_update_account_payload_supports_antigravity_empty_name_clear_notes_and_platform_icon()
+    {
+        let acct = json!({
+            "id": "acct_ag_1",
+            "provider": "antigravity",
+            "name": "",
+            "email": "gemini@example.com",
+            "platformIcon": "Gemini",
+            "notes": "legacy note",
+            "enabled": true,
+            "concurrencyLimit": null,
+            "rpmLimit": null,
+            "weight": 100,
+            "groups": [{ "id": "grp_1", "name": "Gemini" }],
+            "outboundProxyId": "px_1",
+            "modelAccess": { "mode": "allowlist", "models": ["gemini-2.5-pro"] }
+        });
+        let patch = AccountSettingsPatch {
+            account_id: "acct_ag_1".into(),
+            name: Some(String::new()),
+            notes: Some(None),
+            enabled: Some(false),
+            concurrency_limit: Some(Some(3)),
+            rpm_limit: Some(Some(60)),
+            weight: Some(150),
+            group_ids: Some(vec!["grp_1".into()]),
+            outbound_proxy_id: Some(String::new()),
+            quota_5h_limit_percent: None,
+            quota_7d_limit_percent: None,
+        };
+        let payload = build_update_account_payload(&acct, &patch).unwrap();
+        assert_eq!(payload["accountId"], "acct_ag_1");
+        assert_eq!(payload["name"], "");
+        assert_eq!(payload["notes"], "");
+        assert_eq!(payload["platformIcon"], "Gemini");
+        assert_eq!(payload["enabled"], false);
+        assert_eq!(payload["concurrencyLimit"], 3);
+        assert_eq!(payload["rpmLimit"], 60);
+        assert_eq!(payload["weight"], 150);
+        assert_eq!(payload["outboundProxyId"], "");
+        assert_eq!(payload["modelAccess"]["mode"], "allowlist");
     }
 }

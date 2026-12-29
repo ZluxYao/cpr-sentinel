@@ -1176,6 +1176,7 @@ const limitsTargetRows = computed(() => {
   if (limitsScope.value === 'selected' && selectedAccounts.value.length) return selectedAccounts.value
   return filtered.value
 })
+const trimInput = (v: unknown) => String(v ?? '').trim()
 const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro', 'pro100', 'plus', 'team', 'go', 'free', 'unknown'] as const
 const limitsTierBreakdown = computed(() => {
   const map = new Map<string, Account[]>()
@@ -1189,7 +1190,7 @@ const limitsTierBreakdown = computed(() => {
     .filter(k => map.has(k))
     .map(k => {
       const list = map.get(k)!
-      const has5h = list.some(a => Boolean(a.quota5hKey || a.quota5hUsed != null || a.quota5hLimitPercent != null))
+      const has5h = list.some(a => a.quotaSettingsSupported !== false && Boolean(a.quota5hKey || a.quota5hUsed != null || a.quota5hLimitPercent != null))
       return { tier: k, label: k === 'unknown' ? '其他' : planDisplayName(k), accounts: list, has5h }
     })
 })
@@ -1277,7 +1278,7 @@ async function submitLimits() {
   const parts: string[] = []
   let fixedConcurrency: number | null | undefined
   if (limitsConcurrencyMode.value === 'set') {
-    const n = Number(limitsConcurrencyValue.value.trim())
+    const n = Number(trimInput(limitsConcurrencyValue.value))
     if (!Number.isInteger(n) || n < 1 || n > 100000) {
       limitsError.value = '并发上限须为大于 0 的整数（例如 3、5、10）。'
       return
@@ -1287,7 +1288,7 @@ async function submitLimits() {
   } else if (limitsConcurrencyMode.value === 'by_tier') {
     const tierSummary: string[] = []
     for (const tb of limitsTierBreakdown.value) {
-      const raw = (limitsTierConcurrency.value[tb.tier] ?? '').trim()
+      const raw = trimInput(limitsTierConcurrency.value[tb.tier])
       if (!raw) continue
       const n = Number(raw)
       if (!Number.isInteger(n) || n < 1 || n > 100000) {
@@ -1308,7 +1309,7 @@ async function submitLimits() {
   }
   let rpmPatch: number | null | undefined
   if (limitsRpmMode.value === 'set') {
-    const n = Number(limitsRpmValue.value.trim())
+    const n = Number(trimInput(limitsRpmValue.value))
     if (!Number.isInteger(n) || n < 0 || n > 1000000) {
       limitsError.value = 'RPM 上限须为大于等于 0 的整数（0 表示不限）。'
       return
@@ -1323,8 +1324,8 @@ async function submitLimits() {
   let quota7dPatch: number | null | undefined
   const tierQuotaValues = new Map<string, { q5?: number; q7?: number }>()
   if (limitsQuotaMode.value === 'set') {
-    const raw5 = limitsQuota5hValue.value.trim()
-    const raw7 = limitsQuota7dValue.value.trim()
+    const raw5 = trimInput(limitsQuota5hValue.value)
+    const raw7 = trimInput(limitsQuota7dValue.value)
     if (!raw5 && !raw7) {
       limitsError.value = '请至少填写 5h 或 7d 额度上限（1–100 的整数）。'
       return
@@ -1353,8 +1354,8 @@ async function submitLimits() {
     const tierQSummary: string[] = []
     for (const tb of limitsTierBreakdown.value) {
       const entry = limitsTierQuota.value[tb.tier]
-      const raw5 = tb.has5h ? (entry?.q5 ?? '').trim() : ''
-      const raw7 = (entry?.q7 ?? '').trim()
+      const raw5 = tb.has5h ? trimInput(entry?.q5) : ''
+      const raw7 = trimInput(entry?.q7)
       if (!raw5 && !raw7) continue
       const item: { q5?: number; q7?: number } = {}
       const segs: string[] = []
@@ -1555,7 +1556,7 @@ async function submitLimits() {
       }
     }
     if (failedNotes.length) {
-      error.value = `部分分组修改失败：${failedNotes.join('；')}`
+      limitsError.value = `部分分组修改失败：${failedNotes.join('；')}`
       notice.value = `已部分更新 ${updatedCount} 个账户的${parts.join('、')}。`
       return
     }
@@ -1566,9 +1567,13 @@ async function submitLimits() {
     const label = limitsSingleAccount.value
       ? (limitsSingleAccount.value.email || limitsSingleAccount.value.name)
       : `${updatedCount} 个账户`
-    const skipNote = skippedQuotaCount > 0 ? `（另有 ${skippedQuotaCount} 个账户无对应额度窗口，已跳过限额）` : ''
+    const skipNote = skippedQuotaCount > 0 ? `（另有 ${skippedQuotaCount} 个账户不支持或无对应额度窗口，已跳过限额）` : ''
     notice.value = `已将 ${label} 的${parts.join('、')}${skipNote}。`
   }, 'update-limits')
+  if (limitsOpen.value && error.value && !limitsError.value) {
+    limitsError.value = error.value
+    error.value = ''
+  }
 }
 
 async function saveDefaultUsageMode(mode: TodayUsageMode) {
@@ -1602,8 +1607,8 @@ function openDaysDialog() {
 }
 async function saveDaysConfig() {
   daysError.value = ''
-  const up = Number(daysUpgradeInput.value.trim())
-  const exp = Number(daysExpiryInput.value.trim())
+  const up = Number(trimInput(daysUpgradeInput.value))
+  const exp = Number(trimInput(daysExpiryInput.value))
   if (!Number.isInteger(up) || up < 1 || up > 365) {
     daysError.value = '可升级连续正常天数须为 1–365 的整数。'
     return
@@ -1640,10 +1645,35 @@ async function saveDaysConfig() {
     daysOpen.value = false
     notice.value = `已更新天数阈值：可升级 ≥ ${up} 天、快到期 ≤ ${exp} 天。`
   }, 'save-days')
+  if (daysOpen.value && error.value && !daysError.value) {
+    daysError.value = error.value
+    error.value = ''
+  }
 }
 
 const acctSettingsOpen = ref(false)
 const acctSettingsTarget = ref<Account | null>(null)
+const acctGroupOptions = computed(() => {
+  const map = new Map<string, Group>()
+  for (const g of allGroups.value) map.set(g.id, g)
+  for (const g of acctSettingsTarget.value?.groups ?? []) {
+    if (!map.has(g.id)) map.set(g.id, g)
+  }
+  return Array.from(map.values())
+})
+const acctQuotaSettingsSupported = computed(() => {
+  const a = acctSettingsTarget.value
+  if (!a) return false
+  return a.quotaSettingsSupported !== false
+})
+const acctHas5hQuota = computed(() => {
+  const a = acctSettingsTarget.value
+  return Boolean(a && acctQuotaSettingsSupported.value && (a.quota5hKey || a.quota5hUsed != null || a.quota5hLimitPercent != null))
+})
+const acctHas7dQuota = computed(() => {
+  const a = acctSettingsTarget.value
+  return Boolean(a && acctQuotaSettingsSupported.value && (a.quota7dKey || a.quota7dUsed != null || a.quota7dLimitPercent != null))
+})
 const acctForm = ref({
   name: '',
   billingRegion: '',
@@ -1671,7 +1701,7 @@ function openAccountSettings(a: Account) {
     rpmLimit: a.rpmLimit != null ? String(a.rpmLimit) : '',
     quota5hLimit: a.quota5hLimitPercent != null ? String(a.quota5hLimitPercent) : '',
     quota7dLimit: a.quota7dLimitPercent != null ? String(a.quota7dLimitPercent) : '',
-    weight: String(a.weight ?? 100),
+    weight: a.weight != null && a.weight >= 1 ? String(a.weight) : '100',
     groupIds: a.groups.map(g => g.id),
   }
   acctSettingsOpen.value = true
@@ -1686,19 +1716,20 @@ async function submitAccountSettings() {
   const target = acctSettingsTarget.value
   if (!target) return
   acctSettingsError.value = ''
-  const name = acctForm.value.name.trim()
-  if (!name) {
-    acctSettingsError.value = '账户名称不能为空。'
+  const name = trimInput(acctForm.value.name)
+  if (new TextEncoder().encode(name).length > 128 || /[\x00-\x1f\x7f]/.test(name)) {
+    acctSettingsError.value = '账户名称不能超过 128 字节或包含控制字符。'
     return
   }
-  const regionText = acctForm.value.billingRegion.trim()
+  const regionText = trimInput(acctForm.value.billingRegion)
   if ([...regionText].length > 20) {
     acctSettingsError.value = '充值地区名称不能超过 20 个字符。'
     return
   }
   let conc: number | null = null
-  if (acctForm.value.concurrencyLimit.trim() !== '') {
-    const n = Number(acctForm.value.concurrencyLimit.trim())
+  const rawConc = trimInput(acctForm.value.concurrencyLimit)
+  if (rawConc !== '') {
+    const n = Number(rawConc)
     if (!Number.isInteger(n) || n < 1 || n > 100000) {
       acctSettingsError.value = '并发上限须为大于 0 的整数（留空表示跟随全局默认）。'
       return
@@ -1706,22 +1737,25 @@ async function submitAccountSettings() {
     conc = n
   }
   let rpm: number | null = null
-  if (acctForm.value.rpmLimit.trim() !== '') {
-    const n = Number(acctForm.value.rpmLimit.trim())
+  const rawRpm = trimInput(acctForm.value.rpmLimit)
+  if (rawRpm !== '') {
+    const n = Number(rawRpm)
     if (!Number.isInteger(n) || n < 0 || n > 1000000) {
       acctSettingsError.value = 'RPM 上限须为大于等于 0 的整数（0 不限，留空跟随全局默认）。'
       return
     }
     rpm = n
   }
-  const weight = Number(acctForm.value.weight.trim())
+  const rawWeight = trimInput(acctForm.value.weight)
+  const weight = rawWeight === '' ? 100 : Number(rawWeight)
   if (!Number.isInteger(weight) || weight < 1 || weight > 65535) {
     acctSettingsError.value = '调度权重须为 1–65535 的整数。'
     return
   }
   let q5: number | null = null
-  if (acctForm.value.quota5hLimit.trim() !== '') {
-    const n = Number(acctForm.value.quota5hLimit.trim())
+  const rawQ5 = trimInput(acctForm.value.quota5hLimit)
+  if (acctHas5hQuota.value && rawQ5 !== '') {
+    const n = Number(rawQ5)
     if (!Number.isInteger(n) || n < 1 || n > 100) {
       acctSettingsError.value = '5h 额度上限须为 1–100 的整数（留空表示不限制）。'
       return
@@ -1729,8 +1763,9 @@ async function submitAccountSettings() {
     q5 = n
   }
   let q7: number | null = null
-  if (acctForm.value.quota7dLimit.trim() !== '') {
-    const n = Number(acctForm.value.quota7dLimit.trim())
+  const rawQ7 = trimInput(acctForm.value.quota7dLimit)
+  if (acctHas7dQuota.value && rawQ7 !== '') {
+    const n = Number(rawQ7)
     if (!Number.isInteger(n) || n < 1 || n > 100) {
       acctSettingsError.value = '7d 额度上限须为 1–100 的整数（留空表示不限制）。'
       return
@@ -1739,16 +1774,17 @@ async function submitAccountSettings() {
   }
   const prevQ5 = target.quota5hLimitPercent ?? null
   const prevQ7 = target.quota7dLimitPercent ?? null
-  const q5Changed = q5 !== prevQ5
-  const q7Changed = q7 !== prevQ7
+  const q5Changed = acctHas5hQuota.value && q5 !== prevQ5
+  const q7Changed = acctHas7dQuota.value && q7 !== prevQ7
   const nextRegion = regionText || null
   const prevRegion = healthOf(target)?.regionOverride ?? null
+  const notesText = trimInput(acctForm.value.notes)
   await action(async () => {
     const tasks: Promise<unknown>[] = [
       api.updateAccountSettings({
         accountId: target.id,
         name,
-        notes: acctForm.value.notes.trim() || null,
+        notes: notesText || null,
         enabled: acctForm.value.enabled,
         outboundProxyId: acctForm.value.outboundProxyId,
         concurrencyLimit: conc,
@@ -1772,8 +1808,9 @@ async function submitAccountSettings() {
     await Promise.all(tasks)
     const row = accounts.value.find(item => item.id === target.id)
     if (row) {
+      const groupNameOf = (id: string) => acctGroupOptions.value.find(g => g.id === id)?.name || groupName(id)
       row.name = name
-      row.notes = acctForm.value.notes.trim() || null
+      row.notes = notesText || null
       row.enabled = acctForm.value.enabled
       row.concurrencyLimit = conc
       if (conc !== null) row.capacityTotal = conc
@@ -1781,7 +1818,7 @@ async function submitAccountSettings() {
       if (q5Changed) row.quota5hLimitPercent = q5
       if (q7Changed) row.quota7dLimitPercent = q7
       row.weight = weight
-      row.groups = acctForm.value.groupIds.map(id => ({ id, name: groupName(id) }))
+      row.groups = acctForm.value.groupIds.map(id => ({ id, name: groupNameOf(id) }))
       if (!acctForm.value.outboundProxyId) {
         row.outboundProxyId = null
         row.outboundProxyName = null
@@ -1805,8 +1842,12 @@ async function submitAccountSettings() {
     }
     acctSettingsOpen.value = false
     if (conc === null || q5Changed || q7Changed) void loadAccounts('verify')
-    notice.value = `已保存 ${target.email || name} 的账户设置。`
+    notice.value = `已保存 ${target.email || name || target.id} 的账户设置。`
   }, 'save-acct-settings')
+  if (acctSettingsOpen.value && error.value && !acctSettingsError.value) {
+    acctSettingsError.value = error.value
+    error.value = ''
+  }
 }
 async function moveAccountGroup(a: Account, group: 'normal' | 'degraded', ids: string[]) {
   if (movingAccounts.value[a.id]) return
@@ -2406,11 +2447,15 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <p v-if="limitsProxyMode==='direct'" class="help">解除代理绑定，改回服务器直连。</p>
         </div>
 
-        <div v-if="limitsError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ limitsError }}</span></div>
       </div>
       <template #footer>
-        <ZButton :disabled="busy" @click="limitsOpen=false">取消</ZButton>
-        <ZButton type="primary" :loading="pending==='update-limits'" :disabled="busy || !limitsTargetRows.length" @click="submitLimits">确认修改（{{ limitsTargetRows.length }}）</ZButton>
+        <div class="dlg-footer-stack">
+          <div v-if="limitsError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ limitsError }}</span></div>
+          <div class="dlg-footer-btns">
+            <ZButton :disabled="busy" @click="limitsOpen=false">取消</ZButton>
+            <ZButton type="primary" :loading="pending==='update-limits'" :disabled="busy || !limitsTargetRows.length" @click="submitLimits">确认修改（{{ limitsTargetRows.length }}）</ZButton>
+          </div>
+        </div>
       </template>
     </ViewportDialog>
 
@@ -2426,20 +2471,24 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <ZInput v-model="daysExpiryInput" type="number" min="1" max="90" placeholder="默认 7" aria-label="快到期提醒天数" />
           <p class="help">订阅剩余天数 ≤ 该值时标黄提醒，并纳入「快到期」筛选与企微日报。</p>
         </div>
-        <div v-if="daysError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ daysError }}</span></div>
       </div>
       <template #footer>
-        <ZButton :disabled="busy" @click="daysOpen=false">取消</ZButton>
-        <ZButton type="primary" :loading="pending==='save-days'" :disabled="busy" @click="saveDaysConfig">保存设置</ZButton>
+        <div class="dlg-footer-stack">
+          <div v-if="daysError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ daysError }}</span></div>
+          <div class="dlg-footer-btns">
+            <ZButton :disabled="busy" @click="daysOpen=false">取消</ZButton>
+            <ZButton type="primary" :loading="pending==='save-days'" :disabled="busy" @click="saveDaysConfig">保存设置</ZButton>
+          </div>
+        </div>
       </template>
     </ViewportDialog>
 
-    <ViewportDialog v-model="acctSettingsOpen" :title="acctSettingsTarget ? `账户设置 · ${acctSettingsTarget.email || acctSettingsTarget.name}` : '账户设置'" width="36rem" :close-on-click-modal="!busy">
+    <ViewportDialog v-model="acctSettingsOpen" :title="acctSettingsTarget ? `账户设置 · ${acctSettingsTarget.email || acctSettingsTarget.name || acctSettingsTarget.id}` : '账户设置'" width="36rem" :close-on-click-modal="!busy">
       <div v-if="acctSettingsTarget" class="dlg limits-dlg">
         <div class="acct-set-row">
           <div class="limits-field" style="flex:1">
             <label class="limits-label">账户名称</label>
-            <ZInput v-model="acctForm.name" placeholder="输入账户显示名称" aria-label="账户名称" />
+            <ZInput v-model="acctForm.name" placeholder="可选，留空则显示邮箱" aria-label="账户名称" />
           </div>
           <div class="limits-field acct-enable-box">
             <label class="limits-label">调度状态</label>
@@ -2512,8 +2561,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               type="number"
               min="1"
               max="100"
-              :disabled="!(acctSettingsTarget.quota5hKey || acctSettingsTarget.quota5hUsed != null || acctSettingsTarget.quota5hLimitPercent != null)"
-              :placeholder="acctSettingsTarget.quota5hKey || acctSettingsTarget.quota5hUsed != null || acctSettingsTarget.quota5hLimitPercent != null ? '不限制 (1-100)' : '该账户无 5h 窗口'"
+              :disabled="!acctHas5hQuota"
+              :placeholder="!acctQuotaSettingsSupported ? '该平台暂不支持限额设置' : acctHas5hQuota ? '不限制 (1-100)' : '该账户无 5h 窗口'"
               aria-label="5h 额度上限"
             />
           </div>
@@ -2524,8 +2573,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               type="number"
               min="1"
               max="100"
-              :disabled="!(acctSettingsTarget.quota7dKey || acctSettingsTarget.quota7dUsed != null || acctSettingsTarget.quota7dLimitPercent != null)"
-              :placeholder="acctSettingsTarget.quota7dKey || acctSettingsTarget.quota7dUsed != null || acctSettingsTarget.quota7dLimitPercent != null ? '不限制 (1-100)' : '未观测到 7d 窗口'"
+              :disabled="!acctHas7dQuota"
+              :placeholder="!acctQuotaSettingsSupported ? '该平台暂不支持限额设置' : acctHas7dQuota ? '不限制 (1-100)' : '未观测到 7d 窗口'"
               aria-label="7d 额度上限"
             />
           </div>
@@ -2534,25 +2583,29 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <label class="limits-label">所属分组</label>
           <div class="acct-group-chips">
             <button
-              v-for="g in allGroups"
+              v-for="g in acctGroupOptions"
               :key="g.id"
               type="button"
               class="acct-group-chip"
               :class="{ active: acctForm.groupIds.includes(g.id) }"
               @click="toggleAcctGroup(g.id)"
             >{{ g.name }}</button>
-            <span v-if="!allGroups.length" class="cell-empty">暂无可选分组</span>
+            <span v-if="!acctGroupOptions.length" class="cell-empty">暂无可选分组</span>
           </div>
         </div>
         <div class="limits-field">
           <label class="limits-label">备注</label>
           <ZInput v-model="acctForm.notes" placeholder="可选：记录来源批次、地区卡种或注意事项" aria-label="账户备注" />
         </div>
-        <div v-if="acctSettingsError" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ acctSettingsError }}</span></div>
       </div>
       <template #footer>
-        <ZButton :disabled="busy" @click="acctSettingsOpen=false">取消</ZButton>
-        <ZButton type="primary" :loading="pending==='save-acct-settings'" :disabled="busy" @click="submitAccountSettings">保存设置</ZButton>
+        <div class="dlg-footer-stack">
+          <div v-if="acctSettingsError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ acctSettingsError }}</span></div>
+          <div class="dlg-footer-btns">
+            <ZButton :disabled="busy" @click="acctSettingsOpen=false">取消</ZButton>
+            <ZButton type="primary" :loading="pending==='save-acct-settings'" :disabled="busy" @click="submitAccountSettings">保存设置</ZButton>
+          </div>
+        </div>
       </template>
     </ViewportDialog>
 

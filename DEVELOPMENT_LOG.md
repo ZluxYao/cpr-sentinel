@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-29 (Asia/Shanghai) — `v0.1.22`：修复 Antigravity（Gemini）账号保存无反应及同类弹窗保存/校验隐患
+
+- **问题**：用户反馈 Antigravity（Gemini）账号在设置窗口点击保存无反应，同时希望排查并修复同类问题。
+- **排查与根因**（已逐行核查 CPR `gateway-api/src/admin/accounts/credentials.rs`、`gateway-store/src/postgres/provider_accounts/repository.rs` 与 `providers/antigravity/src/admin/provider.rs`）：
+  1. Antigravity OAuth 账号在 CPR 中通常 `name == ""`（显示邮箱），而前端 `submitAccountSettings` 强校验 `if (!name)` 直接返回，且错误提示位于长弹窗滚动区底部之外，导致点击「保存设置」毫无反应。
+  2. Antigravity 账号拥有 `quota.windows`（`capabilities.quota == true`）但 `capabilities.quotaSettingsSupported == false`，此前「账户设置」未判断 `quotaSettingsSupported`，导致 5h/7d 上限框可编辑并在提交时被宿主拒绝。
+  3. 后端 `host::update_account_settings` 与 `host::rename_account` 遗漏 `platformIcon`（CPR `set_platform_icon` 无条件覆盖，会清空 Gemini 等自定义图标）；清空备注传 `null` 导致 CPR 保留旧值而非清空；未允许传空名称 `""`。
+  4. 三个弹窗（账户设置、批量改并发/限额、设置筛选天数）存在数字输入框直接 `.trim()` 的类型隐患，且接口异常落入弹窗背后的全局 Toast 导致弹窗内无报错反馈。
+- **改动**：
+  - 后端 `backend/src/host.rs`：提取 `build_update_account_payload`，支持空 `name`、清空 `notes` 传 `""`、在 `update_account_settings` 与 `rename_account` 中保留 `platformIcon`、修改限额前校验 `capabilities.quotaSettingsSupported`，并新增单元测试 `build_update_account_payload_supports_antigravity_empty_name_clear_notes_and_platform_icon`。
+  - 前端 `frontend/src/App.vue`、`frontend/src/style.css`：允许账户名称留空显示邮箱；按 `quotaSettingsSupported` 禁用不支持平台的 5h/7d 上限输入（提示「该平台暂不支持限额设置」）；统一 `trimInput` 避免数字输入 `.trim()` 崩溃；账户设置分组列表自动合并账号现有分组；三个弹窗的校验/后端报错统一固定展示在底部操作按钮正上方（`.dlg-footer-stack`）。
+  - 版本与文档：递增补丁版本至 `0.1.22`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.22.md`，同步更新 `README.md` 与 `TASKS.md`。
+- **验证**：
+  - `pnpm --dir frontend build`、`node scripts/api_smoke.mjs` 通过。
+  - `cargo fmt --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过、`cargo test --locked --offline`（70 项单元测试含新增 Antigravity payload 单测 + 1 项宿主兼容测试）全部通过。
+  - 浏览器模拟实测（1440×900 深色模式）：验证空名称 `gemini-anti@example.com`（`provider: antigravity`、`quotaSettingsSupported: false`）打开设置弹窗后 5h/7d 上限自动禁用、保留 `Gemini专用组`、填非法权重 `0` 在底部按钮正上方立即显红错、保持空名称改并发 `6` + `美区` + 清空备注后成功保存并关闭弹窗，表格行即时刷新为 `美区` 与 `1/6`。
+- **未验证项 / 限制**：真实 CPR 宿主机上 Antigravity / Gemini 线上账号实测保存与 `platformIcon` 保留待用户推送构建并更新插件后确认。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.21`：完善与 CPR 宿主深浅色模式及主题配色的原生联动 + 深色高对比度适配
 
 - **问题**：用户反馈插件界面与 CPR 系统的深色/浅色主题联动体验不佳。

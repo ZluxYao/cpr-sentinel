@@ -3,13 +3,13 @@
 >
 > **CPR 哨兵（`cpr-sentinel`）** 基于 [Victor-Tau/cpr-jzjc](https://github.com/Victor-Tau/cpr-jzjc) `v3.7.2`（MIT）独立二次开发，插件 ID 为 `personal.cpr-sentinel`，可与原版插件在 CPR 中并存，并兼容导入原版配置备份 JSON。
 >
-> 当前版本：**`v0.1.21`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
+> 当前版本：**`v0.1.22`** · 适配 **Codex Proxy RS（CPR）`3.70.0` 正式版 / `3.70.0-rc.4`**（RPC v9，`middleware v7`）。
 
 # CPR 哨兵（cpr-sentinel）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CPR 3.70.0](https://img.shields.io/badge/CPR-3.70.0--rc.4_to_3.70.0-2563eb.svg)](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0)
-[![Release v0.1.21](https://img.shields.io/badge/Release-v0.1.21-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
+[![Release v0.1.22](https://img.shields.io/badge/Release-v0.1.22-10b981.svg)](https://github.com/ZluxYao/cpr-sentinel/releases/latest)
 
 面向 **Codex Proxy RS（CPR）** 的全链路账号智商检测、复活观察、7 天额度预估、充值账单地区管理、企业微信日报与**永久沉淀生命周期回本分析**插件。
 
@@ -50,7 +50,7 @@
 
 ### 首次安装
 
-1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.21-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
+1. 前往 [Releases](https://github.com/ZluxYao/cpr-sentinel/releases/latest) 下载 `cpr-sentinel-v0.1.22-x86_64-unknown-linux-gnu.tar.gz`（及可选 `.sha256` 校验文件）。
 2. 在 CPR 管理页面打开 **插件管理 → 安装插件 → 上传包**，上传压缩包并启用。
 3. 打开 **CPR 哨兵 → 参数配置**（支持一键导入下方推荐配置模板，或手动逐项配置）：
    - 在「检测请求」选择计量 Key，确认并发数与随机错峰延迟；
@@ -87,6 +87,7 @@
 
 | 版本 | 主要更新 |
 | --- | --- |
+| **[v0.1.22](docs/releases/v0.1.22.md)** | 修复 **Antigravity（Gemini）** 等账号保存设置无反应（允许空名称显示邮箱、不支持 `quotaSettingsSupported` 的平台自动禁用 5h/7d 上限输入、保留 `platformIcon`、修复清空备注语义、合并账号已有分组，并将三处弹窗报错固定至底部按钮正上方） |
 | **[v0.1.21](docs/releases/v0.1.21.md)** | 全面完善与 CPR 宿主**深色 / 浅色模式及主题配色**的原生联动：加固 `codex-proxy-themechange` 同步、`tokens.css` 直接继承宿主 `--z-color-*` 容器/文字/边框/主色，并修复深色模式下 40+ 处低对比度硬编码字色与上限刻度线 |
 | **[v0.1.20](docs/releases/v0.1.20.md)** | 修复顶部「按限制最大额度 / 剩余可用（按限制）」、账户行 `剩 $X` 及企微日报未按各号 **7d 调度上限 %**（如 `限85%`）折算的问题，悬停同步展示 `限N%可用上限`、`按限制剩余` 与 `不限剩余` |
 | **[v0.1.19](docs/releases/v0.1.19.md)** | 批量「使用额度上限（5h / 7d %）」新增 **「按付费等级」** 独立设置（与按等级改并发一次合并提交）；主表工具栏新增 **「一键改名」** 按钮；账户主表默认按账户名升序排列 |

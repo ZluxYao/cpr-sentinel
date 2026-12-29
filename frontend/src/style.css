@@ -566,6 +566,9 @@
 .lm-conc-row.tone-full b { color: var(--red-text); }
 .account-table .row-actions { gap: 4px; }
 .limits-dlg { display: flex; flex-direction: column; gap: 14px; }
+.dlg-footer-stack { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.dlg-footer-stack .notice { text-align: left; }
+.dlg-footer-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
 .limits-scope, .limits-seg {
   display: flex; gap: 4px; padding: 3px; border-radius: 8px;
   background: var(--fill-1, rgba(120, 120, 128, 0.08));
