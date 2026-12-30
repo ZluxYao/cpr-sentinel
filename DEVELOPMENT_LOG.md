@@ -1,5 +1,25 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.25`：修复 5x Team（`self_serve_business_prolite`）误判为 `Pro 100` 并正式拆分 `Team 5x` / `Team 1x`
+
+- **问题**：用户接入 5x Team 账号后，主表显示为 `Pro 100` 且 7 天预估额度落成 `$1.1K`；实际 Team 分为 **5x Team**（`self_serve_business_prolite`）与 **1x Team**（`team` / `self_serve_business_usage_based`）。
+- **根因**：
+  1. `frontend/src/plans.ts` 的 `proTierKey` 直接判断 `raw.includes('prolite')`，命中了 `self_serve_business_prolite`，将其误判为个人 `Pro 100`。
+  2. `frontend/src/App.vue`、`QuotaSummaryStrip.vue` 与 `backend/src/naming.rs` 均在判断 `business`/`team` 前先匹配了 `raw.includes('pro')` / `raw.includes('prolite')`，导致 `self_serve_business_prolite` 被归进 `pro`（`$1100`）或 `pro100`（`$550`），且被计入 Pro 账号而非 Team。
+- **改动**：
+  - 后端 `backend/src/naming.rs`、`backend/src/health.rs`、`backend/src/wecom.rs`、`backend/src/main.rs`：
+    - `normalize_plan_key` 改为优先识别 `business` / `team`：`self_serve_business_prolite` / `business_premium` / `team5x` / `5xteam` → `team5x`；普通 `team` / `self_serve_business_usage_based` / `1xteam` → `team`；个人 `prolite` / `pro100` 保持 `pro100`。
+    - `naming::default_tiers` 新增 `team5x`（默认码 `3`、标签 `team5x`，旧配置缺键时自动回退 `team`），`health::default_plan_quota` 新增 `team5x: 350.0`（`wecom.rs` 与前端旧配置缺 `team5x` 时亦自动回退 `$350`）；并发统计 `compute_normal_concurrency` 拆分 `Team 5x` 与 `Team 1x` 展示。
+    - 新增单元测试 `distinguishes_5x_team_1x_team_and_personal_pro_tiers` 并扩充 `renders_three_state_names`。
+  - 前端 `frontend/src/plans.ts`、`frontend/src/style.css`、`frontend/src/App.vue`、`frontend/src/components/QuotaSummaryStrip.vue`、`frontend/src/components/Settings.vue`、`frontend/src/components/LifecycleView.vue`：
+    - 抽离唯一规范函数 `normalizePlanTier` 供徽章、额度预估、顶部统计条、并发浮层与批量按等级改并发/限额共用，消除前后端与多组件口径分叉；
+    - 正式拆分 **`Team 5x`**（翡翠青渐变徽章）与 **`Team 1x`**（青绿徽章）视觉样式（深浅双色适配），并在设置页新增 `team5x (5x)` 7 天额度基准与三态命名档位（自动补齐旧配置缺键）、生命周期套餐下拉新增 `Team 5x` / `Team 1x`。
+  - 版本与文档：递增补丁版本至 `0.1.25`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.25.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（73 项单元测试含 `distinguishes_5x_team_1x_team_and_personal_pro_tiers` + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送发版并在 CPR 宿主机更新插件后，核验真实 5x Team / 1x Team 账号徽章、`$350`/`$70` 默认预估与批量按等级修改效果。
+
 ## 2026-12-29 (Asia/Shanghai) — `v0.1.24`：生命周期支持手动删除 + 一键「清空并从 CPR 重建」+ 修复 `Pro 200 → Pro 200` 重复套餐
 
 - **需求与问题**：

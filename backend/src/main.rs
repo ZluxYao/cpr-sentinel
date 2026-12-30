@@ -1383,15 +1383,16 @@ fn compute_normal_concurrency(
     }
 
     let tier_order = [
-        "pro500", "pro200", "pro100", "pro", "plus", "team", "go", "free", "unknown",
+        "pro500", "pro200", "pro100", "pro", "team5x", "plus", "team", "go", "free", "unknown",
     ];
     let tier_label = |t: &str| match t {
         "pro500" => "Pro 500",
         "pro200" => "Pro 200",
         "pro100" => "Pro 100",
         "pro" => "Pro",
+        "team5x" => "Team 5x",
         "plus" => "Plus",
-        "team" => "Team",
+        "team" => "Team 1x",
         "go" => "Go",
         "free" => "Free",
         _ => "其他",

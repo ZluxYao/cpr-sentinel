@@ -837,6 +837,15 @@ pub fn build_digest_vars(
             .or_else(|| {
                 if is_pro {
                     qe.plan_quota.get("pro").copied()
+                } else if tier == "team5x" {
+                    Some(
+                        qe.plan_quota
+                            .get("team")
+                            .copied()
+                            .filter(|v| *v > 0.0 && *v <= 150.0)
+                            .map(|v| v * 5.0)
+                            .unwrap_or(350.0),
+                    )
                 } else {
                     None
                 }

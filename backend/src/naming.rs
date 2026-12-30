@@ -28,6 +28,7 @@ pub fn default_tiers() -> BTreeMap<String, NamingTier> {
         ("pro200", "2", "pro200"),
         ("pro100", "3", "pro100"),
         ("pro", "2", "pro"),
+        ("team5x", "3", "team5x"),
         ("plus", "4", "plus"),
         ("team", "5", "team"),
         ("go", "6", "go"),
@@ -119,28 +120,44 @@ pub fn normalize_plan_key(plan_type: Option<&str>) -> String {
     if raw.is_empty() {
         return "unknown".into();
     }
-    if raw.contains("500") || raw.contains("promax") {
-        return "pro500".into();
-    }
-    if raw.contains("200") {
-        return "pro200".into();
-    }
-    if raw.contains("100") {
-        return "pro100".into();
-    }
-    if raw.contains("pro") {
-        return "pro".into();
-    }
-    if raw.contains("plus") {
-        return "plus".into();
-    }
-    if raw.contains("team") || raw.contains("business") || raw.contains("enterprise") {
+    let compact: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-'))
+        .collect();
+    // Business / Team SKUs must be checked BEFORE personal Pro / ProLite,
+    // because OpenAI's 5x Team SKU is `self_serve_business_prolite`.
+    if compact.contains("business") || compact.contains("team") {
+        if compact.contains("prolite")
+            || compact.contains("premium")
+            || compact.contains("5x")
+            || compact.contains("pro")
+        {
+            return "team5x".into();
+        }
         return "team".into();
     }
-    if raw == "go" || raw.contains("chatgpt_go") {
+    if compact.contains("500") || compact.contains("promax") {
+        return "pro500".into();
+    }
+    if compact.contains("200") || compact == "chatgptpro" {
+        return "pro200".into();
+    }
+    if compact.contains("100") || compact.contains("prolite") {
+        return "pro100".into();
+    }
+    if compact.contains("pro") {
+        return "pro".into();
+    }
+    if compact.contains("plus") {
+        return "plus".into();
+    }
+    if compact.contains("enterprise") || compact == "ent26" || compact == "hc" {
+        return "team".into();
+    }
+    if compact == "go" || compact.contains("chatgptgo") {
         return "go".into();
     }
-    if raw.contains("free") {
+    if compact.contains("free") {
         return "free".into();
     }
     raw
@@ -159,7 +176,17 @@ pub fn render_name(
         return None;
     }
     let key = normalize_plan_key(plan_type);
-    let tier = cfg.tiers.get(&key).or_else(|| cfg.tiers.get("unknown"));
+    let tier = cfg
+        .tiers
+        .get(&key)
+        .or_else(|| {
+            if key == "team5x" {
+                cfg.tiers.get("team")
+            } else {
+                None
+            }
+        })
+        .or_else(|| cfg.tiers.get("unknown"));
     let tier_code = tier.map(|t| t.code.as_str()).unwrap_or("0");
     let tier_label = tier.map(|t| t.label.as_str()).unwrap_or(key.as_str());
     let email_full = email
@@ -228,6 +255,38 @@ mod tests {
             .as_deref(),
             Some("2-5-team-carol@example.com")
         );
+        assert_eq!(
+            render_name(
+                &cfg,
+                LifecyclePhase::Normal,
+                Some("self_serve_business_prolite"),
+                Some("dave@example.com"),
+                "dave"
+            )
+            .as_deref(),
+            Some("0-3-team5x-dave@example.com")
+        );
+    }
+
+    #[test]
+    fn distinguishes_5x_team_1x_team_and_personal_pro_tiers() {
+        assert_eq!(
+            normalize_plan_key(Some("self_serve_business_prolite")),
+            "team5x"
+        );
+        assert_eq!(normalize_plan_key(Some("business_premium")), "team5x");
+        assert_eq!(normalize_plan_key(Some("team5x")), "team5x");
+        assert_eq!(normalize_plan_key(Some("5xteam")), "team5x");
+        assert_eq!(normalize_plan_key(Some("team")), "team");
+        assert_eq!(normalize_plan_key(Some("1xteam")), "team");
+        assert_eq!(
+            normalize_plan_key(Some("self_serve_business_usage_based")),
+            "team"
+        );
+        assert_eq!(normalize_plan_key(Some("prolite")), "pro100");
+        assert_eq!(normalize_plan_key(Some("pro100")), "pro100");
+        assert_eq!(normalize_plan_key(Some("chatgpt_pro")), "pro200");
+        assert_eq!(normalize_plan_key(Some("promax")), "pro500");
     }
 
     #[test]

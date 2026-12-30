@@ -81,14 +81,16 @@ function normalizeFilters(config: Config) {
     enabled: false, format: '{状态码}-{档位码}-{套餐}-{邮箱}', normalCode: '0', recoveringCode: '1', degradedCode: '2',
     tiers: {
       pro500: { code: '1', label: 'pro500' }, pro200: { code: '2', label: 'pro200' }, pro100: { code: '3', label: 'pro100' },
-      pro: { code: '2', label: 'pro' }, plus: { code: '4', label: 'plus' }, team: { code: '5', label: 'team' },
+      pro: { code: '2', label: 'pro' }, team5x: { code: '3', label: 'team5x' }, plus: { code: '4', label: 'plus' }, team: { code: '5', label: 'team' },
       go: { code: '6', label: 'go' }, free: { code: '9', label: 'free' }, unknown: { code: '0', label: 'unknown' },
     },
   }
+  config.naming.tiers.team5x ??= { code: '3', label: 'team5x' }
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
-    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
+    planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
   }
+  config.quotaEstimate.planQuota.team5x ??= 350
   config.quotaEstimate.useLimit ??= true
   config.quotaEstimate.countBy ??= 'verdict'
   config.quotaEstimate.todayUsageMode ??= 'real'
@@ -580,7 +582,17 @@ const recoveryNamingError = computed(() => {
   }
   return ''
 })
-const planQuotaKeys = ['plus', 'team', 'pro', 'pro100', 'pro200', 'pro500', 'go'] as const
+const planQuotaKeys = ['plus', 'team', 'team5x', 'pro', 'pro100', 'pro200', 'pro500', 'go'] as const
+const planQuotaLabels: Record<(typeof planQuotaKeys)[number], string> = {
+  plus: 'plus',
+  team: 'team (1x)',
+  team5x: 'team5x (5x)',
+  pro: 'pro',
+  pro100: 'pro100',
+  pro200: 'pro200',
+  pro500: 'pro500',
+  go: 'go',
+}
 function previewNaming(state: 'normal' | 'recovering' | 'degraded'): string {
   const n = cfg.value.naming
   if (!n) return ''
@@ -1277,7 +1289,7 @@ function save() {
         <div class="subhead">各套餐默认 7 天上限（USD）</div>
         <div class="quota-tier-grid">
           <div v-for="tier in planQuotaKeys" :key="tier" class="field">
-            <label class="field-label mono" :for="id(`pq-${tier}`)">{{ tier }}</label>
+            <label class="field-label mono" :for="id(`pq-${tier}`)">{{ planQuotaLabels[tier] }}</label>
             <input :id="id(`pq-${tier}`)" v-model.number="cfg.quotaEstimate.planQuota[tier]" class="control" type="number" min="1" max="1000000" step="1">
           </div>
         </div>

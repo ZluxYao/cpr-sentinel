@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
+import { normalizePlanTier } from '../plans'
 import type { Account, AccountHealthView, Config, Job, NormalConcurrencyResponse, TodayUsageBucket, TodayUsageMode, TodayUsageSummary } from '../types'
 
 const props = defineProps<{
@@ -159,29 +160,21 @@ function hideHoverTip() {
   hoverTip.value = null
 }
 
-const TIER_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'plus', 'team', 'go'] as const
+const TIER_ORDER = ['pro500', 'pro200', 'pro100', 'pro', 'team5x', 'plus', 'team', 'go'] as const
 const TIER_LABELS: Record<string, string> = {
   pro500: 'Pro 500',
   pro200: 'Pro 200',
   pro100: 'Pro 100',
   pro: 'Pro',
+  team5x: 'Team 5x',
   plus: 'Plus',
-  team: 'Team',
+  team: 'Team 1x',
   go: 'Go',
   free: 'Free',
 }
 
 function normalizeTier(planType: string | null | undefined): string {
-  const raw = (planType || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
-  if (!raw) return ''
-  if (raw.includes('500') || raw.includes('promax')) return 'pro500'
-  if (raw.includes('100') || raw.includes('prolite')) return 'pro100'
-  if (raw.includes('200') || raw === 'chatgptpro' || raw === 'pro' || raw.includes('pro')) return 'pro200'
-  if (raw.includes('plus')) return 'plus'
-  if (raw.includes('team') || raw.includes('business') || raw.includes('enterprise')) return 'team'
-  if (raw === 'go' || raw.includes('chatgptgo')) return 'go'
-  if (raw.includes('free') || raw === 'basic') return 'free'
-  return ''
+  return normalizePlanTier(planType)
 }
 
 function money(v: number): string {
@@ -239,7 +232,7 @@ const stats = computed(() => {
   const estimate = qe?.estimateFromUsage ?? true
   const warnDays = qe?.expiryWarnDays ?? 7
   const planQuota: Record<string, number> = qe?.planQuota ?? {
-    plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30,
+    plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30,
   }
 
   const paid = { total: 0, normal: 0, degraded: 0, recovering: 0, unknown: 0 }
@@ -353,7 +346,10 @@ const stats = computed(() => {
     // Quota estimate follows non-degraded accounts (normal, including recovering accounts with >=3 passes).
     const isDegraded = st === 'degraded'
     if (isDegraded) continue
-    let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
+    let cap = planQuota[tier]
+      ?? (tier.startsWith('pro') ? planQuota.pro ?? 0
+        : tier === 'team5x' ? (planQuota.team && planQuota.team <= 150 ? planQuota.team * 5 : 350)
+        : 0)
     const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : 0
     if (estimate && share >= 0.03 && a.usageCostUsd != null && a.usageCostUsd > 0) {
       cap = a.usageCostUsd / share

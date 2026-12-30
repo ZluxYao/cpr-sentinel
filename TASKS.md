@@ -62,7 +62,8 @@
 - [x] `v0.1.22`：修复 Antigravity（Gemini）账号保存设置无反应及同类弹窗保存隐患（允许空名称显示邮箱、按 `quotaSettingsSupported` 禁用不支持平台的限额输入、保留 `platformIcon` 与修复清空备注语义、统一 `trimInput` 防数字 `.trim()` 报错、弹窗报错固定至底部按钮上方）
 - [x] `v0.1.23`：修复生命周期迁移导入将非 CPR 账号误标为「正常使用中」，新增 `POST api/lifecycle/reconcile`（「一键整理」：自动归档不在 CPR 的账号、恢复现存号、合并重复档案且历史永不删除），并将生命周期页默认筛选改为「正常使用中」+ 三态快切标签
 - [x] `v0.1.24`：新增生命周期手动删除（`POST api/lifecycle/delete`，支持单删/批量删/弹窗删）与一键「清空并从 CPR 重建」（`POST api/lifecycle/reset`），并修复 `pro` vs `pro200` 导致的 `Pro 200 → Pro 200` 重复套餐演进阶段
+- [x] `v0.1.25`：修复 5x Team（`self_serve_business_prolite`）被误判为 `Pro 100` 与 `$1.1K` 预估额度，前后端统一正式拆分 **Team 5x**（默认 `$350`）与 **Team 1x**（默认 `$70`）两档（含徽章样式、并发统计、批量按等级改并发/限额、自动改名、企微日报与生命周期）
 
 ## 待办
 
-- [ ] 推送 `v0.1.24` 并在 CPR 宿主机更新后使用「清空并从 CPR 重建」重建纯 CPR 生命周期档案
+- [ ] 推送 `v0.1.25` 并在 CPR 宿主机更新后验证 `self_serve_business_prolite` 展示为 `Team 5x` 与 `$350` 预估基准

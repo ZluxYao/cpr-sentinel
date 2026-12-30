@@ -15,7 +15,7 @@ import LifecycleView from './components/LifecycleView.vue'
 import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
 import TimelineModal from './components/TimelineModal.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
-import { planDisplayName, planSortRank, planStyle, planTierClass } from './plans'
+import { normalizePlanTier, planDisplayName, planSortRank, planStyle, planTierClass } from './plans'
 import { normalGroups } from './schedules'
 import Settings from './components/Settings.vue'
 import TriggerDetails from './components/TriggerDetails.vue'
@@ -100,17 +100,7 @@ async function toggleRenew(a: Account) {
 }
 
 function normalizeTierKey(planType: string | null | undefined): string {
-  const raw = (planType || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
-  if (!raw) return ''
-  if (raw.includes('500') || raw.includes('promax')) return 'pro500'
-  if (raw.includes('200') || raw === 'chatgptpro') return 'pro200'
-  if (raw.includes('100') || raw === 'prolite') return 'pro100'
-  if (raw.includes('pro')) return 'pro'
-  if (raw.includes('plus')) return 'plus'
-  if (raw.includes('team') || raw.includes('business') || raw.includes('enterprise')) return 'team'
-  if (raw === 'go' || raw.includes('chatgptgo')) return 'go'
-  if (raw.includes('free') || raw === 'basic') return 'free'
-  return ''
+  return normalizePlanTier(planType)
 }
 
 function compactUsd(v: number): string {
@@ -122,11 +112,14 @@ function compactUsd(v: number): string {
 
 function accountQuotaInfo(a: Account) {
   const qe = config.value?.quotaEstimate
-  const planQuota = qe?.planQuota ?? { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 }
+  const planQuota = qe?.planQuota ?? { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 }
   const estimateFromUsage = qe?.estimateFromUsage ?? true
   const useLimit = qe?.useLimit ?? true
   const tier = normalizeTierKey(a.planType)
-  let cap = planQuota[tier] ?? (tier.startsWith('pro') ? planQuota.pro ?? 0 : 0)
+  let cap = planQuota[tier]
+    ?? (tier.startsWith('pro') ? planQuota.pro ?? 0
+      : tier === 'team5x' ? (planQuota.team && planQuota.team <= 150 ? planQuota.team * 5 : 350)
+      : 0)
   let source: 'plan' | 'estimate' = 'plan'
   const share = a.quota7dUsed != null ? Math.min(1, Math.max(0, a.quota7dUsed / 100)) : null
   const usedUsd = a.usageCostUsd ?? null
@@ -1177,7 +1170,7 @@ const limitsTargetRows = computed(() => {
   return filtered.value
 })
 const trimInput = (v: unknown) => String(v ?? '').trim()
-const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro', 'pro100', 'plus', 'team', 'go', 'free', 'unknown'] as const
+const TIER_LIMIT_ORDER = ['pro500', 'pro200', 'pro', 'pro100', 'team5x', 'plus', 'team', 'go', 'free', 'unknown'] as const
 const limitsTierBreakdown = computed(() => {
   const map = new Map<string, Account[]>()
   for (const a of limitsTargetRows.value) {
@@ -1583,7 +1576,7 @@ async function saveDefaultUsageMode(mode: TodayUsageMode) {
     enabled: true,
     expiryWarnDays: 7,
     estimateFromUsage: true,
-    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
+    planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
     ...(next.quotaEstimate ?? {}),
     todayUsageMode: mode,
   }
@@ -1622,7 +1615,7 @@ async function saveDaysConfig() {
   next.quotaEstimate = {
     enabled: true,
     estimateFromUsage: true,
-    planQuota: { plus: 70, team: 70, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
+    planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
     ...(next.quotaEstimate ?? {}),
     expiryWarnDays: exp,
   }

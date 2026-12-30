@@ -31,7 +31,8 @@ const PLAN_OPTIONS = [
   { value: 'free', label: 'Free' },
   { value: 'go', label: 'Go' },
   { value: 'plus', label: 'Plus' },
-  { value: 'team', label: 'Team' },
+  { value: 'team', label: 'Team 1x' },
+  { value: 'team5x', label: 'Team 5x' },
   { value: 'pro100', label: 'Pro 100' },
   { value: 'pro200', label: 'Pro 200' },
   { value: 'pro500', label: 'Pro 500' },
@@ -254,8 +255,9 @@ function planDotColor(plan: string): string {
   if (k === 'pro500' || k === 'promax') return '#d97706'
   if (k === 'pro200' || k === 'pro') return '#9333ea'
   if (k === 'pro100' || k === 'prolite') return '#4f46e5'
+  if (k === 'team5x' || k.includes('business_prolite') || k.includes('business_premium')) return '#059669'
   if (k === 'plus') return '#0284c7'
-  if (k === 'team') return '#0d9488'
+  if (k === 'team' || k.includes('business')) return '#0d9488'
   if (k === 'go') return '#10b981'
   return '#94a3b8'
 }

@@ -127,6 +127,7 @@ pub fn default_plan_quota() -> BTreeMap<String, f64> {
     [
         ("plus", 70.0),
         ("team", 70.0),
+        ("team5x", 350.0),
         ("pro", 1100.0),
         ("pro100", 550.0),
         ("pro200", 1100.0),
