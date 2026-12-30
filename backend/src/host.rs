@@ -2340,6 +2340,7 @@ fn audio_fault(e: &PluginFault) -> Option<AudioSignal> {
 pub struct ExecuteOverrides<'a> {
     pub model: Option<&'a str>,
     pub reasoning: Option<&'a str>,
+    pub prefer_buffered: bool,
 }
 
 pub async fn execute(
@@ -2426,11 +2427,11 @@ pub async fn execute(
                 .unwrap();
         let req_body = serde_json::to_vec(&body).unwrap();
         // CPR caps `host.model.execute_stream` at 16 open streams per callback
-        // (`MAX_MODEL_STREAMS_PER_CALL`), whereas `host.model.execute` buffers up to
-        // 1 MiB without consuming stream slots (scales up to 100+ concurrent probes).
-        let prefer_buffered = method != DetectionMethod::Fingerprint
-            || cfg.max_concurrency == 0
-            || cfg.max_concurrency > 16;
+        // (`MAX_MODEL_STREAMS_PER_CALL`). Waves with <= 16 concurrent probes
+        // keep streaming for live byte progress and partial-output salvage on
+        // timeout; waves > 16 switch to `host.model.execute` (buffered up to
+        // 1 MiB) so up to 100 probes run concurrently without stream exhaustion.
+        let prefer_buffered = overrides.prefer_buffered;
         let mut use_stream = !prefer_buffered;
         if prefer_buffered {
             progress.phase(&job.id, "waiting_response", json!({}));

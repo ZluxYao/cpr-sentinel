@@ -196,7 +196,7 @@ class Host:
             # A concurrent management call may finish before an earlier RPC.
             meta,data,body=self.call_replies[i] or self.receive()
             if meta['type']=='callback':
-                is_stream=meta['method']=='host.model.stream_read'
+                is_stream=meta['method'] in ('host.model.stream_read','host.model.execute')
                 persistent_delay=self.model_response_delay if is_stream else 0
                 delay=persistent_delay or (self.model_read_delay if is_stream else 0)
                 if is_stream and not persistent_delay:self.model_read_delay=0 if delay else self.model_read_delay
@@ -332,6 +332,16 @@ class Host:
             result,chunk=self.read_chunk(p['handle'],limit)
             return dict(result,trailers=None),chunk
         if method=='host.http.body_close':return {},b''
+        if method=='host.model.execute':
+            self.executions.append((p,json.loads(body)))
+            assert p['account_id'] in ['acct-test',*[a['id'] for a in self.additional_accounts]] and p['client_key_id']=='key-test'
+            assert p['model']==json.loads(body)['model']
+            if self.fail_model:raise SimulatedFault('401 authentication failure secret-do-not-display')
+            numbers=model_reply() if self.model_like else ','.join(str(i%355+1) for i in range(330))
+            value={'type':'response.completed','response':{'output':[{'content':[{'type':'output_text','text':numbers}]}]}}
+            event=raw({'wire':{'protocol':'openai','payload':{'kind':'json','event':None,'data':value}}})
+            event=b'GPE2'+struct.pack('>III',len(event),0,0)+event
+            return {'request_id':f'request-{len(self.executions)}','events':1},b'HME1'+struct.pack('>II',1,len(event))+event
         if method=='host.model.execute_stream':
             self.executions.append((p,json.loads(body)))
             assert p['account_id'] in ['acct-test',*[a['id'] for a in self.additional_accounts]] and p['client_key_id']=='key-test'
@@ -3329,7 +3339,7 @@ class Integration(unittest.TestCase):
         self.host.additional_accounts=[
             {'id':'acct-two','name':'second','provider':'openai','enabled':True,'status':'normal','groups':[]},
             {'id':'acct-three','name':'third','provider':'openai','enabled':True,'status':'normal','groups':[]}]
-        self.assertEqual(self.host.request('api/bootstrap')['config']['maxConcurrency'],4)
+        self.assertEqual(self.host.request('api/bootstrap')['config']['maxConcurrency'],0)
         self.config(lowConfidencePercent=0,degradedPercent=100,maxConcurrency=3)
         ids=self.host.request('api/submit',{'accountIds':['acct-test','acct-two','acct-three'],'requestId':'parallel-wave'})['submitted']
         # A three-second upstream read: serial chains would spend about nine
@@ -3383,6 +3393,30 @@ class Integration(unittest.TestCase):
             self.host.tick();reports=[self.host.request('api/report?id='+identity) for identity in submitted]
         self.assertTrue(all(r['status']=='completed' and len(r['rounds'])==1 for r in reports))
         self.assertEqual(len(self.host.executions),16)
+
+    def test_high_concurrency_wave_uses_buffered_execute_and_falls_back_on_capacity(self):
+        ids=['acct-test']+[f'acct-{i}' for i in range(1,20)]
+        self.host.additional_accounts=[{'id':i,'name':i,'provider':'openai','enabled':True,'status':'normal','groups':[]} for i in ids[1:]]
+        self.config(lowConfidencePercent=0,degradedPercent=100,maxConcurrency=0,probeJitterMaxMs=0)
+        submitted=self.host.request('api/submit',{'accountIds':ids,'requestId':'twenty-way-buffered'})['submitted']
+        self.assertEqual(len(submitted),20)
+        original=self.host.callback;buffered=[];streamed=[];fell_back=False
+        def callback(method,p,body):
+            nonlocal fell_back
+            if method=='host.model.execute':
+                buffered.append(p['account_id'])
+                if not fell_back and p['account_id']=='acct-test':
+                    fell_back=True
+                    raise SimulatedFault('model response requires streaming',code='capacity')
+            elif method=='host.model.execute_stream':
+                streamed.append(p['account_id'])
+            return original(method,p,body)
+        self.host.callback=callback
+        self.host.tick()
+        self.assertEqual(len(buffered),20)
+        self.assertEqual(streamed,['acct-test'])
+        reports=[self.host.request('api/report?id='+identity) for identity in submitted]
+        self.assertTrue(all(r['status']=='completed' and len(r['rounds'])==1 for r in reports))
 
     def test_parent_budget_times_out_cleanly_without_interrupting_job(self):
         self.config();identity=self.submit();self.host.model_read_delay=31

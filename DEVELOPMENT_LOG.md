@@ -1,5 +1,22 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.40`：智能自适应流式/缓冲执行切换，并修复 `main` 分支 CI 模拟宿主校验
+
+- **问题 / 根因**：
+  - 推送 `v0.1.39` 后，`v0.1.39` 标签发布构建（`Build plugin #85`）全部通过并成功发布 Release，但 `main` 分支构建（`Build plugin #86`）在 `scripts/verify_artifact.py` 步骤失败。
+  - 本地复现确认根因：`main` 构建设置了 `CPR_RELEASE_BUILD=0`，会额外运行 `verify_artifact.py` 用本地模拟宿主 `scripts/protocol_smoke.py` 跑一次端到端探测；`v0.1.39` 将 `default_max_concurrency()` 改为 `0` 后默认调用 `host.model.execute`，而 `protocol_smoke.py` 的模拟宿主此前仅实现了 `host.model.execute_stream`，直接抛出 `AssertionError: Unhandled host callback: host.model.execute`。
+  - 同时核对 CPR 3.70 宿主源码（[callback/dispatch.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-plugin/runtime/src/callback/dispatch.rs#L195) 与 [callback/model.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-plugin/runtime/src/callback/model.rs#L129-L438)）：真实宿主原生支持 `host.model.execute` 且权限与 `execute_stream` 一致，因此已发布的 `v0.1.39` 在真实 CPR 上可用；但单账号或小批量（≤16 账号）探测走流式更能保留实时字节进度与超时截断正文抢救。
+- **改动**：
+  - 后端 [manager.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/manager.rs) & [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)：改为按本波实际并发数自适应切换（`let prefer_buffered = limit > 16;` 通过 `ExecuteOverrides.prefer_buffered` 传入）——本波同时探测 `≤ 16` 个账号保持 `host.model.execute_stream`（实时字节进度 + 超时正文抢救），`> 16` 个账号并发自动切 `host.model.execute`（突破 16 路流句柄限制，最高 100 路全并发，超 1 MiB 自动回退流式）；
+  - 前端 [Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue)：更新「并行检测数」悬停说明以准确反映自适应流式/缓冲机制；
+  - 测试 [protocol_smoke.py](file:///Users/zlux/subPlugin/cpr-sentinel/scripts/protocol_smoke.py)：为模拟宿主补齐 `host.model.execute` 实现与延迟支持，修正默认并行数断言，并新增 `test_high_concurrency_wave_uses_buffered_execute_and_falls_back_on_capacity` 回归测试（20 账号全并发 + `capacity` 回退流式）；
+  - 版本与文档：升级至 `0.1.40`，新增 [v0.1.40.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.40.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 后端：`cargo fmt --check` 通过、`cargo test --locked --offline`（80/80 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo build --locked --offline` 通过；
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，684ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 端到端冒烟：`protocol_smoke.py` 4 项关键回归（含 20 路高并发缓冲执行与 `capacity` 回退流式）及 `verify_artifact.py` 模拟宿主单测路径全部通过；CI 版本一致性脚本检查通过。
+- **未验证项**：待推送后复核 GitHub Actions `main` + `v0.1.40` 双构建绿灯，并在真实 CPR 宿主机实测大批量并发探测。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.39`：突破 16 路并发流限制，支持「不限排队（0）」或自定义 `1–100` 并行检测数
 
 - **需求 / 问题**：用户反馈检测排队太慢，希望像此前 `sub2api` 插件一样可不排队或自由设置高并发数。

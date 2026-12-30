@@ -1989,6 +1989,7 @@ impl Manager {
         visited: &mut BTreeSet<String>,
     ) -> Result<(MutexGuard<'a, Self>, bool), PluginFault> {
         let limit = state.concurrency().min(ready.len());
+        let prefer_buffered = limit > 16;
         let reserve = state.effective_reserve(Self::finish_reserve(limit));
         let manager = MutexGuard::mutex(&state);
         let live = Arc::new(());
@@ -2020,7 +2021,7 @@ impl Manager {
                 }
                 visited.insert(id);
                 state.last_job_source = Some(state.jobs[i].0.source.clone());
-                match state.begin_probe(host, i, reserve).await {
+                match state.begin_probe(host, i, reserve, prefer_buffered).await {
                     Ok(Some(task)) => {
                         probes.spawn(task.run());
                     }
@@ -3420,6 +3421,7 @@ impl Manager {
         host: &HostClient,
         i: usize,
         reserve: std::time::Duration,
+        prefer_buffered: bool,
     ) -> Result<Option<ProbeTask>, PluginFault> {
         if self.progress.is_cancelled(&self.jobs[i].0.id) {
             self.jobs[i]
@@ -3559,6 +3561,7 @@ impl Manager {
             deadline: self.deadline.map(|d| d.checked_sub(reserve).unwrap_or(d)),
             target_window: desired,
             jitter_ms,
+            prefer_buffered,
             progress: self.progress.clone(),
         }))
     }
@@ -3891,6 +3894,7 @@ struct ProbeTask {
     deadline: Option<tokio::time::Instant>,
     target_window: std::time::Duration,
     jitter_ms: u64,
+    prefer_buffered: bool,
     progress: Arc<Progress>,
 }
 impl ProbeTask {
@@ -3915,6 +3919,7 @@ impl ProbeTask {
             host::ExecuteOverrides {
                 model: self.model_override.as_deref(),
                 reasoning: self.reasoning_override.as_deref(),
+                prefer_buffered: self.prefer_buffered,
             },
             self.deadline,
             self.target_window,

@@ -776,7 +776,7 @@ const requestNumbers: NumberField[] = [
     detail: '执行时会提前预留校验和保存时间；页面即时执行预算为 170 秒，后台维护预算为 180 秒，默认 120 秒请求可完整等待，更长请求仍受本次剩余预算约束。预算内收到的部分正文通过样本校验后可接纳；仅推理内容不能作为样本。' },
   { key: 'triggerCooldownMinutes', label: '检测冷却时间（分钟）', min: 0, max: 1440, step: 1, help: '被动检测与日志触发按账户共用，手动和定时不受限制。默认 30，设为 0 关闭冷却。' },
   { key: 'maxConcurrency', label: '并行检测数（0 = 不限排队）', min: 0, max: 100, step: 1, help: '0 表示不限排队（最多 100 路全并发，同 sub2），也可自定义 1–100；推荐设为 0 或 50–100。',
-    detail: '题库 / 音频 / top_p 及高并发检测自动走 CPR 缓冲执行接口（host.model.execute），不再受 16 路流句柄限制；设为 0 时所有待测账号一次性并发发出，彻底告别分批排队。' },
+    detail: '智能自适应：本波同时探测 ≤ 16 个账号时保持流式执行（保留实时字节进度与超时抢救）；> 16 个账号并发时自动切换 CPR 缓冲执行接口（host.model.execute），突破 16 路流句柄限制，最高 100 路一次性并发发出，彻底告别分批排队。' },
   { key: 'probeJitterMaxMs', label: '随机错峰延迟（毫秒）', min: 0, max: 30000, step: 100, help: '默认 1500ms（0–30000）；设为 0 关闭错峰延迟立刻全发，高并发时可留 300–1500ms 防同毫秒扎堆。' },
 ]
 const ruleNumbers: NumberField[] = [
