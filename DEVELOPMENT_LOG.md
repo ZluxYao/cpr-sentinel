@@ -1,5 +1,22 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.26`：Team（`team5x` / `team`）默认改名档位码统一为 `0`（`0-0-...`）+ 参数配置开放档位码可视化编辑
+
+- **需求**：用户希望 Team 账号（5x Team 与 1x Team）默认命名都是 `0-0-...`（即正常态状态码 `0` + 档位码 `0`）。
+- **改动**：
+  - 后端 `backend/src/naming.rs`、`backend/src/manager.rs`：
+    - `default_tiers()` 将 `team5x` 与 `team` 的默认 `{档位码}` 统一设为 `"0"`（`unknown` 调整为 `"8"` 避免撞码），正常态默认渲染 `0-0-team5x-<邮箱>` 与 `0-0-team-<邮箱>`；
+    - 新增 `NamingConfig::migrate_legacy_defaults()` 并在 `manager.rs` 加载配置时自动调用，对此前未开放编辑时的旧默认 `team: "5"` / `team5x: "3"`（或缺失）平滑迁移至 `"0"`；
+    - 更新 `renders_three_state_names` 并新增 `migrates_legacy_team_tier_codes_to_zero` 单元测试。
+  - 前端 `frontend/src/components/Settings.vue`：
+    - 同步默认 `naming.tiers`（`team5x`/`team` 为 `0`、`unknown` 为 `8`）；
+    - 在「参数配置 → 降智处理 → 三态自动改名」新增「各套餐档位码与名称映射」紧凑网格（支持直接修改所有套餐的 `{档位码}` 与 `{套餐}`），并在实时预览区增加 `Team 正常` 示例。
+  - 模板与版本：同步更新 `config.example.json`；递增补丁版本至 `0.1.26`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.26.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验 `plugin.json`/`package.json`/`config.example.json`/`Cargo.toml` 语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（74 项单元测试含 `migrates_legacy_team_tier_codes_to_zero` + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送构建并在 CPR 宿主机更新插件后，点击「一键改名」实测 Team 账号自动命名为 `0-0-team5x-...` / `0-0-team-...`。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.25`：修复 5x Team（`self_serve_business_prolite`）误判为 `Pro 100` 并正式拆分 `Team 5x` / `Team 1x`
 
 - **问题**：用户接入 5x Team 账号后，主表显示为 `Pro 100` 且 7 天预估额度落成 `$1.1K`；实际 Team 分为 **5x Team**（`self_serve_business_prolite`）与 **1x Team**（`team` / `self_serve_business_usage_based`）。

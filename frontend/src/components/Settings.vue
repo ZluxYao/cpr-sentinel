@@ -80,12 +80,22 @@ function normalizeFilters(config: Config) {
   config.naming ??= {
     enabled: false, format: '{状态码}-{档位码}-{套餐}-{邮箱}', normalCode: '0', recoveringCode: '1', degradedCode: '2',
     tiers: {
+      team5x: { code: '0', label: 'team5x' }, team: { code: '0', label: 'team' },
       pro500: { code: '1', label: 'pro500' }, pro200: { code: '2', label: 'pro200' }, pro100: { code: '3', label: 'pro100' },
-      pro: { code: '2', label: 'pro' }, team5x: { code: '3', label: 'team5x' }, plus: { code: '4', label: 'plus' }, team: { code: '5', label: 'team' },
-      go: { code: '6', label: 'go' }, free: { code: '9', label: 'free' }, unknown: { code: '0', label: 'unknown' },
+      pro: { code: '2', label: 'pro' }, plus: { code: '4', label: 'plus' },
+      go: { code: '6', label: 'go' }, free: { code: '9', label: 'free' }, unknown: { code: '8', label: 'unknown' },
     },
   }
-  config.naming.tiers.team5x ??= { code: '3', label: 'team5x' }
+  config.naming.tiers.team5x ??= { code: '0', label: 'team5x' }
+  config.naming.tiers.team ??= { code: '0', label: 'team' }
+  config.naming.tiers.pro500 ??= { code: '1', label: 'pro500' }
+  config.naming.tiers.pro200 ??= { code: '2', label: 'pro200' }
+  config.naming.tiers.pro100 ??= { code: '3', label: 'pro100' }
+  config.naming.tiers.pro ??= { code: '2', label: 'pro' }
+  config.naming.tiers.plus ??= { code: '4', label: 'plus' }
+  config.naming.tiers.go ??= { code: '6', label: 'go' }
+  config.naming.tiers.free ??= { code: '9', label: 'free' }
+  config.naming.tiers.unknown ??= { code: '8', label: 'unknown' }
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
@@ -593,12 +603,25 @@ const planQuotaLabels: Record<(typeof planQuotaKeys)[number], string> = {
   pro500: 'pro500',
   go: 'go',
 }
-function previewNaming(state: 'normal' | 'recovering' | 'degraded'): string {
+const namingTierKeys = ['team5x', 'team', 'pro500', 'pro200', 'pro100', 'pro', 'plus', 'go', 'free', 'unknown'] as const
+const namingTierNames: Record<(typeof namingTierKeys)[number], string> = {
+  team5x: 'Team 5x',
+  team: 'Team 1x',
+  pro500: 'Pro 500',
+  pro200: 'Pro 200',
+  pro100: 'Pro 100',
+  pro: 'Pro',
+  plus: 'Plus',
+  go: 'Go',
+  free: 'Free',
+  unknown: '未知',
+}
+function previewNaming(state: 'normal' | 'recovering' | 'degraded', tierKey: 'team5x' | 'plus' = 'plus'): string {
   const n = cfg.value.naming
   if (!n) return ''
   const code = state === 'normal' ? n.normalCode : state === 'recovering' ? n.recoveringCode : n.degradedCode
   const label = state === 'normal' ? '正常' : state === 'recovering' ? '观察' : '降智'
-  const tier = n.tiers.plus ?? { code: '4', label: 'plus' }
+  const tier = n.tiers[tierKey] ?? (tierKey === 'team5x' ? { code: '0', label: 'team5x' } : { code: '4', label: 'plus' })
   return (n.format || '')
     .replaceAll('{状态码}', code.trim())
     .replaceAll('{通道码}', code.trim())
@@ -1417,10 +1440,19 @@ function save() {
             <div class="field"><label class="field-label" :for="id('code-r')">观察状态码</label><ZInput :id="id('code-r')" v-model="cfg.naming.recoveringCode" placeholder="1" /></div>
             <div class="field"><label class="field-label" :for="id('code-d')">降智状态码</label><ZInput :id="id('code-d')" v-model="cfg.naming.degradedCode" placeholder="2" /></div>
           </div>
+          <div class="subhead">各套餐档位码与名称映射</div>
+          <div class="naming-tier-grid">
+            <div v-for="tk in namingTierKeys" :key="tk" class="naming-tier-item">
+              <span class="naming-tier-name">{{ namingTierNames[tk] }}</span>
+              <input v-if="cfg.naming.tiers[tk]" v-model="cfg.naming.tiers[tk]!.code" class="control mono nt-code" maxlength="16" :aria-label="`${namingTierNames[tk]} 档位码`" placeholder="码">
+              <input v-if="cfg.naming.tiers[tk]" v-model="cfg.naming.tiers[tk]!.label" class="control mono nt-label" maxlength="32" :aria-label="`${namingTierNames[tk]} 套餐名`" placeholder="套餐名">
+            </div>
+          </div>
           <div class="naming-preview mono">
-            <span>正常：<b>{{ previewNaming('normal') }}</b></span>
-            <span>观察：<b>{{ previewNaming('recovering') }}</b></span>
-            <span>降智：<b>{{ previewNaming('degraded') }}</b></span>
+            <span>Team 正常：<b>{{ previewNaming('normal', 'team5x') }}</b></span>
+            <span>Plus 正常：<b>{{ previewNaming('normal', 'plus') }}</b></span>
+            <span>观察：<b>{{ previewNaming('recovering', 'plus') }}</b></span>
+            <span>降智：<b>{{ previewNaming('degraded', 'plus') }}</b></span>
           </div>
         </div>
       </div>
@@ -2022,6 +2054,11 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .timeline-box .subhead { margin-top: 0; }
 .quota-box { margin-top: 20px; margin-bottom: 0; }
 .quota-tier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.naming-tier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 8px 10px; }
+.naming-tier-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--separator); }
+.naming-tier-name { font-size: 12px; font-weight: 500; color: var(--label-2); min-width: 52px; flex-shrink: 0; }
+.naming-tier-item .nt-code { width: 42px; min-height: 28px; padding: 3px 6px; text-align: center; font-size: 12px; }
+.naming-tier-item .nt-label { flex: 1; min-width: 0; min-height: 28px; padding: 3px 7px; font-size: 12px; }
 .naming-preview { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--label-2); padding-top: 4px; }
 .naming-preview b { color: var(--label); font-weight: 600; }
 .probe-list { display: flex; flex-direction: column; gap: 12px; }

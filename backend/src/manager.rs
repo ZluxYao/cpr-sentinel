@@ -323,6 +323,7 @@ impl Manager {
                 serde_json::from_value(r.value).map_err(|_| fault("插件状态格式错误"))?;
             self.control.config.migrate_passive(had_settings);
             self.control.config.quota_estimate.migrate_legacy_defaults();
+            self.control.config.naming.migrate_legacy_defaults();
             self.version = Some(r.version);
         } else {
             self.control = Control::default();

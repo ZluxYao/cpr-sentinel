@@ -59,11 +59,15 @@
           "label": "pro500"
         },
         "team": {
-          "code": "5",
+          "code": "0",
           "label": "team"
         },
-        "unknown": {
+        "team5x": {
           "code": "0",
+          "label": "team5x"
+        },
+        "unknown": {
+          "code": "8",
           "label": "unknown"
         }
       }
@@ -137,7 +141,8 @@
         "pro100": 550,
         "pro200": 1100,
         "pro500": 2800,
-        "team": 1000
+        "team": 70,
+        "team5x": 350
       },
       "useLimit": true
     },

@@ -24,16 +24,16 @@ pub struct NamingConfig {
 
 pub fn default_tiers() -> BTreeMap<String, NamingTier> {
     [
+        ("team5x", "0", "team5x"),
+        ("team", "0", "team"),
         ("pro500", "1", "pro500"),
         ("pro200", "2", "pro200"),
         ("pro100", "3", "pro100"),
         ("pro", "2", "pro"),
-        ("team5x", "3", "team5x"),
         ("plus", "4", "plus"),
-        ("team", "5", "team"),
         ("go", "6", "go"),
         ("free", "9", "free"),
-        ("unknown", "0", "unknown"),
+        ("unknown", "8", "unknown"),
     ]
     .into_iter()
     .map(|(k, code, label)| {
@@ -62,6 +62,54 @@ impl Default for NamingConfig {
 }
 
 impl NamingConfig {
+    /// 平滑迁移旧版未开放编辑时的默认 Team 档位码至 `0`（正常态即 `0-0-team5x-...` / `0-0-team-...`）。
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        let mut changed = false;
+        let team_is_legacy = self
+            .tiers
+            .get("team")
+            .is_some_and(|t| t.code == "5" && t.label == "team");
+        let team5x_missing = !self.tiers.contains_key("team5x");
+        let team5x_is_v25_default = self
+            .tiers
+            .get("team5x")
+            .is_some_and(|t| t.code == "3" && t.label == "team5x");
+
+        if team5x_missing || (team5x_is_v25_default && team_is_legacy) {
+            self.tiers.insert(
+                "team5x".into(),
+                NamingTier {
+                    code: "0".into(),
+                    label: "team5x".into(),
+                },
+            );
+            changed = true;
+            if team_is_legacy {
+                self.tiers.insert(
+                    "team".into(),
+                    NamingTier {
+                        code: "0".into(),
+                        label: "team".into(),
+                    },
+                );
+            }
+            if self
+                .tiers
+                .get("unknown")
+                .is_some_and(|t| t.code == "0" && t.label == "unknown")
+            {
+                self.tiers.insert(
+                    "unknown".into(),
+                    NamingTier {
+                        code: "8".into(),
+                        label: "unknown".into(),
+                    },
+                );
+            }
+        }
+        changed
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let fmt = self.format.trim();
         if self.enabled && fmt.is_empty() {
@@ -187,7 +235,10 @@ pub fn render_name(
             }
         })
         .or_else(|| cfg.tiers.get("unknown"));
-    let tier_code = tier.map(|t| t.code.as_str()).unwrap_or("0");
+    let tier_code = tier.map(|t| t.code.as_str()).unwrap_or(match key.as_str() {
+        "team5x" | "team" => "0",
+        _ => "8",
+    });
     let tier_label = tier.map(|t| t.label.as_str()).unwrap_or(key.as_str());
     let email_full = email
         .map(str::trim)
@@ -253,7 +304,18 @@ mod tests {
                 "carol"
             )
             .as_deref(),
-            Some("2-5-team-carol@example.com")
+            Some("2-0-team-carol@example.com")
+        );
+        assert_eq!(
+            render_name(
+                &cfg,
+                LifecyclePhase::Normal,
+                Some("team"),
+                Some("carol@example.com"),
+                "carol"
+            )
+            .as_deref(),
+            Some("0-0-team-carol@example.com")
         );
         assert_eq!(
             render_name(
@@ -264,8 +326,33 @@ mod tests {
                 "dave"
             )
             .as_deref(),
-            Some("0-3-team5x-dave@example.com")
+            Some("0-0-team5x-dave@example.com")
         );
+    }
+
+    #[test]
+    fn migrates_legacy_team_tier_codes_to_zero() {
+        let mut legacy = NamingConfig::default();
+        legacy.tiers.remove("team5x");
+        legacy.tiers.insert(
+            "team".into(),
+            NamingTier {
+                code: "5".into(),
+                label: "team".into(),
+            },
+        );
+        legacy.tiers.insert(
+            "unknown".into(),
+            NamingTier {
+                code: "0".into(),
+                label: "unknown".into(),
+            },
+        );
+        assert!(legacy.migrate_legacy_defaults());
+        assert_eq!(legacy.tiers["team"].code, "0");
+        assert_eq!(legacy.tiers["team5x"].code, "0");
+        assert_eq!(legacy.tiers["unknown"].code, "8");
+        assert!(!legacy.migrate_legacy_defaults());
     }
 
     #[test]
