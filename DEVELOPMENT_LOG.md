@@ -1,5 +1,16 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.32`：7d 配额重置时间改为「剩余几天几小时」倒计时显示
+
+- **需求**：用户希望主表 `7d` 配额条右侧不再显示 `01-06 11:28` 绝对日期，而是统一按剩余时间倒计时显示「还有几天」（如 `6天19h` / `3天`）。
+- **改动**：
+  - 前端 `frontend/src/App.vue`：`formatResetShort` 在剩余时长 `>= 24h` 时改为返回 `${days}天${remH}h`（整天返回 `${days}天`），悬停 `title` 保留精确重置时间。
+  - 版本与文档：递增补丁版本至 `0.1.32`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.32.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，588ms）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法均一致为 `0.1.32`；
+  - 后端：仅递增 `Cargo.toml`/`Cargo.lock` 版本号，无 Rust 逻辑变更。
+- **未验证项 / 限制**：待推送发版并在 CPR 宿主升级后确认 `7d` 行倒计时显示效果。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.31`：主页面全量展示所有账户权重（高优青绿胶囊高亮 + 点击直改）
 
 - **需求**：用户希望在主页面明确看到每个账户的调度权重（此前 `v0.1.30` 隐藏了默认权重 `1`，仅非 `1` 账号显示，且点击会误跳并发/限额弹窗）。

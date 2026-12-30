@@ -221,8 +221,9 @@ function formatResetShort(iso: string | null | undefined, now: number): string {
   const hours = Math.floor(mins / 60)
   const remM = mins % 60
   if (hours < 24) return remM ? `${hours}h${remM}m` : `${hours}h`
-  const d = new Date(ts)
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const days = Math.floor(hours / 24)
+  const remH = hours % 24
+  return remH ? `${days}天${remH}h` : `${days}天`
 }
 
 function applyStripFilter(payload: { plan?: string; result?: string }) {
