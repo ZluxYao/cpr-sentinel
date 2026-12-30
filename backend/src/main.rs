@@ -101,6 +101,8 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/move-degraded"),
         ("POST", "api/naming/apply"),
         ("POST", "api/weights/apply"),
+        ("GET", "api/siwc/status"),
+        ("POST", "api/siwc/action"),
         ("POST", "api/subscriptions/sync"),
         ("POST", "api/wecom/preview"),
         ("POST", "api/wecom/test"),
@@ -664,6 +666,225 @@ async fn handle(
             "deletedIds": deleted_ids,
             "deletedCount": deleted_ids.len(),
         }));
+    }
+    if route == ("GET", "api/siwc/status") {
+        let enabled_by_config = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.siwc_integration
+        };
+        let detected = match host::discover_siwc_extension(h).await {
+            Ok(opt) => opt,
+            Err(err) => {
+                return Ok(json!({
+                    "detected": false,
+                    "enabledByConfig": enabled_by_config,
+                    "active": false,
+                    "pluginName": Value::Null,
+                    "version": Value::Null,
+                    "hasCustomEncryptionKey": true,
+                    "hasUpstreamBinding": true,
+                    "summary": Value::Null,
+                    "slots": {},
+                    "error": err.message,
+                }));
+            }
+        };
+        let Some(target) = detected else {
+            return Ok(json!({
+                "detected": false,
+                "enabledByConfig": enabled_by_config,
+                "active": false,
+                "pluginName": Value::Null,
+                "version": Value::Null,
+                "hasCustomEncryptionKey": true,
+                "hasUpstreamBinding": true,
+                "summary": Value::Null,
+                "slots": {},
+            }));
+        };
+        match host::call_siwc_extension(h, "GET", "api/bootstrap", None).await {
+            Ok((live_target, boot)) => {
+                let mut slots = serde_json::Map::new();
+                if let Some(items) = boot["items"].as_array() {
+                    for row in items {
+                        if !row["siwc"].is_null()
+                            && let Some(acct_id) = row["account"]["id"].as_str()
+                        {
+                            slots.insert(acct_id.to_owned(), row["siwc"].clone());
+                        }
+                    }
+                }
+                let version = boot["version"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or(live_target.version_hint);
+                return Ok(json!({
+                    "detected": true,
+                    "enabledByConfig": enabled_by_config,
+                    "active": enabled_by_config,
+                    "pluginName": live_target.name,
+                    "version": version,
+                    "hasCustomEncryptionKey": boot["hasCustomEncryptionKey"].as_bool().unwrap_or(true),
+                    "hasUpstreamBinding": boot["hasUpstreamBinding"].as_bool().unwrap_or(true),
+                    "summary": boot["summary"],
+                    "slots": Value::Object(slots),
+                }));
+            }
+            Err(err) => {
+                return Ok(json!({
+                    "detected": true,
+                    "enabledByConfig": enabled_by_config,
+                    "active": false,
+                    "pluginName": target.name,
+                    "version": target.version_hint,
+                    "hasCustomEncryptionKey": true,
+                    "hasUpstreamBinding": true,
+                    "summary": Value::Null,
+                    "slots": {},
+                    "error": err.message,
+                }));
+            }
+        }
+    }
+    if route == ("POST", "api/siwc/action") {
+        let enabled_by_config = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.siwc_integration
+        };
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let action = body["action"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| host::fault("缺少 SIWC 操作类型 action"))?;
+        if action != "sync" && !enabled_by_config {
+            return Err(host::fault(
+                "SIWC 双授权联动尚未开启，请先前往「参数配置 → SIWC 联动」打开开关并保存",
+            ));
+        }
+        match action {
+            "begin" => {
+                let payload = json!({
+                    "accountId": body["accountId"],
+                    "agentName": body["agentName"],
+                    "forceNew": body["forceNew"].as_bool().unwrap_or(false),
+                });
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/begin", Some(payload)).await?;
+                return Ok(res);
+            }
+            "complete" => {
+                let auto_verify = body["autoVerify"].as_bool().unwrap_or(false);
+                let auto_enable = body["autoEnable"].as_bool().unwrap_or(false);
+                let payload = json!({
+                    "sessionId": body["sessionId"],
+                    "callbackUrl": body["callbackUrl"],
+                });
+                let (_, complete_res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/complete", Some(payload))
+                        .await?;
+                let mut latest_slot = complete_res["slot"].clone();
+                let mut verify_result = Value::Null;
+                let mut verify_error: Option<String> = None;
+                let mut toggle_result = Value::Null;
+                let mut toggle_error: Option<String> = None;
+                if auto_verify
+                    && let Some(acct_id) = latest_slot["accountId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                {
+                    match host::call_siwc_extension(
+                        h,
+                        "POST",
+                        "api/siwc/verify",
+                        Some(json!({ "accountId": acct_id })),
+                    )
+                    .await
+                    {
+                        Ok((_, vres)) => {
+                            if !vres["result"]["slot"].is_null() {
+                                latest_slot = vres["result"]["slot"].clone();
+                            }
+                            verify_result = vres["result"].clone();
+                            if auto_enable
+                                && vres["result"]["eligibility"].as_str() == Some("verified")
+                            {
+                                match host::call_siwc_extension(
+                                    h,
+                                    "POST",
+                                    "api/siwc/toggle",
+                                    Some(json!({ "accountId": acct_id, "enabled": true })),
+                                )
+                                .await
+                                {
+                                    Ok((_, tres)) => {
+                                        if !tres["slot"].is_null() {
+                                            latest_slot = tres["slot"].clone();
+                                        }
+                                        toggle_result = tres;
+                                    }
+                                    Err(err) => toggle_error = Some(err.message),
+                                }
+                            }
+                        }
+                        Err(err) => verify_error = Some(err.message),
+                    }
+                }
+                return Ok(json!({
+                    "ok": true,
+                    "slot": latest_slot,
+                    "verifyResult": verify_result,
+                    "verifyError": verify_error,
+                    "toggleResult": toggle_result,
+                    "toggleError": toggle_error,
+                }));
+            }
+            "verify" => {
+                let payload = json!({
+                    "accountId": body["accountId"],
+                    "model": body["model"],
+                });
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/verify", Some(payload)).await?;
+                return Ok(res);
+            }
+            "toggle" => {
+                let payload = json!({
+                    "accountId": body["accountId"],
+                    "enabled": body["enabled"],
+                    "force": body["force"].as_bool().unwrap_or(false),
+                });
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/toggle", Some(payload)).await?;
+                return Ok(res);
+            }
+            "refresh" => {
+                let payload = json!({ "accountId": body["accountId"] });
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/refresh", Some(payload)).await?;
+                return Ok(res);
+            }
+            "unbind" => {
+                let payload = json!({ "accountId": body["accountId"] });
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/siwc/unbind", Some(payload)).await?;
+                return Ok(res);
+            }
+            "sync" => {
+                let (_, res) =
+                    host::call_siwc_extension(h, "POST", "api/adapter/sync", Some(json!({})))
+                        .await?;
+                return Ok(res);
+            }
+            _ => return Err(host::fault(format!("未知的 SIWC 操作类型：{action}"))),
+        }
     }
     if route == ("POST", "api/weights/apply") {
         let body: Value = if call.payload.is_empty() {
@@ -1952,6 +2173,8 @@ mod tests {
             ("POST", "api/accounts/update"),
             ("POST", "api/accounts/delete"),
             ("POST", "api/weights/apply"),
+            ("GET", "api/siwc/status"),
+            ("POST", "api/siwc/action"),
             ("POST", "api/move-normal"),
             ("POST", "api/move-degraded"),
             ("POST", "api/move-original"),

@@ -163,6 +163,159 @@ pub async fn admin(
     }
     Ok(v["data"].clone())
 }
+
+#[derive(Clone, Debug)]
+pub struct SiwcExtensionTarget {
+    pub instance_id: String,
+    pub artifact_sha256: String,
+    pub revision: u64,
+    pub name: String,
+    pub version_hint: Option<String>,
+}
+
+/// 通过 CPR 官方 `/api/admin/plugins/extensions` 发现已运行的 `personal.cpr-siwc` 扩展实例
+pub async fn discover_siwc_extension(
+    host: &HostClient,
+) -> Result<Option<SiwcExtensionTarget>, PluginFault> {
+    let views = admin(host, "GET", "/api/admin/plugins/extensions", None).await?;
+    let Some(list) = views.as_array() else {
+        return Ok(None);
+    };
+    for view in list {
+        let has_page = view["pages"]
+            .as_array()
+            .is_some_and(|pages| pages.iter().any(|p| p["id"].as_str() == Some("cpr-siwc")));
+        let routes = view["routes"].as_array();
+        let has_begin = routes.is_some_and(|rs| {
+            rs.iter()
+                .any(|r| r["path"].as_str() == Some("api/siwc/begin"))
+        });
+        let has_toggle = routes.is_some_and(|rs| {
+            rs.iter()
+                .any(|r| r["path"].as_str() == Some("api/siwc/toggle"))
+        });
+        if !(has_page && has_begin && has_toggle) {
+            continue;
+        }
+        let target = &view["target"];
+        let instance_id = target["instanceId"].as_str().unwrap_or_default().to_owned();
+        let artifact_sha256 = target["artifactSha256"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let Some(revision) = target["revision"].as_u64() else {
+            continue;
+        };
+        if instance_id.is_empty() || artifact_sha256.is_empty() {
+            continue;
+        }
+        let version_hint = view["pages"]
+            .as_array()
+            .and_then(|pages| pages.iter().find(|p| p["id"].as_str() == Some("cpr-siwc")))
+            .and_then(|p| p["description"].as_str())
+            .map(|s| s.trim().trim_start_matches('v').to_owned())
+            .filter(|s| !s.is_empty());
+        return Ok(Some(SiwcExtensionTarget {
+            instance_id,
+            artifact_sha256,
+            revision,
+            name: view["name"]
+                .as_str()
+                .unwrap_or("CPR SIWC 双授权")
+                .to_owned(),
+            version_hint,
+        }));
+    }
+    Ok(None)
+}
+
+/// 将 SIWC 管理操作透明转发至已运行的 `cpr-siwc` 插件实例（如遇实例热重载导致 revision 变化或短暂切换则自动重试）
+pub async fn call_siwc_extension(
+    host: &HostClient,
+    method: &str,
+    route_path: &str,
+    data: Option<Value>,
+) -> Result<(SiwcExtensionTarget, Value), PluginFault> {
+    let clean_path = route_path.trim_start_matches('/');
+    for attempt in 0..3 {
+        let Some(target) = discover_siwc_extension(host).await? else {
+            if attempt > 0 && attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                continue;
+            }
+            return Err(fault(
+                "未检测到正在运行的 CPR SIWC 双授权插件（personal.cpr-siwc），请先在 CPR 插件管理安装并启用",
+            ));
+        };
+        let uri = format!(
+            "/api/admin/plugins/extensions/{}/{}/{}/api/{clean_path}",
+            target.instance_id, target.artifact_sha256, target.revision
+        );
+        let body = data
+            .as_ref()
+            .map(|v| HttpBody::from_bytes(serde_json::to_vec(v).unwrap()))
+            .unwrap_or_else(HttpBody::empty);
+        let headers = if data.is_some() {
+            vec![MiddlewareHeader {
+                name: "content-type".into(),
+                value: b"application/json".to_vec(),
+            }]
+        } else {
+            vec![]
+        };
+        let mut r = host
+            .dispatch_http(DispatchRequest {
+                settings: Value::Null,
+                method: method.into(),
+                uri,
+                version: Version::Http11,
+                headers,
+                timeout_ms: Some(30_000),
+                body,
+            })
+            .await?;
+        // 切换 SIWC 开关后 cpr-siwc 会递增 revision 重载，若撞上瞬间过渡期等待 450ms 重查 target 再试
+        if attempt < 2 && matches!(r.status, 404 | 409 | 503) {
+            let _ = r.body.close().await;
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            continue;
+        }
+        let mut bytes = Vec::new();
+        while let Some(frame) = r.body.read().await? {
+            if let HttpFrame::Data(c) = frame {
+                if bytes.len() + c.len() > 4 * 1024 * 1024 {
+                    let _ = r.body.close().await;
+                    return Err(fault("SIWC 插件响应过大"));
+                }
+                bytes.extend_from_slice(&c);
+            }
+        }
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+        let err_msg = parsed
+            .as_ref()
+            .and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .or_else(|| v["error"]["message"].as_str())
+                    .or_else(|| v["message"].as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !(200..300).contains(&r.status) {
+            return Err(fault(match err_msg {
+                Some(m) => m,
+                None => format!("调用 SIWC 插件失败（HTTP {}）", r.status),
+            }));
+        }
+        let v = parsed.ok_or_else(|| fault("SIWC 插件返回了非 JSON 响应"))?;
+        if let Some(err) = v["error"].as_str().filter(|s| !s.trim().is_empty()) {
+            return Err(fault(err.to_owned()));
+        }
+        return Ok((target, v));
+    }
+    Err(fault("调用 SIWC 插件失败，请稍后重试"))
+}
 pub async fn refresh_account_token(
     host: &HostClient,
     account_id: &str,

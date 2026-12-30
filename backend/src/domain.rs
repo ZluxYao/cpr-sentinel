@@ -194,6 +194,9 @@ pub struct Config {
     /// User-editable quick-pick billing region / recharge source presets.
     #[serde(default = "default_region_presets")]
     pub region_presets: Vec<String>,
+    /// Opt-in integration with the standalone `personal.cpr-siwc` plugin (Option A: off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub siwc_integration: bool,
 }
 
 pub fn default_region_presets() -> Vec<String> {
@@ -608,6 +611,7 @@ impl Default for Config {
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
             wecom: crate::wecom::WeComConfig::default(),
             region_presets: default_region_presets(),
+            siwc_integration: false,
         }
     }
 }

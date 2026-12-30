@@ -541,6 +541,27 @@
 .plan-renew-toggle.is-unset { color: var(--label-3); background: var(--fill-1); border-color: var(--separator); font-weight: 500; }
 .plan-renew-toggle.is-unset .renew-dot { background: var(--label-disabled); }
 .plan-renew-toggle.is-unset:hover { background: var(--fill-2); color: var(--label-2); }
+.siwc-plan-badge {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap;
+  cursor: pointer; border: 1px solid var(--separator); background: var(--fill-1); color: var(--label-2);
+  transition: background-color var(--dur-hover) var(--ease-out), border-color var(--dur-hover) var(--ease-out);
+}
+.siwc-plan-badge.is-active {
+  color: var(--teal-text); background: color-mix(in srgb, var(--teal-text) 14%, transparent);
+  border-color: color-mix(in srgb, var(--teal-text) 34%, transparent);
+}
+.siwc-plan-badge.is-active:hover { background: color-mix(in srgb, var(--teal-text) 22%, transparent); }
+.siwc-plan-badge.is-standby {
+  color: var(--label-2); background: var(--surface-fill); border-color: var(--separator-strong);
+}
+.siwc-plan-badge.is-standby:hover { background: var(--fill-2); color: var(--label); }
+.siwc-plan-badge.is-pending {
+  color: var(--orange-text); background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.30);
+}
+.siwc-plan-badge.is-ineligible {
+  color: var(--red-text); background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.30);
+}
 .quota-bars { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--label-2); }
 .q-row { display: flex; align-items: center; gap: 5px; }
 .q-row > span:first-child { width: 16px; flex-shrink: 0; }

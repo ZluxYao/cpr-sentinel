@@ -345,7 +345,7 @@ export interface Config {
   triggerPaused?: boolean;
   passive?: { enabled: boolean; plans: string[]; groups: string[]; rules: PassiveRule[] };
   requestModel: string; probeModel?: string; probeCases?: ProbeCase[]; timeline?: TimelineConfig;
-  recovery?: RecoveryConfig; naming?: NamingConfig; weights?: WeightConfig; quotaEstimate?: QuotaEstimateConfig; wecom?: WeComConfig; regionPresets?: string[];
+  recovery?: RecoveryConfig; naming?: NamingConfig; weights?: WeightConfig; quotaEstimate?: QuotaEstimateConfig; wecom?: WeComConfig; regionPresets?: string[]; siwcIntegration?: boolean;
   keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
   degradedModels: string[]; detectionMethod: DetectionMethod; detectionMethods?: DetectionMethod[]; confirmationMethod?: DetectionMethod | null; degradeRule: 'degraded_model' | 'target_mismatch'; normalGroupId: string; normalGroupIds?: string[]; aliases: Record<string, string>; lowConfidencePercent: number; degradedPercent: number; confirmationRounds: number;
   triggerErrorCodes: TriggerCode[]; triggerCooldownMinutes: number; triggerPlans: string[]; triggerGroups: string[]; pendingGroupId: string; moveBeforeDetection: boolean; autoRestore: boolean; restoreOriginal?: boolean; reviewTestGroup?: boolean;
@@ -456,5 +456,50 @@ export interface TriggerSource { code: TriggerCode; requestId: string | null; me
 export interface ErrorTrigger { passive?: boolean; enabled: boolean; codes: TriggerCode[]; since: number | null; checkedAt: number | null; error: string | null; matchedAt: number | null; matchedAccount: string | null; matchedCode: TriggerCode | null; matchedTotal: number }
 export interface MethodResult { method: DetectionMethod; verdict: string; confirmation: boolean; message: string }
 export interface Report { originalGroupIds?: string[]; methodResults?: MethodResult[]; plan?: {id:string;name:string;autoRestore?:boolean}; trigger?: TriggerSource; source?: string; createdAt?: number; finishedAt?: number | null; roundAttempts?: number; progress?: Progress; id: string; accountId: string; accountName: string; status: string; verdict: string; message: string; config: Config; bankHash: string | null; bankCommit: string | null; engineCommit: string; disableState: string; disableError: string | null; groupState: string; triggerGroupVerified?: boolean; groupError: string | null; attempts: { requestId: string | null; at: number; error: string | null; diagnostics?: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; kind: string; elapsedMs: number; receivedBytes: number; outputBytes?: number; reasoningBytes?: number; partial?: boolean; budgetMs: number | null; failure?: ProbeFailure } | null }[]; rounds: { audio?: AudioSignal; method?: DetectionMethod; topP?: number; probeResults?: ProbeCaseResult[]; confirmation?: boolean; number: number; verdict: string; finishedAt: number; score: null | { prediction: string; probability: number | null; decision?: string; rankingScore?: number | null; usedOutputs?: number; reason?: string; results: { model: string; label: string; family: string; probability: number | null; score?: number }[]; families: { family: string; display_name: string; probability: number }[] } }[] }
+export type SiwcEligibility = 'unverified' | 'verified' | 'ineligible'
+export interface SiwcSlotView {
+  accountId: string
+  bound: boolean
+  enabled: boolean
+  eligibility: SiwcEligibility
+  eligibilityError?: string | null
+  checkedAtMs?: number | null
+  agentName: string
+  clientIdPrefix: string
+  subjectPrefix: string
+  email?: string | null
+  expiresAtMs: number
+  earliestRefreshAtMs?: number | null
+  lastRefreshAtMs?: number | null
+  consecutiveRefreshFailures: number
+  lastRefreshError?: string | null
+  updatedAtMs: number
+}
+export interface SiwcStatus {
+  detected: boolean
+  enabledByConfig: boolean
+  active: boolean
+  pluginName?: string | null
+  version?: string | null
+  hasCustomEncryptionKey: boolean
+  hasUpstreamBinding: boolean
+  summary?: {
+    totalOAuth: number
+    bound: number
+    enabled: number
+    verified: number
+    ineligible: number
+    orphans: number
+  } | null
+  slots: Record<string, SiwcSlotView>
+  error?: string | null
+}
+export interface SiwcBeginResult {
+  sessionId: string
+  authorizeUrl: string
+  isReauth: boolean
+  agentName: string
+  expiresAtMs: number
+}
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }

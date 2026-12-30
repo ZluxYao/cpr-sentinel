@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.33`：新增 SIWC 双授权插件可选联动（设置页检测开启 + 行内徽章/筛选/授权弹窗透传 `cpr-siwc`）
+
+- **需求**：用户希望保留 `cpr-sentinel` 与 `cpr-siwc` 双插件隔离优势的同时，在哨兵主页面直接看到哪些账号开启了 SIWC 模式并能就地授权/验证/切换通道；且采用 **方式 A（默认关闭，需去「参数配置 → SIWC 联动」检测到 `personal.cpr-siwc` 插件运行中后手动开启）**，对未装 `cpr-siwc` 的用户零打扰。
+- **改动**：
+  - 后端 [domain.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/domain.rs)：`Config` 新增 `siwc_integration: bool`（默认 `false`，关闭时序列化省略兼容旧配置）；
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)：新增 `discover_siwc_extension`（通过 `/api/admin/plugins/extensions` 按页面 ID `cpr-siwc` 与路由精确发现运行中的 `personal.cpr-siwc` 实例）与 `call_siwc_extension`（通过 `/api/admin/plugins/extensions/{instanceId}/{artifactSha256}/{revision}/api/{path}` 透明透传调用，遇热重载 404/409/503 自动 450ms 重试最多 3 次，30s 超时）；
+  - 后端 [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：新增 `GET api/siwc/status` 与 `POST api/siwc/action`（总路由 50 条 ≤ 64 上限），支持透传 `begin`/`complete`（含可选 `autoVerify` + `autoEnable` 一键验证通过自动开启，403 自动拦住）/`verify`/`toggle`/`refresh`/`unbind`/`sync`，且不阻塞检测队列锁；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue)、[SiwcAccountModal.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/SiwcAccountModal.vue)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：
+    - 「参数配置 → SIWC 联动」实时显示插件检测状态、支持「重新检测插件」与一键「补全 upstream 绑定」，未检测到插件时开关禁用；
+    - 仅当 `config.siwcIntegration && siwcStatus.detected` 同时成立时，主列表才显示通道筛选器、账号行 `SIWC`/`SIWC 备`/`SIWC 待验`/`SIWC 403` 徽章与行内 `SIWC` 按钮；
+    - 独立弹窗支持针对当前账号行完成两步授权（默认勾选「保存后自动验证资格，验证通过自动开启 SIWC 通道」）、热切换通道、验证资格、刷令牌、重授权与解绑；
+  - 版本与文档：递增补丁版本至 `0.1.33`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.33.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 后端：`cargo test --offline` **78/78 通过**（77 项单测 + 1 项 `host_compatibility`）、`cargo clippy --locked --offline --all-targets -- -D warnings` **0 警告**、`cargo fmt --check` 通过；
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，648ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 清单一致性：`plugin.json`、`frontend/package.json`、`backend/Cargo.toml` 与 `docs/releases/v0.1.33.md` 均一致为 `0.1.33`；核查 `Settings.vue` `dirty`/`save` 正确追踪并持久化 `siwcIntegration`。
+- **未验证项 / 限制**：待推送发版并在真实 CPR `3.70.0` 宿主机升级 `cpr-sentinel v0.1.33` 与运行中的 `cpr-siwc v0.1.5` 做真实跨插件透传联调。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.32`：7d 配额重置时间改为「剩余几天几小时」倒计时显示
 
 - **需求**：用户希望主表 `7d` 配额条右侧不再显示 `01-06 11:28` 绝对日期，而是统一按剩余时间倒计时显示「还有几天」（如 `6天19h` / `3天`）。

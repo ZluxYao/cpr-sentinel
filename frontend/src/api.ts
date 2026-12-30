@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, TodayUsageSummary, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -109,6 +109,30 @@ export const api = {
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   applyWeights: (payload?: { accountIds?: string[]; weights?: WeightConfig; saveRule?: boolean }) =>
     request<{ ok: boolean; updated: number; skipped: number; updatedWeights?: Record<string, number>; weights?: WeightConfig }>('POST', 'api/weights/apply', payload ?? {}),
+  siwcStatus: () => request<SiwcStatus>('GET', 'api/siwc/status'),
+  siwcAction: <T = Record<string, unknown>>(payload: Record<string, unknown>) =>
+    request<T>('POST', 'api/siwc/action', payload),
+  siwcBegin: (payload: { accountId: string; agentName?: string; forceNew?: boolean }) =>
+    request<SiwcBeginResult>('POST', 'api/siwc/action', { action: 'begin', ...payload }),
+  siwcComplete: (payload: { sessionId: string; callbackUrl: string; autoVerify?: boolean; autoEnable?: boolean }) =>
+    request<{
+      ok: boolean
+      slot: SiwcSlotView
+      verifyResult?: { eligibility: SiwcSlotView['eligibility']; statusCode: number; message: string; slot: SiwcSlotView } | null
+      verifyError?: string | null
+      toggleResult?: { ok: boolean; slot: SiwcSlotView; adapterSynced: boolean; syncError?: string | null } | null
+      toggleError?: string | null
+    }>('POST', 'api/siwc/action', { action: 'complete', ...payload }),
+  siwcVerify: (accountId: string, model?: string) =>
+    request<{ ok: boolean; adapterSynced: boolean; result: { eligibility: SiwcSlotView['eligibility']; statusCode: number; message: string; slot: SiwcSlotView } }>('POST', 'api/siwc/action', { action: 'verify', accountId, ...(model ? { model } : {}) }),
+  siwcToggle: (accountId: string, enabled: boolean) =>
+    request<{ ok: boolean; slot: SiwcSlotView; adapterSynced: boolean; syncError?: string | null }>('POST', 'api/siwc/action', { action: 'toggle', accountId, enabled }),
+  siwcRefresh: (accountId: string) =>
+    request<{ ok: boolean; slot: SiwcSlotView }>('POST', 'api/siwc/action', { action: 'refresh', accountId }),
+  siwcUnbind: (accountId: string) =>
+    request<{ ok: boolean; accountId: string; adapterSynced: boolean }>('POST', 'api/siwc/action', { action: 'unbind', accountId }),
+  siwcSync: () =>
+    request<{ ok: boolean; configRevision: number; enabledAccountIds: string[] }>('POST', 'api/siwc/action', { action: 'sync' }),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; refreshed?: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),
   wecomPreview: (wecom?: WeComConfig, opts?: { slotId?: string; forceRefresh?: boolean }) =>
     request<WeComPreview>('POST', 'api/wecom/preview', {

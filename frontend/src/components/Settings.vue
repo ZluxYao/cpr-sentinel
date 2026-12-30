@@ -7,17 +7,17 @@ import { ZSegmented } from '@codex-proxy/ui/segmented'
 import { ZSwitch } from '@codex-proxy/ui/switch'
 import {
   Activity, ArchiveRestore, ArrowDown, ArrowUp, BellRing, CalendarClock, Check, ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, DatabaseBackup, Download, Fingerprint, FolderOpen,
-  Info, ListChecks, MousePointerClick, Plus, RefreshCw, RotateCcw, Save, Send, ShieldAlert, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload, UserX,
+  Info, KeyRound, ListChecks, MousePointerClick, Plus, RefreshCw, RotateCcw, Save, Send, ShieldAlert, SlidersHorizontal, Trash2, TriangleAlert, Undo2, Upload, UserX, Zap,
 } from '@lucide/vue'
 import PassiveHelp from './PassiveHelp.vue'
 import { createRequestId } from '../request-id'
 import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGroupList } from '../schedules'
 import { api, date, statusLabels } from '../api'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
-import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
+import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
-const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; pending?: string }>()
-const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; applyWeights: []; wecomState: [state: WeComState]; notice: [message: string]; error: [message: string] }>()
+const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; siwcStatus?: SiwcStatus | null; pending?: string }>()
+const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; applyWeights: []; wecomState: [state: WeComState]; refreshSiwc: []; notice: [message: string]; error: [message: string] }>()
 
 const uid = useId()
 const id = (name: string) => `${uid}-${name}`
@@ -36,6 +36,7 @@ const sectionGroups = [
     { key: 'schedule', label: '定时检测', icon: CalendarClock },
   ] },
   { label: '插件管理', items: [
+    { key: 'siwc', label: 'SIWC 联动', icon: KeyRound },
     { key: 'wecom', label: '企微通知', icon: Send },
     { key: 'bank', label: '指纹库', icon: Fingerprint },
     { key: 'backup', label: '配置备份', icon: DatabaseBackup },
@@ -47,6 +48,7 @@ const panel = ref<HTMLElement>()
 async function showSection(key: string) {
   editingId.value = null
   currentSection.value = key
+  if (key === 'siwc') emit('refreshSiwc')
   await nextTick()
   panel.value?.focus({ preventScroll: true })
   if (panel.value && savebar.value) {
@@ -177,6 +179,7 @@ function normalizeFilters(config: Config) {
   config.onlyMoveFromNormalGroups ??= false
   config.restoreOriginal ??= false
   config.manualRestoreOriginal ??= false
+  config.siwcIntegration = Boolean(config.siwcIntegration)
   normalizeSchedules(config)
   useNormalGroupList(config)
 }
@@ -197,6 +200,27 @@ function parseAliases(text: string): Record<string, string> | null {
 
 const cfg = ref<Config>(clone(props.config))
 normalizeFilters(cfg.value)
+const siwcBusy = ref('')
+async function recheckSiwcPlugin() {
+  siwcBusy.value = 'check'
+  try {
+    emit('refreshSiwc')
+  } finally {
+    setTimeout(() => { siwcBusy.value = '' }, 300)
+  }
+}
+async function syncSiwcBindingFromSettings() {
+  siwcBusy.value = 'sync'
+  try {
+    const res = await api.siwcSync()
+    emit('refreshSiwc')
+    emit('notice', `已为 CPR SIWC 双授权补全并同步 upstream 适配器绑定（当前接管 ${res.enabledAccountIds.length} 个账号，配置版本 r${res.configRevision}）。`)
+  } catch (e) {
+    emit('error', (e as Error).message)
+  } finally {
+    siwcBusy.value = ''
+  }
+}
 const passive = computed(() => cfg.value.passive!)
 const safetyOptions = [
   {value:'auto',label:'自动（推荐）'},
@@ -1804,6 +1828,70 @@ function save() {
       </div>
     </section>
 
+    <!-- 6.5 SIWC Dual-Auth Plugin Integration -->
+    <section v-if="currentSection === 'siwc'" ref="panel" class="panel siwc-panel" tabindex="-1" :aria-labelledby="id('siwc')">
+      <div class="panel-head">
+        <div class="panel-title">
+          <span class="panel-icon"><KeyRound :size="17" /></span>
+          <div>
+            <h3 :id="id('siwc')">SIWC 双授权联动</h3>
+            <p>可选联动独立插件 <code>CPR SIWC 双授权</code>（<code>personal.cpr-siwc</code>）：在哨兵主列表直接查看 SIWC 状态并完成单号授权、验证与通道切换，底层全部透传给 SIWC 插件执行。</p>
+          </div>
+        </div>
+        <div class="panel-actions">
+          <ZButton size="small" :loading="siwcBusy === 'check'" :disabled="busy || !!siwcBusy" @click="recheckSiwcPlugin">
+            <template #icon><RefreshCw :size="14" /></template>重新检测插件
+          </ZButton>
+        </div>
+      </div>
+
+      <div class="action-box siwc-detect-box">
+        <div class="action-row siwc-detect-row">
+          <div class="siwc-detect-info">
+            <span class="pill dot" :class="siwcStatus?.detected ? 'tone-success' : 'tone-neutral'">
+              {{ siwcStatus?.detected ? `已检测到 ${siwcStatus.pluginName || 'CPR SIWC 双授权'}${siwcStatus.version ? ' v' + siwcStatus.version : ''}` : '未检测到 CPR SIWC 双授权插件' }}
+            </span>
+            <span v-if="siwcStatus?.detected && siwcStatus.summary" class="help tabular">
+              当前已绑定 {{ siwcStatus.summary.bound }} 个 · 已启用 SIWC 推理 {{ siwcStatus.summary.enabled }} 个 · 403 不可用 {{ siwcStatus.summary.ineligible }} 个
+            </span>
+            <span v-else-if="!siwcStatus?.detected" class="help">
+              请先在 CPR「插件管理」安装并启用 <code>personal.cpr-siwc</code>，然后点击右上角「重新检测插件」。未安装时哨兵主页面完全不显示 SIWC 相关入口。
+            </span>
+          </div>
+          <ZButton
+            v-if="siwcStatus?.detected && !siwcStatus.hasUpstreamBinding"
+            size="small"
+            type="primary"
+            :loading="siwcBusy === 'sync'"
+            :disabled="busy || !!siwcBusy"
+            @click="syncSiwcBindingFromSettings"
+          >
+            <template #icon><Zap :size="13" /></template>补全 upstream 绑定
+          </ZButton>
+        </div>
+
+        <div class="action-row">
+          <ZSwitch
+            v-model="cfg.siwcIntegration"
+            :disabled="busy || (!siwcStatus?.detected && !cfg.siwcIntegration)"
+            label="在 CPR 哨兵中启用 SIWC 双授权联动"
+          />
+          <span class="help">
+            默认关闭。需检测到 <code>personal.cpr-siwc</code> 运行中后才可开启；开启并保存配置后，主列表将显示每个账号的 <b>SIWC</b> 通道徽章、通道筛选器与行内授权入口。哨兵本身不存储 SIWC 密钥也不接管推理流，升级哨兵不会中断 SIWC 线上连接。
+          </span>
+        </div>
+      </div>
+
+      <div v-if="siwcStatus?.detected && !siwcStatus.hasCustomEncryptionKey" class="notice tone-warning block" role="status">
+        <ShieldAlert :size="15" />
+        <span>检测到 <code>cpr-siwc</code> 尚未配置固定 <b>encryptionKey</b>，建议先在「CPR 插件管理 → CPR SIWC 双授权 → 编辑配置」设置至少 16 位加密口令后再绑定正式账号。</span>
+      </div>
+      <div v-if="siwcStatus?.error" class="notice tone-danger block" role="alert">
+        <CircleAlert :size="15" />
+        <span>检测 SIWC 插件状态时出错：{{ siwcStatus.error }}</span>
+      </div>
+    </section>
+
     <!-- 7. Backup -->
     <section v-if="currentSection === 'backup'" ref="panel" class="panel backup" tabindex="-1" :aria-labelledby="id('backup')">
       <div class="panel-head">
@@ -2042,6 +2130,9 @@ html[data-theme='dark'] .control { color-scheme: dark; }
 .action-row { display: grid; align-items: center; gap: 4px 16px; padding: 10px 0; font-size: var(--text-control); }
 .action-row + .action-row { border-top: 1px solid var(--separator); }
 .action-row :deep(label) { flex-direction: row-reverse; justify-content: space-between; min-height: 32px; }
+.siwc-detect-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.siwc-detect-info { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
+.siwc-detect-info .pill { align-self: flex-start; }
 .action-row :deep(label > span:last-child) { white-space: normal; line-height: 1.5; }
 .action-row .help { padding-right: 52px; }
 .target-row { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; }

@@ -14,6 +14,7 @@ import ProbeBarTooltip from './components/ProbeBarTooltip.vue'
 import LifecycleView from './components/LifecycleView.vue'
 import QuotaSummaryStrip from './components/QuotaSummaryStrip.vue'
 import TimelineModal from './components/TimelineModal.vue'
+import SiwcAccountModal from './components/SiwcAccountModal.vue'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import { normalizePlanTier, planDisplayName, planSortRank, planStyle, planTierClass } from './plans'
 import { normalGroups } from './schedules'
@@ -24,7 +25,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -259,7 +260,61 @@ function showLastHit() {
   lastHit.value = { ...errorTrigger.value }
   hitOpen.value = true
 }
-const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), regionFilter = ref(''), resultFilter = ref(''), renewFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const search = ref(''), plan = ref(''), state = ref(''), group = ref(''), regionFilter = ref(''), resultFilter = ref(''), renewFilter = ref(''), siwcFilter = ref(''), paidFilter = ref<'' | 'upgradeable' | 'observing' | 'expiring'>(''), page = ref(1), pageSize = ref(100), selected = ref<string[]>([])
+const siwcStatus = ref<SiwcStatus | null>(null)
+const siwcModalOpen = ref(false)
+const siwcModalAccountId = ref<string | null>(null)
+const siwcActive = computed(() => Boolean(config.value?.siwcIntegration && siwcStatus.value?.detected))
+const siwcModalAccount = computed(() => accounts.value.find(a => a.id === siwcModalAccountId.value) ?? null)
+const siwcFilterOptions = [
+  { value: '', label: '全部通道' },
+  { value: 'active', label: 'SIWC 推理中' },
+  { value: 'bound', label: 'SIWC 已绑定' },
+  { value: 'ineligible', label: 'SIWC 403' },
+  { value: 'native', label: '仅原生 OA' },
+]
+function siwcSlotOf(a: Account): SiwcSlotView | null {
+  if (!siwcActive.value || !siwcStatus.value) return null
+  return siwcStatus.value.slots[a.id] ?? null
+}
+function siwcBadgeInfo(slot: SiwcSlotView): { label: string; cls: string; title: string } {
+  if (slot.eligibility === 'ineligible') {
+    return {
+      label: 'SIWC 403',
+      cls: 'is-ineligible',
+      title: `SIWC 资格不可用（403，已保持原生 OA）${slot.eligibilityError ? ' · ' + slot.eligibilityError : ''} · 点击管理`,
+    }
+  }
+  if (slot.enabled) {
+    return {
+      label: 'SIWC',
+      cls: 'is-active',
+      title: `SIWC 推理通道已启用（api.openai.com/v1/responses · 应用 ${slot.agentName}）· 点击管理或切回原生 OA`,
+    }
+  }
+  if (slot.eligibility === 'verified') {
+    return {
+      label: 'SIWC 备',
+      cls: 'is-standby',
+      title: 'SIWC 资格已验证通过（当前走原生 Codex OA）· 点击可一键切换为 SIWC 推理',
+    }
+  }
+  return {
+    label: 'SIWC 待验',
+    cls: 'is-pending',
+    title: '已绑定 SIWC 凭据，待验证资格（当前走原生 Codex OA）· 点击验证并开启',
+  }
+}
+function openSiwcModal(row: Account) {
+  siwcModalAccountId.value = row.id
+  siwcModalOpen.value = true
+}
+async function loadSiwcStatus() {
+  try {
+    siwcStatus.value = await api.siwcStatus()
+    if (!siwcActive.value) siwcFilter.value = ''
+  } catch { /* Non-fatal: SIWC plugin is optional */ }
+}
 const DEFAULT_REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大', '黑充'] as const
 const regionPresets = computed<string[]>(() => {
   const saved = config.value?.regionPresets
@@ -496,6 +551,14 @@ const filtered = computed(() => accounts.value.filter(a => {
     && (!queueOnly.value || jobs.value.some(j => j.accountId === a.id && active(j)))
     && (!resultFilter.value || (a.supported ? accountResultCategory(a) : 'other') === resultFilter.value)
     && (!renewFilter.value || (renewFilter.value === 'on' ? ren === true : renewFilter.value === 'off' ? ren === false : ren === null))
+    && (!siwcActive.value || !siwcFilter.value || (() => {
+      const s = siwcSlotOf(a)
+      if (siwcFilter.value === 'active') return Boolean(s?.enabled && s.eligibility !== 'ineligible')
+      if (siwcFilter.value === 'bound') return Boolean(s)
+      if (siwcFilter.value === 'ineligible') return s?.eligibility === 'ineligible'
+      if (siwcFilter.value === 'native') return !(s?.enabled && s.eligibility !== 'ineligible')
+      return true
+    })())
     && (!paidFilter.value || matchesPaidFilter(a, paidFilter.value))
 }))
 const accountSort = ref<TableSort | undefined>({ key: 'identity', direction: 'asc' })
@@ -550,8 +613,8 @@ const degradedCount = computed(() => accounts.value.filter(a => a.supported && a
 const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
 const untestedCount = computed(() => accounts.value.filter(a => a.supported && !jobOf(a) && !hasHealthSignal(a)).length)
 const listMode = computed(() => queueOnly.value ? 'queue' : resultFilter.value === 'degraded' ? 'degraded' : resultFilter.value ? '' : 'all')
-const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || regionFilter.value || resultFilter.value || renewFilter.value || paidFilter.value || queueOnly.value))
-function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; regionFilter.value=''; resultFilter.value=''; renewFilter.value=''; paidFilter.value=''; queueOnly.value=false }
+const filtersActive = computed(() => !!(search.value.trim() || plan.value || state.value || group.value || regionFilter.value || resultFilter.value || renewFilter.value || (siwcActive.value && siwcFilter.value) || paidFilter.value || queueOnly.value))
+function clearFilters() { search.value=''; plan.value=''; state.value=''; group.value=''; regionFilter.value=''; resultFilter.value=''; renewFilter.value=''; siwcFilter.value=''; paidFilter.value=''; queueOnly.value=false }
 const historyFiltersActive = computed(() => !!(historySearch.value.trim() || historyVerdict.value || historyPlan.value))
 function clearHistoryFilters() { historySearch.value=''; historyVerdict.value=''; historyPlan.value='' }
 const firstLoad = computed(() => accountsLoading.value && !accountsReady.value)
@@ -615,7 +678,7 @@ const selectedHistory = computed(() => jobs.value.filter(j => historySelected.va
 const allHistory = computed(() => historyCandidates.value.length > 0 && historyCandidates.value.every(j => historySelected.value.includes(j.id)))
 const visibleHistory = computed(() => history.value.slice((historyPage.value-1)*historySize.value,historyPage.value*historySize.value))
 const currentRound = computed(() => report.value?.rounds[roundIndex.value])
-watch([search,plan,state,group,regionFilter,resultFilter,renewFilter,paidFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
+watch([search,plan,state,group,regionFilter,resultFilter,renewFilter,siwcFilter,paidFilter,queueOnly,pageSize,accountSort], () => { page.value=1 })
 watch([historySearch,historyVerdict,historyPlan,historySize], () => { historyPage.value=1 })
 watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.length/pageSize.value))) })
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
@@ -846,6 +909,7 @@ async function loadAccounts(mode: 'refresh' | 'verify' = 'refresh') {
     if (!disposed && epoch === accountsEpoch) {
       accounts.value = rows
       accountsReady.value = true
+      if (config.value?.siwcIntegration) void loadSiwcStatus()
     }
     return rows
   } catch (e) {
@@ -888,6 +952,7 @@ async function loadConfig() {
     wecomState.value = b.wecomState
     settingsKey.value++
     void loadHealth()
+    void loadSiwcStatus()
     schedulePoll(0)
   } catch (e) { configError.value = (e as Error).message }
   finally { configLoading.value = false }
@@ -927,6 +992,7 @@ async function save(c: Config) {
     // action 结束即触发全量进度刷新，保存成功不依赖历史列表的分页结果。
     invalidateProgress()
     void loadHealth()
+    void loadSiwcStatus()
     notice.value = '参数已保存。'
   }, 'save')
 }
@@ -2178,6 +2244,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZSelect v-model="regionFilter" class="list-filter" :options="regionOptions" aria-label="充值地区筛选" />
             <ZSelect v-model="resultFilter" class="list-filter" :options="resultOptions" aria-label="检测结果筛选" @change="queueOnly=false" />
             <ZSelect v-model="renewFilter" class="list-filter" :options="renewOptions" aria-label="续订标记筛选" />
+            <ZSelect v-if="siwcActive" v-model="siwcFilter" class="list-filter" :options="siwcFilterOptions" aria-label="推理通道筛选" />
           </div>
           <div class="list-actions">
             <Transition name="ui-reveal"><div v-if="selectedAccounts.length > 1" class="move-actions" role="group" aria-label="批量移组">
@@ -2239,6 +2306,16 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 >
                   <i class="renew-dot" aria-hidden="true" />
                   <span>{{ effectiveRenew(row).value === true ? '续订' : effectiveRenew(row).value === false ? '不续' : '未标' }}</span>
+                </button>
+                <button
+                  v-if="siwcActive && siwcSlotOf(row)"
+                  type="button"
+                  class="siwc-plan-badge"
+                  :class="siwcBadgeInfo(siwcSlotOf(row)!).cls"
+                  :title="siwcBadgeInfo(siwcSlotOf(row)!).title"
+                  @click.stop="openSiwcModal(row)"
+                >
+                  {{ siwcBadgeInfo(siwcSlotOf(row)!).label }}
                 </button>
               </div>
               <div v-if="row.quota5hUsed != null || row.quota7dUsed != null" class="quota-bars tabular">
@@ -2356,6 +2433,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveRow(row, degradedTargets)" :loading="movingAccounts[row.id]==='degraded'" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>
               <ZButton v-else-if="row.supported" size="small" :disabled="busy" title="尚未配置降智隔离分组，点击前往「参数配置 → 降智处理」设置" @click="promptIsolateSetup">移隔离</ZButton>
               <ZButton v-if="row.canRefreshToken" size="small" :disabled="!!refreshingTokens[row.id]" :loading="!!refreshingTokens[row.id]" :title="tokenRefreshTitle(row)" @click="refreshAccountToken(row)">刷令牌</ZButton>
+              <ZButton v-if="siwcActive && row.supported && row.canRefreshToken" size="small" :type="siwcSlotOf(row)?.enabled && siwcSlotOf(row)?.eligibility !== 'ineligible' ? 'primary' : undefined" :disabled="busy" :title="siwcSlotOf(row) ? '管理该账号的 SIWC 双授权（验证资格 / 切换通道 / 刷令牌 / 解绑）' : '为该 OpenAI OAuth 账号绑定 SIWC 双授权（底层透传调用 cpr-siwc 插件）'" @click="openSiwcModal(row)">SIWC</ZButton>
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
               <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
               <button type="button" class="row-gear-btn" :disabled="busy" :title="`设置 ${row.email || row.name}（名称、备注、代理地区、并发/RPM、权重、分组）`" :aria-label="`设置 ${row.email || row.name}`" @click="openAccountSettings(row)"><Settings2 :size="14" /></button>
@@ -2380,7 +2458,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
-      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @apply-weights="submitWeights(true)" @wecom-state="wecomState=$event" @notice="notice=$event" @error="error=$event" />
+      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" :siwc-status="siwcStatus" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @apply-weights="submitWeights(true)" @wecom-state="wecomState=$event" @refresh-siwc="loadSiwcStatus" @notice="notice=$event" @error="error=$event" />
     </div>
 
     <div v-else-if="tab==='history'" key="history" class="view">
@@ -2840,6 +2918,14 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         </div>
       </template>
     </ViewportDialog>
+
+    <SiwcAccountModal
+      v-model="siwcModalOpen"
+      :account="siwcModalAccount"
+      :siwc-status="siwcStatus"
+      @updated="loadSiwcStatus"
+      @notice="notice = $event"
+    />
 
     <ViewportDialog v-model="weightsOpen" title="一键改权重（CPR 调度优先级）" width="36rem" :close-on-click-modal="!busy">
       <div class="limits-dlg">
