@@ -5,6 +5,7 @@ import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
 import { ZCheckbox } from '@codex-proxy/ui/checkbox'
+import { ZSwitch } from '@codex-proxy/ui/switch'
 import { ZTable, type TableColumn, type TableSort } from '@codex-proxy/ui/table'
 import { ZPagination } from '@codex-proxy/ui/pagination'
 import ViewportDialog from './components/ViewportDialog.vue'
@@ -591,12 +592,51 @@ const visible = computed(() => sortedAccounts.value.slice((page.value-1)*pageSiz
 const manualOriginal = computed(() => !!config.value?.manualRestoreOriginal)
 const normalTargets = computed(() => config.value ? normalGroups(config.value) : [])
 const degradedTargets = computed(() => config.value?.targetGroupId ? [config.value.targetGroupId] : [])
-const canSelect = (a: Account) => canDetect(a) || (a.supported && !processingAccounts.value.has(a.id) && !!(manualOriginal.value || normalTargets.value.length || degradedTargets.value.length))
+const canSelect = (a: Account) => !processingAccounts.value.has(a.id)
 const pageCandidates = computed(() => visible.value.filter(canSelect))
 const selectedAccounts = computed(() => {
   const ids = new Set(selected.value)
   return accounts.value.filter(a => ids.has(a.id))
 })
+const selectedEnabledAccounts = computed(() => selectedAccounts.value.filter(a => a.enabled))
+const selectedDisabledAccounts = computed(() => selectedAccounts.value.filter(a => !a.enabled))
+const togglingEnabled = ref<Record<string, boolean>>({})
+
+async function toggleAccountsEnabled(rows: Account[], nextEnabled: boolean) {
+  const targetRows = rows.filter(r => r.enabled !== nextEnabled)
+  if (!targetRows.length) return
+  const ids = targetRows.map(r => r.id)
+  const nextBusy = { ...togglingEnabled.value }
+  for (const id of ids) nextBusy[id] = true
+  togglingEnabled.value = nextBusy
+  error.value = ''
+  try {
+    const res = await api.setAccountsEnabled(ids, nextEnabled)
+    const updatedSet = new Set(res.updatedIds?.length ? res.updatedIds : ids)
+    for (const acct of accounts.value) {
+      if (updatedSet.has(acct.id)) acct.enabled = nextEnabled
+    }
+    if (!nextEnabled && res.cancelledJobs > 0) {
+      void refreshJobs()
+    }
+    const label = targetRows.length === 1
+      ? (targetRows[0].email || targetRows[0].name || targetRows[0].id)
+      : `${targetRows.length} 个账户`
+    if (nextEnabled) {
+      notice.value = `已开启 ${label} 的 CPR 调度与哨兵检测。`
+    } else if (res.cancelledJobs > 0) {
+      notice.value = `已停止 ${label} 的 CPR 调度，并自动停止了 ${res.cancelledJobs} 个进行中/排队检测任务。`
+    } else {
+      notice.value = `已停止 ${label} 的 CPR 调度与哨兵检测。`
+    }
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    const cleared = { ...togglingEnabled.value }
+    for (const id of ids) delete cleared[id]
+    togglingEnabled.value = cleared
+  }
+}
 const chosen = computed(() => selectedAccounts.value.filter(canDetect))
 const allPage = computed(() => pageCandidates.value.length > 0 && pageCandidates.value.every(a => selected.value.includes(a.id)))
 const activeJobs = computed(() => jobs.value.filter(j => active(j)).length)
@@ -684,8 +724,11 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:200},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:114},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:224},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:92},{key:'actions',label:'操作',kind:'actions',width:402}]
-const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
+const baseColumns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:200},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:114},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:130},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:224},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:92},{key:'actions',label:'操作',kind:'actions',width:402}]
+const columns = computed<TableColumn<Account>[]>(() =>
+  baseColumns.map(c => c.key === 'actions' ? { ...c, width: siwcActive.value ? 458 : 402 } : c),
+)
+const mobileSortOptions = [{value:'',label:'默认排序'}, ...baseColumns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
 const mobileSort = computed({
@@ -2264,6 +2307,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <ZCheckbox :model-value="allPage" :disabled="!pageCandidates.length || busy" label="选择当前页" @change="selectPage" />
           <span class="selection-count">已选 <b>{{ selectedAccounts.length }}</b> 个 · 匹配 <b>{{ filtered.length }}</b> 个</span>
           <ZButton v-if="selected.length" size="small" variant="text" :disabled="busy" @click="selected=[]">清空选择</ZButton>
+          <ZButton v-if="selectedEnabledAccounts.length" size="small" :disabled="busy" title="立即停止已勾选账户的 CPR 调度，并自动停止其正在运行/排队的哨兵检测任务" @click="toggleAccountsEnabled(selectedEnabledAccounts, false)">停止调度（{{ selectedEnabledAccounts.length }}）</ZButton>
+          <ZButton v-if="selectedDisabledAccounts.length" size="small" type="primary" variant="plain" :disabled="busy" title="恢复已勾选账户的 CPR 调度与哨兵检测" @click="toggleAccountsEnabled(selectedDisabledAccounts, true)">开启调度（{{ selectedDisabledAccounts.length }}）</ZButton>
           <ZButton v-if="selectedAccounts.length" type="danger" variant="plain" size="small" :disabled="busy" title="从 CPR 永久删除已勾选的账户（生命周期历史将自动归档保留）" @click="openDeleteAccounts(selectedAccounts)"><template #icon><Trash2 :size="13" /></template>删除所选（{{ selectedAccounts.length }}）</ZButton>
           <ZButton v-if="resultFilter || queueOnly || paidFilter" size="small" variant="text" @click="resultFilter='';paidFilter='';queueOnly=false">清除结果筛选</ZButton>
           <div class="paid-quick-bar" role="group" aria-label="付费账户快捷筛选">
@@ -2375,7 +2420,22 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </template>
           <template #status="{row}">
             <div class="status-load-cell" :title="loadTooltip(row)">
-              <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
+              <div class="status-top-row">
+                <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
+                <span
+                  class="status-switch-wrap"
+                  :title="row.enabled ? '调度已开启：点击停止 CPR 调度，同时自动停止该账户的哨兵检测' : '调度已停止（测试已自动跳过）：点击重新开启 CPR 调度与哨兵检测'"
+                  @click.stop
+                >
+                  <ZSwitch
+                    class="status-switch"
+                    :model-value="row.enabled"
+                    :disabled="busy || !!togglingEnabled[row.id]"
+                    :aria-label="row.enabled ? `停止 ${row.email || row.name} 的调度与检测` : `开启 ${row.email || row.name} 的调度与检测`"
+                    @update:model-value="toggleAccountsEnabled([row], Boolean($event))"
+                  />
+                </span>
+              </div>
               <div class="load-metrics tabular">
                 <button type="button" class="load-metrics-btn" :aria-label="`修改 ${row.email || row.name} 的并发和 RPM 上限`" @click.stop="openLimitsDialog(row)">
                   <span class="lm-conc-row" :class="`tone-${concurrencyCells(row).tone}`">

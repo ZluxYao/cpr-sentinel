@@ -9,6 +9,7 @@ import { ZTable, type TableColumn } from '@codex-proxy/ui/table'
 import { ZEmpty } from '@codex-proxy/ui/empty'
 import ViewportDialog from './ViewportDialog.vue'
 import { api, date } from '../api'
+import { copyText } from '../clipboard'
 import { planDisplayName, planStyle, planTierClass } from '../plans'
 import { hideProbeTooltip, showProbeTooltip } from '../probeTooltip'
 import type {
@@ -749,10 +750,10 @@ async function exportFullSnapshot() {
 }
 
 async function copySnapshot() {
-  try {
-    await navigator.clipboard.writeText(exportedSnapshot.value)
+  const ok = await copyText(exportedSnapshot.value)
+  if (ok) {
     emit('notice', '全量快照 JSON 已复制到剪贴板。')
-  } catch {
+  } else {
     emit('error', '复制失败，请手动全选下方文本框复制。')
   }
 }

@@ -81,6 +81,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
         ("POST", "api/accounts/update"),
+        ("POST", "api/accounts/enabled"),
         ("POST", "api/accounts/delete"),
         ("GET", "api/models"),
         ("GET", "api/jobs"),
@@ -606,6 +607,50 @@ async fn handle(
         return Ok(json!({
             "ok": true,
             "account": account,
+        }));
+    }
+    if route == ("POST", "api/accounts/enabled") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let enabled = body["enabled"]
+            .as_bool()
+            .ok_or_else(|| host::fault("缺少 enabled 布尔值"))?;
+        let mut account_ids: Vec<String> = if let Some(arr) = body.get("accountIds") {
+            serde_json::from_value(arr.clone()).map_err(|_| host::fault("账户 ID 列表格式无效"))?
+        } else {
+            let id = body["accountId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| host::fault("缺少账户 ID"))?;
+            vec![id.to_owned()]
+        };
+        account_ids.retain(|s| !s.trim().is_empty());
+        account_ids.sort();
+        account_ids.dedup();
+        if account_ids.is_empty() {
+            return Err(host::fault("请选择要操作的账户"));
+        }
+        host::set_accounts_enabled(h, &account_ids, enabled).await?;
+        runtime.passive.invalidate_accounts_cache();
+        let mut cancelled_jobs = 0usize;
+        if !enabled {
+            let mut m = runtime.state.lock().await;
+            if m.load(h).await.is_ok() {
+                cancelled_jobs = m
+                    .cancel_accounts(h, &account_ids, "账户已停止调度，检测已自动停止")
+                    .await
+                    .unwrap_or(0);
+            }
+        }
+        return Ok(json!({
+            "ok": true,
+            "enabled": enabled,
+            "updatedIds": account_ids,
+            "cancelledJobs": cancelled_jobs,
         }));
     }
     if route == ("POST", "api/accounts/delete") {
@@ -2171,6 +2216,7 @@ mod tests {
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),
+            ("POST", "api/accounts/enabled"),
             ("POST", "api/accounts/delete"),
             ("POST", "api/weights/apply"),
             ("GET", "api/siwc/status"),

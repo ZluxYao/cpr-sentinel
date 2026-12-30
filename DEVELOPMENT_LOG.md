@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.35`：修复沙箱 iframe 复制失败、主页新增调度启停开关（停调即停测）与操作列宽度自适应
+
+- **需求 / 问题**：
+  1. 用户在 CPR 沙箱 iframe 内点击 SIWC 弹窗「复制链接」报「自动复制失败，请手动选中上方链接复制」；
+  2. 用户希望主页直接提供开关控制账户停止调度/开启调度，且停止调度后同步停止测试；
+  3. 排查用户截图发现开启 SIWC 联动后，主表「操作」列固定宽度 `402px` 导致最右侧设置/删除图标轻微裁切；同时帮用户定位 `405 Method Not Allowed: url: https://codex.zlux.top/responses` 根因是客户端 `base_url` 缺少 `/v1`（命中 CPR 静态 SPA `ServeDir`）。
+- **改动**：
+  - 前端 [clipboard.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/clipboard.ts)（新增）、[SiwcAccountModal.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/SiwcAccountModal.vue)、[Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue)、[LifecycleView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LifecycleView.vue)、[TimelineModal.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/TimelineModal.vue)：所有复制入口统一改用 `copyText`（`navigator.clipboard.writeText` 失败时自动回退 `textarea + document.execCommand('copy')`），SIWC 授权链接框新增点击一键全选；
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)、[manager.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/manager.rs)、[main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：新增 `set_accounts_enabled`、`cancel_accounts` 与 `POST api/accounts/enabled`（总路由 51 条 ≤ 64 上限），停止调度时调用 CPR `batch-update` 停用并立即取消对应账户的运行中/排队检测任务，后续定时/被动/日志/手动检测均自动跳过 `!enabled` 账户；
+  - 前端 [api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：主表「状态 / 负载」列状态胶囊旁新增紧凑 `ZSwitch` 单号一键启停调度与检测，勾选行时选择栏显示批量「停止调度 / 开启调度」，`canSelect` 放开选择停用账号（`检测所选` 仍仅测 `canDetect` 账号），「操作」列宽随 `siwcActive` 动态调整至 `458px` 修复图标裁切；
+  - 版本与文档：递增补丁版本至 `0.1.35`（`plugin.json`、`backend/Cargo.toml`、`frontend/package.json`），新增 [v0.1.35.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.35.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，640ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（78/78 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送发版并在真实 CPR `3.70.0` 宿主机升级后验证沙箱 iframe 复制按钮、单号/批量调度启停开关与立即停止检测任务效果。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.34`：移除 SIWC 联动页与弹窗中冗余的 `encryptionKey` 橙色提醒条
 
 - **需求**：用户实测 `v0.1.33` 成功检测到 `cpr-siwc` 并开启联动后，反馈 `encryptionKey` 橙色提醒条没有必要（`cpr-siwc` 默认基于实例 ID 派生 AES-256-GCM 密钥即可正常安全运行）。

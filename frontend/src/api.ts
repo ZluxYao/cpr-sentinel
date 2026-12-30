@@ -100,6 +100,11 @@ export const api = {
     quota5hLimitPercent?: number | null
     quota7dLimitPercent?: number | null
   }) => request<{ ok: boolean; account?: Record<string, unknown> }>('POST', 'api/accounts/update', payload),
+  setAccountsEnabled: (accountIds: string[], enabled: boolean) =>
+    request<{ ok: boolean; enabled: boolean; updatedIds: string[]; cancelledJobs: number }>('POST', 'api/accounts/enabled', {
+      accountIds,
+      enabled,
+    }),
   deleteAccounts: (accountIds: string[], reason?: string) =>
     request<{ ok: boolean; deletedIds: string[]; deletedCount: number }>('POST', 'api/accounts/delete', {
       accountIds,

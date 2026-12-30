@@ -18,6 +18,7 @@ import {
 } from '@lucide/vue'
 import ViewportDialog from './ViewportDialog.vue'
 import { api, date } from '../api'
+import { copyText, selectElementText } from '../clipboard'
 import type { Account, SiwcBeginResult, SiwcSlotView, SiwcStatus } from '../types'
 
 const open = defineModel<boolean>({ required: true })
@@ -102,12 +103,13 @@ async function generateUrl() {
 
 async function copyUrl() {
   if (!session.value?.authorizeUrl) return
-  try {
-    await navigator.clipboard.writeText(session.value.authorizeUrl)
+  const ok = await copyText(session.value.authorizeUrl)
+  if (ok) {
+    localError.value = ''
     copiedUrl.value = true
     setTimeout(() => { copiedUrl.value = false }, 2000)
-  } catch {
-    localError.value = '自动复制失败，请手动选中上方链接复制。'
+  } else {
+    localError.value = '浏览器限制了自动复制，请点击上方链接框一键全选后按 Ctrl+C / ⌘C 复制。'
   }
 }
 
@@ -371,7 +373,7 @@ async function runSync() {
             </ZButton>
           </div>
           <template v-if="session">
-            <div class="siwc-url-box">{{ session.authorizeUrl }}</div>
+            <div class="siwc-url-box" title="点击一键全选链接" @click="selectElementText">{{ session.authorizeUrl }}</div>
             <div class="siwc-btn-row">
               <ZButton size="small" @click="copyUrl">
                 <template #icon><Copy :size="13" /></template>{{ copiedUrl ? '已复制' : '复制链接' }}

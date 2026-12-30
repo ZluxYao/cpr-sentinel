@@ -584,6 +584,9 @@
 
 /* Status & live load (concurrency / sessions / RPM) cell */
 .status-load-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.status-top-row { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.status-switch-wrap { display: inline-flex; align-items: center; flex-shrink: 0; }
+.status-switch { transform: scale(0.76); transform-origin: left center; margin-right: -8px; }
 .load-metrics { display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.3; color: var(--label-3); width: 100%; }
 .load-metrics-btn {
   display: flex; flex-direction: column; gap: 2px; width: 100%;

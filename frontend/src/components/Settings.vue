@@ -13,6 +13,7 @@ import PassiveHelp from './PassiveHelp.vue'
 import { createRequestId } from '../request-id'
 import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGroupList } from '../schedules'
 import { api, date, statusLabels } from '../api'
+import { copyText } from '../clipboard'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
 import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
@@ -601,20 +602,11 @@ async function copyWeComAiPrompt() {
     '## 可用变量清单',
     varLines,
   ].join('\n')
-  try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(prompt)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = prompt
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
+  const ok = await copyText(prompt)
+  if (ok) {
     wecomCopyNotice.value = '已复制模板与全部变量清单，可直接发给 AI 修改后再粘贴回下方输入框。'
     setTimeout(() => { wecomCopyNotice.value = '' }, 4000)
-  } catch {
+  } else {
     emit('error', '复制失败，请手动选中下方模板内容复制。')
   }
 }
@@ -912,11 +904,10 @@ function exportConfig() {
   fileNotice.value = '已导出当前已保存的参数；可复制下方 JSON 并保存为 cpr-sentinel-config.json。'
 }
 async function copyConfig() {
-  try {
-    if (navigator.clipboard) { await navigator.clipboard.writeText(exportedJson.value) }
-    else { exportedField.value?.select(); if (!document.execCommand('copy')) throw new Error('copy failed') }
+  const ok = await copyText(exportedJson.value)
+  if (ok) {
     fileNotice.value = '配置已复制，请保存为 cpr-sentinel-config.json。'
-  } catch {
+  } else {
     exportedField.value?.select()
     fileNotice.value = '请复制已选中的 JSON，并保存为 cpr-sentinel-config.json。'
   }

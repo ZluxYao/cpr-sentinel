@@ -4,6 +4,7 @@ import { Check, Copy, FileText, LoaderCircle } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import ViewportDialog from './ViewportDialog.vue'
 import { date } from '../api'
+import { copyText } from '../clipboard'
 import type { Account, AccountTimelineDetail } from '../types'
 
 const open = defineModel<boolean>({ required: true })
@@ -57,12 +58,11 @@ const activeBar = computed(() => {
 })
 
 async function copyBarPreview(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
+  if (await copyText(text)) {
     copiedBar.value = true
     clearTimeout(copiedTimer)
     copiedTimer = setTimeout(() => { copiedBar.value = false }, 1800)
-  } catch { /* ignore clipboard errors in restricted contexts */ }
+  }
 }
 
 function formatDurMs(ms: number): string {

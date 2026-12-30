@@ -1600,11 +1600,22 @@ pub async fn set_account_enabled(
     account_id: &str,
     enabled: bool,
 ) -> Result<(), PluginFault> {
+    set_accounts_enabled(host, &[account_id.to_owned()], enabled).await
+}
+
+pub async fn set_accounts_enabled(
+    host: &HostClient,
+    account_ids: &[String],
+    enabled: bool,
+) -> Result<(), PluginFault> {
+    if account_ids.is_empty() {
+        return Err(fault("请选择要操作的账户"));
+    }
     admin(
         host,
         "POST",
         "/api/admin/accounts/batch-update",
-        Some(json!({"accountIds": [account_id], "enabled": enabled})),
+        Some(json!({"accountIds": account_ids, "enabled": enabled})),
     )
     .await?;
     Ok(())

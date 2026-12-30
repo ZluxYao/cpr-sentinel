@@ -854,6 +854,28 @@ impl Manager {
         }
         Ok(())
     }
+    pub async fn cancel_accounts(
+        &mut self,
+        host: &HostClient,
+        account_ids: &[String],
+        reason: &str,
+    ) -> Result<usize, PluginFault> {
+        if account_ids.is_empty() {
+            return Ok(0);
+        }
+        let target: BTreeSet<&str> = account_ids.iter().map(String::as_str).collect();
+        let mut cancelled = 0usize;
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].0.active() && target.contains(self.jobs[i].0.account_id.as_str()) {
+                self.jobs[i]
+                    .0
+                    .finish("cancelled", "inconclusive", reason, now());
+                self.save_job(host, i).await?;
+                cancelled += 1;
+            }
+        }
+        Ok(cancelled)
+    }
     pub async fn delete_job(&mut self, host: &HostClient, id: &str) -> Result<(), PluginFault> {
         let i = self
             .jobs
