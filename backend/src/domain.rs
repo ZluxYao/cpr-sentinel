@@ -420,6 +420,8 @@ pub struct DetectionConfig {
     #[serde(default = "default_challenges_per_round")]
     pub challenges_per_round: u32,
 }
+pub const MAX_PROBE_CONCURRENCY: u32 = 100;
+
 fn default_probe_model() -> String {
     ASTRA_MODEL.into()
 }
@@ -427,7 +429,7 @@ fn default_challenges_per_round() -> u32 {
     1
 }
 fn default_max_concurrency() -> u32 {
-    12
+    0
 }
 fn default_probe_jitter_max_ms() -> u32 {
     1500
@@ -866,8 +868,10 @@ impl Config {
         if !(1..=3).contains(&self.challenges_per_round) {
             return Err("每轮挑战数须为1至3".into());
         }
-        if !(1..=16).contains(&self.max_concurrency) {
-            return Err("并行检测数须为1至16（受宿主单次回调最大并发流限制）".into());
+        if self.max_concurrency > MAX_PROBE_CONCURRENCY {
+            return Err(format!(
+                "并行检测数须为0至{MAX_PROBE_CONCURRENCY}（0 表示不限排队，最多 {MAX_PROBE_CONCURRENCY} 路全并发）"
+            ));
         }
         if self.probe_jitter_max_ms > 30_000 {
             return Err("随机错峰延迟须为0至30000毫秒".into());

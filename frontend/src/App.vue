@@ -884,7 +884,7 @@ const snapshot = computed(() => {
   const r = report.value, c = r?.config
   if (!r || !c) return []
   const planRows = r.plan ? [
-    ['定时计划', r.plan.name], ['计量 Key', c.keyId], ['并行上限', c.maxConcurrency],
+    ['定时计划', r.plan.name], ['计量 Key', c.keyId], ['并行上限', c.maxConcurrency === 0 ? '不限（最多 100）' : c.maxConcurrency],
     ['确认降智后停用', c.autoDisable?'是':'否'], ['降智移组',c.autoMoveGroup?groupName(c.targetGroupId):'关闭'],
   ] : []
   const common = [
@@ -2302,7 +2302,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <span id="ov-all-foot" class="ov-foot">可检测 {{ detectable }}<template v-if="quotaPausedCount"> · 额度暂停 {{ quotaPausedCount }}</template> · 已停用 {{ disabledCount }}</span>
         </button>
         <button type="button" class="ov-tile ov-filter" :class="[{ active: listMode==='queue' }, activeJobs ? 'tone-primary' : '']" :aria-pressed="listMode==='queue'" :aria-label="`检测队列 ${activeJobs}`" aria-describedby="ov-queue-foot" @click="resultFilter='';queueOnly=true">
-          <span class="ov-head"><span class="ov-icon"><Activity :size="15" /></span><span class="ov-label">检测队列</span></span>
+          <span class="ov-head"><span class="ov-icon"><Activity :size="15" /></span><span class="ov-label">检测队列</span><span v-if="config" class="pill sm tone-neutral">{{ config.maxConcurrency === 0 ? '不限并行' : `并行 ${config.maxConcurrency}` }}</span></span>
           <span class="ov-value tabular"><span v-if="firstLoad" class="skeleton" aria-hidden="true" /><template v-else>{{ activeJobs }}</template></span>
           <span id="ov-queue-foot" class="ov-foot">{{ activeJobs ? `进行中 ${runningJobs} · 排队 ${activeJobs - runningJobs}` : '当前空闲' }}</span>
         </button>
@@ -2572,6 +2572,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         <Transition name="ui-reveal"><div v-if="activeJobs" class="queue-bar" role="region" aria-label="检测队列">
           <span class="queue-text"><Activity :size="15" aria-hidden="true" /><span>队列中 <b class="tabular">{{ activeJobs }}</b> 个检测任务</span><span class="queue-parts">{{ queueBreakdown }}</span></span>
           <span class="queue-actions">
+            <ZButton size="small" :disabled="busy" title="调整并行检测数（可设 0 不限排队，最高 100 路全并发）" @click="settingsSection='request'; tab='settings'">调整并行数</ZButton>
             <ZButton v-if="manualJobs" size="small" :disabled="busy" :loading="pending==='cancel:manual'" @click="cancel(undefined,'manual')"><template #icon><Square :size="12" /></template>停止手动队列</ZButton>
             <ZButton v-if="scheduledJobs" size="small" :disabled="busy" :loading="pending==='cancel:schedule'" @click="cancel(undefined,'schedule')"><template #icon><Square :size="12" /></template>停止自动队列</ZButton>
             <ZButton v-if="passiveJobs" size="small" :disabled="busy" :loading="pending==='cancel:passive'" @click="cancel(undefined,'passive')"><template #icon><Square :size="12" /></template>停止被动触发队列</ZButton>

@@ -2421,65 +2421,118 @@ pub async fn execute(
             }
             body
         };
-        let r = host
-            .call(
-                "host.model.execute_stream",
-                serde_json::to_value(model_execute_request(&job.account_id, &cfg.key_id, model))
-                    .unwrap(),
-                serde_json::to_vec(&body).unwrap(),
-            )
-            .await
-            .map_err(|e| e.into_plugin_fault())?;
-        let result: ModelStreamResult =
-            serde_json::from_value(r.result).map_err(|_| fault("宿主模型流格式无效"))?;
-        request_id = Some(result.request_id);
-        progress.phase(&job.id, "waiting_response", json!({"requestId":request_id}));
-        stream = Some(result.stream.clone());
-        let mut last_update = tokio::time::Instant::now() - std::time::Duration::from_secs(1);
-        loop {
+        let req_params =
+            serde_json::to_value(model_execute_request(&job.account_id, &cfg.key_id, model))
+                .unwrap();
+        let req_body = serde_json::to_vec(&body).unwrap();
+        // CPR caps `host.model.execute_stream` at 16 open streams per callback
+        // (`MAX_MODEL_STREAMS_PER_CALL`), whereas `host.model.execute` buffers up to
+        // 1 MiB without consuming stream slots (scales up to 100+ concurrent probes).
+        let prefer_buffered = method != DetectionMethod::Fingerprint
+            || cfg.max_concurrency == 0
+            || cfg.max_concurrency > 16;
+        let mut use_stream = !prefer_buffered;
+        if prefer_buffered {
+            progress.phase(&job.id, "waiting_response", json!({}));
+            match host
+                .call("host.model.execute", req_params.clone(), req_body.clone())
+                .await
+                .map_err(|e| e.into_plugin_fault())
+            {
+                Ok(r) => {
+                    let result: ModelExecuteResult = serde_json::from_value(r.result)
+                        .map_err(|_| fault("宿主模型执行结果格式无效"))?;
+                    request_id = Some(result.request_id);
+                    let batch = if r.payload.is_empty() && result.events == 0 {
+                        ModelEventBatch::default()
+                    } else {
+                        ModelEventBatch::decode(&r.payload).map_err(|_| fault("流事件格式无效"))?
+                    };
+                    if batch.events.len() != result.events as usize {
+                        return Err(fault("流事件数量不一致"));
+                    }
+                    for e in batch.events {
+                        if let Some(w) = e.wire {
+                            if w.protocol != "openai" {
+                                return Err(fault("模型协议无效"));
+                            }
+                            if response.terminal.is_none() {
+                                response.wire(w.payload)?;
+                            }
+                        }
+                    }
+                    progress.phase(
+                        &job.id,
+                        "receiving",
+                        json!({"requestId":request_id,"receivedBytes":response.received_bytes,
+                            "outputBytes":response.output_bytes(),"reasoningBytes":response.reasoning_bytes()}),
+                    );
+                }
+                Err(err)
+                    if err.code == ErrorCode::Capacity
+                        && err.message.contains("requires streaming") =>
+                {
+                    use_stream = true;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        if use_stream {
             let r = host
-                .call(
-                    "host.model.stream_read",
-                    json!({"stream":result.stream,"maximum_bytes":262144}),
-                    vec![],
-                )
+                .call("host.model.execute_stream", req_params, req_body)
                 .await
                 .map_err(|e| e.into_plugin_fault())?;
-            let state: ModelStreamReadResult =
-                serde_json::from_value(r.result).map_err(|_| fault("流状态格式无效"))?;
-            let batch = if r.payload.is_empty() && state.events == 0 {
-                ModelEventBatch::default()
-            } else {
-                ModelEventBatch::decode(&r.payload).map_err(|_| fault("流事件格式无效"))?
-            };
-            if batch.events.len() != state.events as usize {
-                return Err(fault("流事件数量不一致"));
-            }
-            for e in batch.events {
-                if let Some(w) = e.wire {
-                    if w.protocol != "openai" {
-                        return Err(fault("模型协议无效"));
-                    }
-                    if response.terminal.is_none() {
-                        response.wire(w.payload)?;
+            let result: ModelStreamResult =
+                serde_json::from_value(r.result).map_err(|_| fault("宿主模型流格式无效"))?;
+            request_id = Some(result.request_id);
+            progress.phase(&job.id, "waiting_response", json!({"requestId":request_id}));
+            stream = Some(result.stream.clone());
+            let mut last_update = tokio::time::Instant::now() - std::time::Duration::from_secs(1);
+            loop {
+                let r = host
+                    .call(
+                        "host.model.stream_read",
+                        json!({"stream":result.stream,"maximum_bytes":262144}),
+                        vec![],
+                    )
+                    .await
+                    .map_err(|e| e.into_plugin_fault())?;
+                let state: ModelStreamReadResult =
+                    serde_json::from_value(r.result).map_err(|_| fault("流状态格式无效"))?;
+                let batch = if r.payload.is_empty() && state.events == 0 {
+                    ModelEventBatch::default()
+                } else {
+                    ModelEventBatch::decode(&r.payload).map_err(|_| fault("流事件格式无效"))?
+                };
+                if batch.events.len() != state.events as usize {
+                    return Err(fault("流事件数量不一致"));
+                }
+                for e in batch.events {
+                    if let Some(w) = e.wire {
+                        if w.protocol != "openai" {
+                            return Err(fault("模型协议无效"));
+                        }
+                        if response.terminal.is_none() {
+                            response.wire(w.payload)?;
+                        }
                     }
                 }
-            }
-            if last_update.elapsed() >= std::time::Duration::from_millis(250) || state.end {
-                progress.phase(
-                    &job.id,
-                    "receiving",
-                    json!({"requestId":request_id,"receivedBytes":response.received_bytes,
-                        "outputBytes":response.output_bytes(),"reasoningBytes":response.reasoning_bytes()}),
-                );
-                last_update = tokio::time::Instant::now();
-            }
-            if state.end {
-                stream = None;
-            }
-            // 终止事件不是宿主 EOF；继续读取让会话完成终结，避免成功请求被 close 成取消。
-            if state.end {
-                break;
+                if last_update.elapsed() >= std::time::Duration::from_millis(250) || state.end {
+                    progress.phase(
+                        &job.id,
+                        "receiving",
+                        json!({"requestId":request_id,"receivedBytes":response.received_bytes,
+                            "outputBytes":response.output_bytes(),"reasoningBytes":response.reasoning_bytes()}),
+                    );
+                    last_update = tokio::time::Instant::now();
+                }
+                if state.end {
+                    stream = None;
+                }
+                // 终止事件不是宿主 EOF；继续读取让会话完成终结，避免成功请求被 close 成取消。
+                if state.end {
+                    break;
+                }
             }
         }
         Ok::<(), PluginFault>(())

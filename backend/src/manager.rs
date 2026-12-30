@@ -2369,7 +2369,12 @@ impl Manager {
             .unwrap_or_default()
     }
     fn concurrency(&self) -> usize {
-        self.control.config.max_concurrency.max(1) as usize
+        let configured = self.control.config.max_concurrency;
+        if configured == 0 {
+            crate::domain::MAX_PROBE_CONCURRENCY as usize
+        } else {
+            configured.min(crate::domain::MAX_PROBE_CONCURRENCY) as usize
+        }
     }
     /// Leave room at the end of the callback to persist every result in a
     /// parallel wave before the host cancels the maintenance RPC. Larger waves

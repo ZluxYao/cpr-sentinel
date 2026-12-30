@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.39`：突破 16 路并发流限制，支持「不限排队（0）」或自定义 `1–100` 并行检测数
+
+- **需求 / 问题**：用户反馈检测排队太慢，希望像此前 `sub2api` 插件一样可不排队或自由设置高并发数。
+- **调研结论**：
+  - `sub2api/plugins/account-monitor` 手动测试支持 `1–100` 并发且自动检测独立并行；
+  - 核对 CPR `3.70.0` 宿主源码（[callback/model.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-plugin/runtime/src/callback/model.rs#L39) 与 [rpc/contract.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-plugin/runtime/src/rpc/contract.rs#L35-L42)）：只有 `host.model.execute_stream` 受限于 `MAX_MODEL_STREAMS_PER_CALL = 16`，而缓冲执行接口 **`host.model.execute`** 不占用 `model_streams` 槽位（单次回调允许 320 个宿主调用、1 MiB 缓冲），完全可支撑 100 路同时探测。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)：`execute` 对题库 / 音频 / `top_p` 及高并发（`max_concurrency == 0 || > 16`）自动改用 `host.model.execute` 缓冲执行（共用 `ModelEventBatch` 解码逻辑），若返回 `"requires streaming"` 自动回退 `host.model.execute_stream`；低并发指纹检测保持流式以保留超时部分正文抢救与现有冒烟兼容；
+  - 后端 [domain.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/domain.rs) & [manager.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/manager.rs)：`max_concurrency` 放开至 `0..=100`（`0` 表示不限排队，实际并发上限 `MAX_PROBE_CONCURRENCY = 100`；新配置默认值改为 `0`）；
+  - 前端 [Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue) & [App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)：「并行检测数」输入放开至 `0–100` 并更新说明；主页「检测队列」概览卡展示当前并行上限胶囊，队列条新增「调整并行数」快捷跳转；
+  - 版本与文档：升级至 `0.1.39`，新增 [v0.1.39.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.39.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，607ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（80/80 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送并在真实 CPR `3.70.0` 宿主机升级 `v0.1.39`、将「并行检测数」设为 `0`（不限排队）或 `50–100` 实测大批量同时检测耗时与宿主稳定性。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.38`：修复请求日志将 `running` 误显为「失败」与成功行误显「未分类」，默认筛选改为「近 3 小时 + 仅失败」
 
 - **问题 / 需求**：用户实测 `v0.1.37`「请求日志」截图反馈：正在进行的 HTTP 200 请求被误标为红色「失败 · 未分类」，成功行也带「未分类」；希望默认筛选改为「近 3 小时 + 仅失败」，且优化最右侧「用量 / 耗时」列避免裁切。

@@ -775,9 +775,9 @@ const requestNumbers: NumberField[] = [
   { key: 'timeoutSeconds', label: '单次请求超时（秒）', min: 0, step: 1, help: '默认 120 秒，0 表示仅受宿主调用预算限制。',
     detail: '执行时会提前预留校验和保存时间；页面即时执行预算为 170 秒，后台维护预算为 180 秒，默认 120 秒请求可完整等待，更长请求仍受本次剩余预算约束。预算内收到的部分正文通过样本校验后可接纳；仅推理内容不能作为样本。' },
   { key: 'triggerCooldownMinutes', label: '检测冷却时间（分钟）', min: 0, max: 1440, step: 1, help: '被动检测与日志触发按账户共用，手动和定时不受限制。默认 30，设为 0 关闭冷却。' },
-  { key: 'maxConcurrency', label: '并行检测数（批内同时探测账户数）', min: 1, max: 16, step: 1, help: '默认 12，上限 16（CPR 宿主单次回调最大并发流限制）；调到 16 可大幅缩短批量排队时间。',
-    detail: '同一后台回调内最多并行检测的账户数；CPR 宿主硬限制单次回调最多 16 路并发流。40+ 账号设为 16 搭配随机错峰，通常 10 秒内即可全部测完，避免长时间排队。' },
-  { key: 'probeJitterMaxMs', label: '随机错峰延迟（毫秒）', min: 0, max: 30000, step: 100, help: '默认 1500ms（0–30000）；每个探测在 0~N 毫秒内随机错峰发出，避免高并发同毫秒扎堆。' },
+  { key: 'maxConcurrency', label: '并行检测数（0 = 不限排队）', min: 0, max: 100, step: 1, help: '0 表示不限排队（最多 100 路全并发，同 sub2），也可自定义 1–100；推荐设为 0 或 50–100。',
+    detail: '题库 / 音频 / top_p 及高并发检测自动走 CPR 缓冲执行接口（host.model.execute），不再受 16 路流句柄限制；设为 0 时所有待测账号一次性并发发出，彻底告别分批排队。' },
+  { key: 'probeJitterMaxMs', label: '随机错峰延迟（毫秒）', min: 0, max: 30000, step: 100, help: '默认 1500ms（0–30000）；设为 0 关闭错峰延迟立刻全发，高并发时可留 300–1500ms 防同毫秒扎堆。' },
 ]
 const ruleNumbers: NumberField[] = [
   { key: 'confirmationRounds', label: '连续确认轮数', min: 1, max: 5, help: '每种方法独立计算连续命中轮数（1–5）。' },
