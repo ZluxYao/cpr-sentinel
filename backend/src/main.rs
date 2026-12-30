@@ -78,6 +78,9 @@ fn registration() -> ManagementRegistration {
         ("GET", "api/accounts"),
         ("GET", "api/concurrency/models"),
         ("GET", "api/usage/today"),
+        ("GET", "api/logs/requests"),
+        ("GET", "api/logs/detail"),
+        ("GET", "api/logs/upstream-errors"),
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
         ("POST", "api/accounts/update"),
@@ -363,6 +366,88 @@ async fn handle(
         );
         *runtime.today_usage_cache.lock().unwrap() = Some((now_ms, payload.clone()));
         return Ok(payload);
+    }
+    if route == ("GET", "api/logs/requests") {
+        let page = query(&call.request, "page").parse::<u32>().unwrap_or(1);
+        let page_size = query(&call.request, "pageSize")
+            .parse::<u16>()
+            .unwrap_or(30);
+        let range = query(&call.request, "range");
+        let status = query(&call.request, "status");
+        let error_origin = query(&call.request, "errorOrigin");
+        let client_api_key_name = query(&call.request, "keyName");
+        let account_search = query(&call.request, "account");
+        let model = query(&call.request, "model");
+        let provider = query(&call.request, "provider");
+        let probe_key_id = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.key_id.trim().to_owned()
+        };
+        let params = host::UsageRecordsQueryParams {
+            page,
+            page_size,
+            range: &range,
+            status: &status,
+            error_origin: &error_origin,
+            client_api_key_name: &client_api_key_name,
+            account_search: &account_search,
+            model: &model,
+            provider: &provider,
+        };
+        let (data, keys_res) = tokio::join!(host::usage_records(h, &params), async {
+            if probe_key_id.is_empty() {
+                Ok(vec![])
+            } else {
+                host::keys(h).await
+            }
+        });
+        let mut payload = data?;
+        let probe_key_name = keys_res
+            .ok()
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|k| k.id == probe_key_id)
+                    .map(|k| k.name)
+            })
+            .filter(|n| !n.trim().is_empty());
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "probeKeyName".into(),
+                probe_key_name.map(Value::String).unwrap_or(Value::Null),
+            );
+        }
+        return Ok(payload);
+    }
+    if route == ("GET", "api/logs/detail") {
+        let id = query(&call.request, "id");
+        return host::usage_record_detail(h, &id).await;
+    }
+    if route == ("GET", "api/logs/upstream-errors") {
+        let page = query(&call.request, "page").parse::<u32>().unwrap_or(1);
+        let page_size = query(&call.request, "pageSize")
+            .parse::<u16>()
+            .unwrap_or(30);
+        let range = query(&call.request, "range");
+        let search = query(&call.request, "search");
+        let model = query(&call.request, "model");
+        let provider = query(&call.request, "provider");
+        let account_id = query(&call.request, "accountId");
+        let request_id = query(&call.request, "requestId");
+        return host::ops_errors(
+            h,
+            &host::OpsErrorsQueryParams {
+                page,
+                page_size,
+                range: &range,
+                search: &search,
+                model: &model,
+                provider: &provider,
+                account_id: &account_id,
+                request_id: &request_id,
+            },
+        )
+        .await;
     }
     if route == ("POST", "api/accounts/refresh") {
         let body: Value = if call.payload.is_empty() {
@@ -2221,6 +2306,9 @@ mod tests {
             ("GET", "api/accounts"),
             ("GET", "api/concurrency/models"),
             ("GET", "api/usage/today"),
+            ("GET", "api/logs/requests"),
+            ("GET", "api/logs/detail"),
+            ("GET", "api/logs/upstream-errors"),
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),

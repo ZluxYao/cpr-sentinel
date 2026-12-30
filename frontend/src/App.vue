@@ -9,6 +9,7 @@ import { ZSwitch } from '@codex-proxy/ui/switch'
 import { ZTable, type TableColumn, type TableSort } from '@codex-proxy/ui/table'
 import { ZPagination } from '@codex-proxy/ui/pagination'
 import ViewportDialog from './components/ViewportDialog.vue'
+import LogsView from './components/LogsView.vue'
 import Observations from './components/Observations.vue'
 import HealthCell from './components/HealthCell.vue'
 import ProbeBarTooltip from './components/ProbeBarTooltip.vue'
@@ -37,7 +38,7 @@ const accountsLoading = ref(false), accountsReady = ref(false), accountsError = 
 const progressError = ref('')
 // Which action is running, so only the control that started it shows a spinner.
 const pending = ref(''), scrolled = ref(false)
-const tabs = [{ key:'accounts', label:'账户检测', icon:Users }, { key:'lifecycle', label:'生命周期', icon:Layers }, { key:'settings', label:'参数配置', icon:Settings2 }, { key:'history', label:'检测历史', icon:History }, { key:'observations', label:'请求观测', icon:Radio }]
+const tabs = [{ key:'accounts', label:'账户检测', icon:Users }, { key:'logs', label:'请求日志', icon:ScrollText }, { key:'lifecycle', label:'生命周期', icon:Layers }, { key:'settings', label:'参数配置', icon:Settings2 }, { key:'history', label:'检测历史', icon:History }, { key:'observations', label:'请求观测', icon:Radio }]
 const focusLifecycleId = ref<string | null>(null)
 function openLifecycleFor(accountId: string) {
   focusLifecycleId.value = accountId
@@ -2579,6 +2580,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         </div></Transition>
       </section>
     </div>
+
+    <LogsView v-else-if="tab==='logs'" key="logs" @error="error=$event" />
 
     <LifecycleView v-else-if="tab==='lifecycle'" key="lifecycle" :focus-account-id="focusLifecycleId" :region-presets="regionPresets" @clear-focus="focusLifecycleId=null" @error="error=$event" @notice="notice=$event" @migrated="loadConfig(); loadAccounts(); loadHealth()" />
 

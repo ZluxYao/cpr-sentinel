@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, RequestLogDetail, RequestLogPage, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, UpstreamErrorPage, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -62,6 +62,52 @@ export const api = {
   },
   normalConcurrency: (refresh = false) => request<NormalConcurrencyResponse>('GET', refresh ? 'api/concurrency/models?refresh=1' : 'api/concurrency/models'),
   todayUsage: (refresh = false) => request<TodayUsageSummary>('GET', refresh ? 'api/usage/today?refresh=1' : 'api/usage/today'),
+  logsRequests: (params: {
+    page?: number
+    pageSize?: number
+    range?: string
+    status?: string
+    errorOrigin?: string
+    keyName?: string
+    account?: string
+    model?: string
+    provider?: string
+  }) => {
+    const q = new URLSearchParams()
+    if (params.page) q.set('page', String(params.page))
+    if (params.pageSize) q.set('pageSize', String(params.pageSize))
+    if (params.range) q.set('range', params.range)
+    if (params.status) q.set('status', params.status)
+    if (params.errorOrigin) q.set('errorOrigin', params.errorOrigin)
+    if (params.keyName?.trim()) q.set('keyName', params.keyName.trim())
+    if (params.account?.trim()) q.set('account', params.account.trim())
+    if (params.model?.trim()) q.set('model', params.model.trim())
+    if (params.provider?.trim()) q.set('provider', params.provider.trim())
+    return request<RequestLogPage>('GET', `api/logs/requests?${q.toString()}`)
+  },
+  logsDetail: (id: string) =>
+    request<RequestLogDetail>('GET', `api/logs/detail?id=${encodeURIComponent(id)}`),
+  logsUpstreamErrors: (params: {
+    page?: number
+    pageSize?: number
+    range?: string
+    search?: string
+    model?: string
+    provider?: string
+    accountId?: string
+    requestId?: string
+  }) => {
+    const q = new URLSearchParams()
+    if (params.page) q.set('page', String(params.page))
+    if (params.pageSize) q.set('pageSize', String(params.pageSize))
+    if (params.range) q.set('range', params.range)
+    if (params.search?.trim()) q.set('search', params.search.trim())
+    if (params.model?.trim()) q.set('model', params.model.trim())
+    if (params.provider?.trim()) q.set('provider', params.provider.trim())
+    if (params.accountId?.trim()) q.set('accountId', params.accountId.trim())
+    if (params.requestId?.trim()) q.set('requestId', params.requestId.trim())
+    return request<UpstreamErrorPage>('GET', `api/logs/upstream-errors?${q.toString()}`)
+  },
   models: (key: string) => request<{ models: string[] }>('GET', `api/models?keyId=${encodeURIComponent(key)}`),
   progress: (since?: string) => request<{ revision: string; changed: boolean; healthRevision?: number; dispatchReady?: boolean; jobs: Job[] | null; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }>('GET', `api/progress${since === undefined ? '' : `?since=${encodeURIComponent(since)}`}`),
   jobs: () => request<{ jobs: Job[]; banks: Banks; scheduleStates?: ScheduleStates; nextDue: number | null; scheduleError: string | null; errorTrigger?: ErrorTrigger }>('GET', 'api/jobs'),

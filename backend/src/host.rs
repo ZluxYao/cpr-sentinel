@@ -1137,6 +1137,167 @@ pub async fn request_logs(
     Ok(result)
 }
 
+#[derive(Default)]
+pub struct UsageRecordsQueryParams<'a> {
+    pub page: u32,
+    pub page_size: u16,
+    pub range: &'a str,
+    pub status: &'a str,
+    pub error_origin: &'a str,
+    pub client_api_key_name: &'a str,
+    pub account_search: &'a str,
+    pub model: &'a str,
+    pub provider: &'a str,
+}
+
+#[derive(Default)]
+pub struct OpsErrorsQueryParams<'a> {
+    pub page: u32,
+    pub page_size: u16,
+    pub range: &'a str,
+    pub search: &'a str,
+    pub model: &'a str,
+    pub provider: &'a str,
+    pub account_id: &'a str,
+    pub request_id: &'a str,
+}
+
+fn append_time_range_query(
+    s: &mut url::form_urlencoded::Serializer<'_, String>,
+    range: &str,
+    now_ms: u64,
+) {
+    match range.trim() {
+        "1h" | "24h" => {
+            let span_ms = if range.trim() == "1h" {
+                3_600_000u64
+            } else {
+                24 * 3_600_000u64
+            };
+            let start_ms = now_ms.saturating_sub(span_ms);
+            if let Some(dt) =
+                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(start_ms as i64)
+            {
+                s.append_pair(
+                    "startTime",
+                    &dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                );
+            } else {
+                s.append_pair("period", "today");
+            }
+        }
+        "7d" => {
+            s.append_pair("period", "7d");
+        }
+        "30d" => {
+            s.append_pair("period", "30d");
+        }
+        _ => {
+            s.append_pair("period", "today");
+        }
+    }
+}
+
+pub fn build_usage_records_query(p: &UsageRecordsQueryParams<'_>, now_ms: u64) -> String {
+    let page = p.page.max(1);
+    let page_size = p.page_size.clamp(1, 100);
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("currentPage", &page.to_string());
+    s.append_pair("pageSize", &page_size.to_string());
+    let status = match p.status.trim() {
+        "success" => "success",
+        "error" => "error",
+        _ => "all",
+    };
+    s.append_pair("status", status);
+    if status == "error"
+        && matches!(
+            p.error_origin.trim(),
+            "upstream" | "proxy" | "connection" | "unknown"
+        )
+    {
+        s.append_pair("errorOrigin", p.error_origin.trim());
+    }
+    append_time_range_query(&mut s, p.range, now_ms);
+    if !p.client_api_key_name.trim().is_empty() {
+        s.append_pair("clientApiKeyName", p.client_api_key_name.trim());
+    }
+    if !p.account_search.trim().is_empty() {
+        s.append_pair("accountSearch", p.account_search.trim());
+    }
+    if !p.model.trim().is_empty() {
+        s.append_pair("model", p.model.trim());
+    }
+    if !p.provider.trim().is_empty() {
+        s.append_pair("provider", p.provider.trim());
+    }
+    s.finish()
+}
+
+pub fn build_ops_errors_query(p: &OpsErrorsQueryParams<'_>, now_ms: u64) -> String {
+    let page = p.page.max(1);
+    let page_size = p.page_size.clamp(1, 100);
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("currentPage", &page.to_string());
+    s.append_pair("pageSize", &page_size.to_string());
+    append_time_range_query(&mut s, p.range, now_ms);
+    if !p.search.trim().is_empty() {
+        s.append_pair("search", p.search.trim());
+    }
+    if !p.model.trim().is_empty() {
+        s.append_pair("model", p.model.trim());
+    }
+    if !p.provider.trim().is_empty() {
+        s.append_pair("provider", p.provider.trim());
+    }
+    if !p.account_id.trim().is_empty() {
+        s.append_pair("accountId", p.account_id.trim());
+    }
+    if !p.request_id.trim().is_empty() {
+        s.append_pair("requestId", p.request_id.trim());
+    }
+    s.finish()
+}
+
+pub async fn usage_records(
+    host: &HostClient,
+    params: &UsageRecordsQueryParams<'_>,
+) -> Result<Value, PluginFault> {
+    let q = build_usage_records_query(params, now());
+    admin(host, "GET", &format!("/api/admin/usage/records?{q}"), None).await
+}
+
+pub async fn usage_record_detail(host: &HostClient, id: &str) -> Result<Value, PluginFault> {
+    let clean = id.trim();
+    if clean.is_empty() || clean.len() > 256 || clean.chars().any(char::is_control) {
+        return Err(fault("请求 ID 无效"));
+    }
+    let q = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("id", clean)
+        .finish();
+    admin(
+        host,
+        "GET",
+        &format!("/api/admin/usage/records/detail?{q}"),
+        None,
+    )
+    .await
+}
+
+pub async fn ops_errors(
+    host: &HostClient,
+    params: &OpsErrorsQueryParams<'_>,
+) -> Result<Value, PluginFault> {
+    let q = build_ops_errors_query(params, now());
+    admin(
+        host,
+        "GET",
+        &format!("/api/admin/operations/errors?{q}"),
+        None,
+    )
+    .await
+}
+
 pub async fn groups(host: &HostClient) -> Result<Vec<Group>, PluginFault> {
     let mut result = vec![];
     let mut seen = BTreeSet::new();
@@ -3114,6 +3275,58 @@ mod tests {
         assert_eq!(payload["weight"], 50);
         assert_eq!(payload["outboundProxyId"], "");
         assert_eq!(payload["modelAccess"]["mode"], "allowlist");
+    }
+
+    #[test]
+    fn builds_valid_usage_records_and_ops_errors_queries() {
+        let now_ms = 1_798_650_000_000u64;
+        let q1 = build_usage_records_query(
+            &UsageRecordsQueryParams {
+                page: 1,
+                page_size: 30,
+                range: "1h",
+                status: "all",
+                error_origin: "upstream", // must be omitted when status != "error"
+                account_search: "alice@example.com",
+                ..Default::default()
+            },
+            now_ms,
+        );
+        assert!(q1.contains("status=all"));
+        assert!(q1.contains("startTime="));
+        assert!(!q1.contains("period="));
+        assert!(!q1.contains("errorOrigin="));
+        assert!(q1.contains("accountSearch=alice%40example.com"));
+
+        let q2 = build_usage_records_query(
+            &UsageRecordsQueryParams {
+                page: 2,
+                page_size: 50,
+                range: "today",
+                status: "error",
+                error_origin: "upstream",
+                ..Default::default()
+            },
+            now_ms,
+        );
+        assert!(q2.contains("status=error"));
+        assert!(q2.contains("errorOrigin=upstream"));
+        assert!(q2.contains("period=today"));
+        assert!(!q2.contains("startTime="));
+
+        let q3 = build_ops_errors_query(
+            &OpsErrorsQueryParams {
+                page: 1,
+                page_size: 20,
+                range: "24h",
+                search: "429",
+                ..Default::default()
+            },
+            now_ms,
+        );
+        assert!(q3.contains("startTime="));
+        assert!(!q3.contains("period="));
+        assert!(q3.contains("search=429"));
     }
 
     #[test]

@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.37`：新增「请求日志（上下游全链路）」页面，清晰拆解下游与上游视图
+
+- **需求**：用户反馈原版日志查看不够清晰，希望新增日志模块并明确拆分为「下游部分」与「上游部分」。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：
+    - 新增无锁管理路由 `GET api/logs/requests`（透传 CPR `/api/admin/usage/records` 并附带 `probeKeyName` 供前端一键排除检测 Key 探针日志）、`GET api/logs/detail`（透传 `/api/admin/usage/records/detail` 获取完整上下游明细与 `attempts[]` 重试轨迹）、`GET api/logs/upstream-errors`（透传 `/api/admin/operations/errors` 专注上游中间失败与换号重试）；总路由 54 条（≤ 64 上限），并新增查询参数校验单测确保严守 CPR `deny_unknown_fields` 与时间/状态互斥规则；
+  - 前端 [LogsView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LogsView.vue)（新增）、[types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)：
+    - 顶部导航新增「请求日志」页，支持「上下游全链路」与「仅看上游异常」双视角、时间范围（1h/今日/24h/7d）、状态、故障归属、账号/Key/模型筛选、默认排除检测 Key 与 10 秒自动刷新；
+    - 列表页明确左右分栏展示「↓ 下游部分（客户端 → 网关）」与「↑ 上游部分（网关 → 账号池）」以及用量/耗时/TPS/缓存率；
+    - 点击行弹出「上下游全链路诊断详情」弹窗：左右双卡对比下游与上游全字段、阶段耗时瀑布条、上游原始错误结构及每次上游尝试 `attempts[]` 时间线；
+  - 版本与文档：递增补丁版本至 `0.1.37`（`plugin.json`、`backend/Cargo.toml`、`frontend/package.json`），新增 [v0.1.37.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.37.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（79 项单测 + 1 项 `host_compatibility`，80/80 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送并在真实 CPR `3.70.0` 宿主机升级 `v0.1.37` 后验证真实请求日志上下游分栏与详情弹窗表现。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.36`：主表每号新增实时「平均 TPS」与「错误率」（近 1 小时滑动窗口 + 当日持久化回退）
 
 - **需求**：用户希望在主页面每个账号行直接看到平均 TPS（输出速率）与错误率，便于直观对比单号质量与稳定性。

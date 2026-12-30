@@ -504,5 +504,231 @@ export interface SiwcBeginResult {
   agentName: string
   expiresAtMs: number
 }
+export interface LogTokenDetails {
+  inputTokens?: number | null
+  outputTokens?: number | null
+  cachedInputTokens?: number | null
+  cacheWriteInputTokens?: number | null
+  reasoningOutputTokens?: number | null
+  totalTokens?: number | null
+  inputTokensDisplay?: string
+  outputTokensDisplay?: string
+  cachedInputTokensDisplay?: string
+  totalTokensDisplay?: string
+}
+export interface LogBillingView {
+  longContextBillingApplied?: boolean
+  inputAmountDisplay?: string
+  outputAmountDisplay?: string
+  cacheReadAmountDisplay?: string
+  cacheWriteAmountDisplay?: string
+  totalAmountDisplay?: string
+  serviceTierDisplay?: string
+  multiplierDisplay?: string
+}
+export interface LogLatencyDetails {
+  admissionDecisionMs?: number | null
+  accountSelectionWaitMs?: number | null
+  capacityUsedSlots?: number | null
+  capacityTotalSlots?: number | null
+  transportDecisionWaitMs?: number | null
+  wsConnectMs?: number | null
+  upstreamHeadersMs?: number | null
+  firstEventMs?: number | null
+  firstReasoningMs?: number | null
+  firstTextMs?: number | null
+  openaiProcessingMs?: number | null
+  upstreamResponseMs?: number | null
+  upstreamApiOverheadMs?: number | null
+  upstreamEngineMs?: number | null
+  upstreamModelTtftMs?: number | null
+  upstreamModelGenerationMs?: number | null
+}
+export interface RequestLogItem {
+  id: string
+  createdAt: string
+  createdAtDisplay?: string
+  logicalOutcome: string
+  recovered: boolean
+  errorOrigin: string
+  clientStatusCode?: number | null
+  upstreamStatusCode?: number | null
+  errorCode?: string | null
+  errorMessage?: string | null
+  upstreamErrorMessage?: string | null
+  retryAfterMs?: number | null
+  errorKind?: string | null
+  websocketCloseCode?: number | null
+  continuationUnavailableReason?: string | null
+  upstreamConnectionExitReason?: string | null
+  clientApiKeyName?: string | null
+  clientIp?: string | null
+  userAgent?: string | null
+  clientTransport?: string | null
+  route?: string | null
+  model?: string | null
+  requestedModel?: string | null
+  upstreamModel?: string | null
+  serviceTier?: string | null
+  reasoningEffort?: string | null
+  subagentKind?: string | null
+  compact?: boolean
+  provider?: string | null
+  authenticationKind?: string | null
+  accountId?: string | null
+  accountEmail?: string | null
+  accountName?: string | null
+  accountPlanType?: string | null
+  accountPlanTypeDisplay?: string | null
+  upstreamTransport?: string | null
+  tokenDetails?: LogTokenDetails | null
+  billing?: LogBillingView | null
+  latencyDetails?: LogLatencyDetails | null
+  firstTokenLatencyMs?: number | null
+  latencyMs?: number | null
+}
+export interface RequestLogPage {
+  items: RequestLogItem[]
+  currentPage: number
+  pageSize: number
+  total: number
+  probeKeyName?: string | null
+}
+export interface RequestLogAttempt {
+  id: string
+  attemptIndex: number
+  trigger?: string
+  provider?: string
+  model?: string | null
+  transport?: string
+  sendState?: string
+  outcome: string
+  downstreamCommitted?: boolean | null
+  statusCode?: number | null
+  providerErrorCode?: string | null
+  failureClass?: string | null
+  inputTokens?: number | null
+  outputTokens?: number | null
+  cachedInputTokens?: number | null
+  totalTokens?: number | null
+  firstTokenMs?: number | null
+  latencyMs?: number | null
+  accountId?: string | null
+  accountName?: string | null
+  accountEmail?: string | null
+  authenticationKind?: string | null
+  startedAt?: string
+  completedAt?: string | null
+}
+export interface RequestLogDetail {
+  id: string
+  requestId?: string
+  createdAt?: string
+  createdAtDisplay?: string
+  logicalOutcome: string
+  recovered?: boolean
+  errorOrigin?: string
+  errorCode?: string | null
+  errorKind?: string | null
+  message?: string | null
+  retryAfterMs?: number | null
+  websocketCloseCode?: number | null
+  continuationUnavailableReason?: string | null
+  upstreamConnectionExitReason?: string | null
+  clientApiKeyId?: string | null
+  routingScope?: string
+  routingGroupNamesSnapshot?: string[]
+  provider?: string | null
+  authenticationKind?: string | null
+  accountId?: string | null
+  accountEmail?: string | null
+  accountName?: string | null
+  route?: string
+  model?: string | null
+  requestedModel?: string | null
+  upstreamModel?: string | null
+  serviceTier?: string | null
+  protocol?: string
+  httpVersion?: string | null
+  clientTransport?: string
+  upstreamTransport?: string | null
+  clientStatusCode?: number | null
+  upstreamStatusCode?: number | null
+  statusCode?: number | null
+  websocketPool?: { kind: string } | null
+  attemptCount?: number
+  responseId?: string | null
+  upstreamRequestId?: string | null
+  clientIp?: string | null
+  userAgent?: string | null
+  reasoningEffort?: string | null
+  subagentKind?: string | null
+  compact?: boolean | null
+  firstTokenLatencyMs?: number | null
+  latencyMs?: number | null
+  latencyMsDisplay?: string
+  latencyDetails?: LogLatencyDetails | null
+  tokenDetails?: LogTokenDetails | null
+  billing?: LogBillingView | null
+  costs?: { currency: string; estimatedAmount: string }[]
+  upstreamError?: {
+    code?: string | null
+    errorType?: string | null
+    message?: string | null
+    param?: string | null
+    closeReason?: string | null
+    lastEventType?: string | null
+  } | null
+  attempts?: RequestLogAttempt[]
+  attemptsComplete?: boolean
+}
+export interface UpstreamErrorItem {
+  id: string
+  requestId?: string | null
+  clientApiKeyName?: string | null
+  kind?: string
+  operation?: string
+  protocol?: string | null
+  clientTransport?: string | null
+  provider?: string | null
+  authenticationKind?: string | null
+  accountId?: string | null
+  accountName?: string | null
+  accountEmail?: string | null
+  accountPlanType?: string | null
+  accountPlanTypeDisplay?: string | null
+  route?: string
+  model?: string | null
+  requestedModel?: string | null
+  upstreamModel?: string | null
+  clientStatusCode?: number | null
+  upstreamStatusCode?: number | null
+  transport?: string | null
+  attemptIndex?: number | null
+  failureClass?: string
+  upstreamSendState?: string | null
+  providerErrorCode?: string | null
+  upstreamRequestId?: string | null
+  latencyMs?: number | null
+  clientIp?: string | null
+  userAgent?: string | null
+  reasoningEffort?: string | null
+  message?: string
+  errorDetails?: string | null
+  metadata?: {
+    source?: string
+    component?: string
+    upstreamConnectionExitReason?: string | null
+    continuationUnavailableReason?: string | null
+  } | null
+  createdAt?: string
+  createdAtDisplay?: string
+}
+export interface UpstreamErrorPage {
+  items: UpstreamErrorItem[]
+  currentPage: number
+  pageSize: number
+  total: number
+}
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }
