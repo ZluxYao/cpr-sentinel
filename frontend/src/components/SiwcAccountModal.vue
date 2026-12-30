@@ -282,11 +282,6 @@ async function runSync() {
         </ZButton>
       </div>
 
-      <div v-if="siwcStatus && !siwcStatus.hasCustomEncryptionKey" class="notice tone-warning" role="status">
-        <ShieldAlert :size="15" />
-        <span>建议先在「CPR 插件管理 → CPR SIWC 双授权 → 编辑配置」设置至少 16 位固定 <b>encryptionKey</b>，避免实例重建后无法解密。</span>
-      </div>
-
       <div v-if="!account.enabled" class="notice tone-warning" role="status">
         <CircleAlert :size="15" />
         <span>该账号在 CPR 中处于停用状态，宿主不允许借用停用账号的代理发起 SIWC 请求，请先启用该账号。</span>

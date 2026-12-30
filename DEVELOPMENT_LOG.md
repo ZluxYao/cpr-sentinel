@@ -1,5 +1,16 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.34`：移除 SIWC 联动页与弹窗中冗余的 `encryptionKey` 橙色提醒条
+
+- **需求**：用户实测 `v0.1.33` 成功检测到 `cpr-siwc` 并开启联动后，反馈 `encryptionKey` 橙色提醒条没有必要（`cpr-siwc` 默认基于实例 ID 派生 AES-256-GCM 密钥即可正常安全运行）。
+- **改动**：
+  - 前端 [Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue) & [SiwcAccountModal.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/SiwcAccountModal.vue)：移除 `!siwcStatus.hasCustomEncryptionKey` 橙色提醒条；
+  - 版本与文档：递增补丁版本至 `0.1.34`（`plugin.json`、`backend/Cargo.toml`、`frontend/package.json`），新增 [v0.1.34.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.34.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，597ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（77 项单测 + 1 项 `host_compatibility`，78/78 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送并在真实 CPR `3.70.0` 宿主机升级 `v0.1.34` 与 `cpr-siwc v0.1.6` 验证实际页面与跨插件授权联调。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.33`：新增 SIWC 双授权插件可选联动（设置页检测开启 + 行内徽章/筛选/授权弹窗透传 `cpr-siwc`）
 
 - **需求**：用户希望保留 `cpr-sentinel` 与 `cpr-siwc` 双插件隔离优势的同时，在哨兵主页面直接看到哪些账号开启了 SIWC 模式并能就地授权/验证/切换通道；且采用 **方式 A（默认关闭，需去「参数配置 → SIWC 联动」检测到 `personal.cpr-siwc` 插件运行中后手动开启）**，对未装 `cpr-siwc` 的用户零打扰。

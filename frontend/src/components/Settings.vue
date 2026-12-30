@@ -1882,10 +1882,6 @@ function save() {
         </div>
       </div>
 
-      <div v-if="siwcStatus?.detected && !siwcStatus.hasCustomEncryptionKey" class="notice tone-warning block" role="status">
-        <ShieldAlert :size="15" />
-        <span>检测到 <code>cpr-siwc</code> 尚未配置固定 <b>encryptionKey</b>，建议先在「CPR 插件管理 → CPR SIWC 双授权 → 编辑配置」设置至少 16 位加密口令后再绑定正式账号。</span>
-      </div>
       <div v-if="siwcStatus?.error" class="notice tone-danger block" role="alert">
         <CircleAlert :size="15" />
         <span>检测 SIWC 插件状态时出错：{{ siwcStatus.error }}</span>
