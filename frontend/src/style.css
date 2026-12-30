@@ -587,11 +587,31 @@
 .lm-conc-row.tone-full b { color: var(--red-text); }
 .lm-row.tone-weight-high b { color: var(--teal-text); font-weight: 700; }
 .lm-row.tone-weight-low b { color: var(--label-3); }
+.region-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.region-preset-btn {
+  display: inline-flex; align-items: center; height: 28px; padding: 0 11px;
+  border-radius: 999px; border: 1px solid var(--separator-strong);
+  background: var(--surface, #fff); color: var(--label-2);
+  font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.region-preset-btn:hover { border-color: var(--accent); color: var(--accent-text); background: var(--accent-tint); }
+.region-preset-btn.active { background: var(--accent-tint); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 .weight-tier-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .weight-tier-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--surface-fill); border: 1px solid var(--separator); }
 .wt-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .wt-cnt { font-size: 11.5px; color: var(--label-3); white-space: nowrap; }
-.wt-input { width: 88px; flex-shrink: 0; }
+.wt-input {
+  width: 74px; height: 30px; flex-shrink: 0; padding: 0 10px;
+  border: 1px solid var(--separator-strong); border-radius: var(--radius-control, 7px);
+  background: var(--surface, #fff); color: var(--label);
+  font-size: 13px; font-weight: 600; text-align: right;
+  font-variant-numeric: tabular-nums;
+  outline: none; transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.wt-input:hover:not(:focus) { border-color: var(--label-3); }
+.wt-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
+html[data-theme='dark'] .wt-input { color-scheme: dark; }
 @media (max-width: 640px) { .weight-tier-grid { grid-template-columns: minmax(0, 1fr); } }
 .account-table .row-actions { gap: 4px; }
 .limits-dlg { display: flex; flex-direction: column; gap: 14px; }

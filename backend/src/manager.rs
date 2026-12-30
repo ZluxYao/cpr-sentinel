@@ -324,6 +324,7 @@ impl Manager {
             self.control.config.migrate_passive(had_settings);
             self.control.config.quota_estimate.migrate_legacy_defaults();
             self.control.config.naming.migrate_legacy_defaults();
+            self.control.config.weights.migrate_legacy_defaults();
             self.version = Some(r.version);
         } else {
             self.control = Control::default();

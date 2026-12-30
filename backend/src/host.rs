@@ -317,7 +317,7 @@ async fn send_batch_update(
     Ok(updated)
 }
 
-/// Batch updates account weights (`1..=65535`) grouped by target weight via CPR's
+/// Batch updates account weights (`1..=100`) grouped by target weight via CPR's
 /// `POST /api/admin/accounts/batch-update`.
 pub async fn batch_update_weights(
     host: &HostClient,
@@ -328,8 +328,11 @@ pub async fn batch_update_weights(
         if account_ids.is_empty() {
             continue;
         }
-        if !(1..=65535).contains(weight) {
-            return Err(fault("权重须为 1 至 65535 的整数"));
+        if !(1..=crate::domain::MAX_ACCOUNT_WEIGHT).contains(weight) {
+            return Err(fault(format!(
+                "权重须为 1 至 {} 的整数",
+                crate::domain::MAX_ACCOUNT_WEIGHT
+            )));
         }
         for chunk in account_ids.chunks(1000) {
             let body = HttpBody::from_bytes(
@@ -1128,7 +1131,10 @@ pub async fn rename_account(
         "notes": acct.get("notes").cloned().unwrap_or(Value::Null),
         "enabled": acct["enabled"].as_bool().unwrap_or(true),
         "concurrencyLimit": acct.get("concurrencyLimit").cloned().unwrap_or(Value::Null),
-        "weight": acct["weight"].as_u64().unwrap_or(100),
+        "weight": acct["weight"]
+            .as_u64()
+            .filter(|&w| (1..=crate::domain::MAX_ACCOUNT_WEIGHT).contains(&w))
+            .unwrap_or(1),
         "groupIds": group_ids,
     });
     if let Some(icon) = acct
@@ -1210,9 +1216,19 @@ pub(crate) fn build_update_account_payload(
         Some(None) => Value::Null,
         None => acct.get("concurrencyLimit").cloned().unwrap_or(Value::Null),
     };
-    let next_weight = patch
-        .weight
-        .unwrap_or_else(|| acct["weight"].as_u64().filter(|&w| w >= 1).unwrap_or(100));
+    let next_weight = match patch.weight {
+        Some(w) if (1..=crate::domain::MAX_ACCOUNT_WEIGHT).contains(&w) => w,
+        Some(_) => {
+            return Err(fault(format!(
+                "调度权重须为 1 至 {} 的整数",
+                crate::domain::MAX_ACCOUNT_WEIGHT
+            )));
+        }
+        None => acct["weight"]
+            .as_u64()
+            .filter(|&w| (1..=crate::domain::MAX_ACCOUNT_WEIGHT).contains(&w))
+            .unwrap_or(1),
+    };
     let next_groups = patch.group_ids.as_ref().unwrap_or(&current_groups);
     let mut payload = json!({
         "accountId": patch.account_id,
@@ -2900,7 +2916,7 @@ mod tests {
             "enabled": true,
             "concurrencyLimit": null,
             "rpmLimit": null,
-            "weight": 100,
+            "weight": 1,
             "groups": [{ "id": "grp_1", "name": "Gemini" }],
             "outboundProxyId": "px_1",
             "modelAccess": { "mode": "allowlist", "models": ["gemini-2.5-pro"] }
@@ -2912,7 +2928,7 @@ mod tests {
             enabled: Some(false),
             concurrency_limit: Some(Some(3)),
             rpm_limit: Some(Some(60)),
-            weight: Some(150),
+            weight: Some(50),
             group_ids: Some(vec!["grp_1".into()]),
             outbound_proxy_id: Some(String::new()),
             quota_5h_limit_percent: None,
@@ -2926,7 +2942,7 @@ mod tests {
         assert_eq!(payload["enabled"], false);
         assert_eq!(payload["concurrencyLimit"], 3);
         assert_eq!(payload["rpmLimit"], 60);
-        assert_eq!(payload["weight"], 150);
+        assert_eq!(payload["weight"], 50);
         assert_eq!(payload["outboundProxyId"], "");
         assert_eq!(payload["modelAccess"]["mode"], "allowlist");
     }

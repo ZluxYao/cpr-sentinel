@@ -564,8 +564,13 @@ async fn handle(
                 Some(v) => {
                     let n = v
                         .as_u64()
-                        .filter(|&n| (1..=65535).contains(&n))
-                        .ok_or_else(|| host::fault("权重须为 1 至 65535 的整数"))?;
+                        .filter(|&n| (1..=domain::MAX_ACCOUNT_WEIGHT).contains(&n))
+                        .ok_or_else(|| {
+                            host::fault(format!(
+                                "权重须为 1 至 {} 的整数",
+                                domain::MAX_ACCOUNT_WEIGHT
+                            ))
+                        })?;
                     Some(n)
                 }
             },
@@ -718,7 +723,7 @@ async fn handle(
                 continue;
             }
             let target_w = weights_cfg.weight_for_plan(acct.plan_type.as_deref());
-            if acct.weight == Some(target_w) {
+            if acct.weight.unwrap_or(1) == target_w {
                 skipped += 1;
                 continue;
             }

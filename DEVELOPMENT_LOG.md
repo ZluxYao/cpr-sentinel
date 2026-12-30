@@ -1,5 +1,26 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.30`：修复「一键改权重」`weight 字段不合法`（严格对齐 CPR `1–100` / 默认 `1`）及弹窗样式
+
+- **问题**：用户升级 `v0.1.29` 后点击「一键改权重」将 Team 5x 设为 `200` 报错 `修改权重失败：weight 字段不合法`，同时主表所有默认账号显示 `权重 1`，且弹窗内预设按钮与数字输入框缺少全局样式（呈现无边框纯文本）。
+- **根因**：
+  1. 复核 CPR 宿主 `refs/codex-proxy-rs-zyycn/backend/crates/gateway-core/src/account/model.rs:109-121`（`AccountWeight::DEFAULT = NonZeroU16::MIN` 即 `1`、`AccountWeight::MAX = 100`）与宿主前端 i18n（`权重必须是 1 到 100 的整数`），确认 CPR 真实权重范围为 **`1..=100`**、默认值为 **`1`**（此前误以为默认 `100` / 上限 `65535`）；
+  2. `App.vue` 弹窗复用的 `.region-presets` / `.region-preset-btn` 与 `.control` 类仅在组件 scoped CSS 定义，未写入全局 `style.css`。
+- **改动**：
+  - 后端 `backend/src/domain.rs`、`backend/src/host.rs`、`backend/src/main.rs`、`backend/src/manager.rs`：
+    - 新增常量 `MAX_ACCOUNT_WEIGHT = 100`，`WeightConfig` 默认值改为 `default_weight = 1`、`team5x = 100`、`team = 100`、其余套餐 = `1`，校验范围统一收口为 `1..=100`；
+    - 新增 `WeightConfig::migrate_legacy_defaults()` 并在 `Manager::load` 自动执行，将 `v0.1.29` 保存的 `200/100` 旧默认或越界权重平滑迁移/截断回 `1..=100`；
+    - 同步修正 `host::batch_update_weights`、`host::rename_account`、`host::build_update_account_payload` 及 `main.rs` `api/accounts/update` 的权重默认回退（`1`）与 `1..=100` 校验；补齐单测覆盖上限 `101` 拒绝、旧默认迁移与自定义越界截断。
+  - 前端 `frontend/src/App.vue`、`frontend/src/components/Settings.vue`、`frontend/src/style.css`：
+    - 权重默认值、校验范围、3 套快捷预设（`Team 100 / 其他 1`、`全部恢复默认 1`、`按档位递进 Team 100 / Pro500 50 / Pro200 20`）、单号设置弹窗及设置页文案全部同步为 `1–100`（默认 `1`）；
+    - 主表「状态 / 负载」列改为仅 `weight != 1` 时显示青绿色 `权重 N`，消除默认账号满屏 `权重 1`；
+    - `style.css` 补全 `.region-presets` / `.region-preset-btn` 胶囊按钮样式（同时修复「删除账号」弹窗归档原因快选按钮）与 `.wt-input` 带边框输入框样式（支持深浅色主题与聚焦高亮）。
+  - 版本与文档：递增补丁版本至 `0.1.30`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.30.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，1.08s）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法均一致为 `0.1.30`；
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（77 项单元测试含 `weight_config_prioritizes_team_and_validates_bounds` 上限与迁移校验 + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送构建并在 CPR 宿主机升级到 `v0.1.30` 后，实测一键将 Team 5x 设为 `100` 并核验宿主返回成功与界面展示。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.29`：新增「一键改权重（CPR 调度优先级）」（默认 Team 200 最高、其他 100，可自定义保存）
 
 - **需求**：确认 CPR 宿主的 `weight` 字段即严格分层优先级（越大越优先、默认 `100`）后，用户需要在 CPR 哨兵增加「一键改权重」功能——默认 Team 优先级最高、其他默认，并支持按套餐自由设置保存。

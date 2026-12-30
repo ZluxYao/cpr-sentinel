@@ -97,21 +97,21 @@ function normalizeFilters(config: Config) {
   config.naming.tiers.free ??= { code: '9', label: 'free' }
   config.naming.tiers.unknown ??= { code: '8', label: 'unknown' }
   config.weights ??= {
-    defaultWeight: 100,
-    tiers: { team5x: 200, team: 200, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+    defaultWeight: 1,
+    tiers: { team5x: 100, team: 100, pro500: 1, pro200: 1, pro100: 1, pro: 1, plus: 1, go: 1, free: 1, unknown: 1 },
   }
-  config.weights.defaultWeight ??= 100
+  config.weights.defaultWeight ??= 1
   config.weights.tiers ??= {}
-  config.weights.tiers.team5x ??= 200
-  config.weights.tiers.team ??= 200
-  config.weights.tiers.pro500 ??= 100
-  config.weights.tiers.pro200 ??= 100
-  config.weights.tiers.pro100 ??= 100
-  config.weights.tiers.pro ??= 100
-  config.weights.tiers.plus ??= 100
-  config.weights.tiers.go ??= 100
-  config.weights.tiers.free ??= 100
-  config.weights.tiers.unknown ??= 100
+  config.weights.tiers.team5x ??= 100
+  config.weights.tiers.team ??= 100
+  config.weights.tiers.pro500 ??= 1
+  config.weights.tiers.pro200 ??= 1
+  config.weights.tiers.pro100 ??= 1
+  config.weights.tiers.pro ??= 1
+  config.weights.tiers.plus ??= 1
+  config.weights.tiers.go ??= 1
+  config.weights.tiers.free ??= 1
+  config.weights.tiers.unknown ??= 1
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
@@ -608,9 +608,9 @@ const recoveryNamingError = computed(() => {
   }
   const w = cfg.value.weights
   if (w) {
-    if (!Number.isInteger(w.defaultWeight) || w.defaultWeight < 1 || w.defaultWeight > 65535) return '默认权重须为 1–65535 的整数。'
+    if (!Number.isInteger(w.defaultWeight) || w.defaultWeight < 1 || w.defaultWeight > 100) return '默认权重须为 1–100 的整数。'
     for (const [k, v] of Object.entries(w.tiers)) {
-      if (!Number.isInteger(v) || v < 1 || v > 65535) return `套餐 ${k} 的权重须为 1–65535 的整数。`
+      if (!Number.isInteger(v) || v < 1 || v > 100) return `套餐 ${k} 的权重须为 1–100 的整数。`
     }
   }
   return ''
@@ -1485,17 +1485,17 @@ function save() {
         <h4 :id="id('weights')"><SlidersHorizontal :size="16" />套餐调度权重（CPR 优先级）</h4>
         <div class="action-box">
           <div class="action-row">
-            <span class="help">CPR 严格优先调度权重最高档位（1–65535，默认 100；推荐 Team 设 200 优先消耗，其他保持 100）。</span>
+            <span class="help">CPR 严格优先调度权重最高档位（1–100，默认 1；推荐 Team 设 100 优先消耗，其他保持 1）。</span>
             <ZButton size="small" :disabled="busy || dirty" :loading="pending==='apply-weights'" :title="dirty ? '请先保存全部参数后再执行批量改权重' : '按当前已保存的权重规则批量更新全部 OpenAI 账户权重'" @click="emit('applyWeights')">立即按规则批量改权重</ZButton>
           </div>
           <div class="quota-tier-grid">
             <div v-for="tk in weightTierKeys" :key="tk" class="field">
               <label class="field-label" :for="id(`wt-${tk}`)">{{ namingTierNames[tk] }}</label>
-              <input :id="id(`wt-${tk}`)" v-model.number="cfg.weights.tiers[tk]" class="control mono" type="number" min="1" max="65535" step="1">
+              <input :id="id(`wt-${tk}`)" v-model.number="cfg.weights.tiers[tk]" class="control mono" type="number" min="1" max="100" step="1">
             </div>
             <div class="field">
               <label class="field-label" :for="id('wt-default')">其他默认</label>
-              <input :id="id('wt-default')" v-model.number="cfg.weights.defaultWeight" class="control mono" type="number" min="1" max="65535" step="1">
+              <input :id="id('wt-default')" v-model.number="cfg.weights.defaultWeight" class="control mono" type="number" min="1" max="100" step="1">
             </div>
           </div>
         </div>

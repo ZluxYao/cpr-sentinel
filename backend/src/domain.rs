@@ -214,29 +214,32 @@ pub fn default_region_presets() -> Vec<String> {
     .collect()
 }
 
+/// CPR `AccountWeight` upper bound (`gateway-core`: `NonZeroU16`, `DEFAULT = 1`, `MAX = 100`).
+pub const MAX_ACCOUNT_WEIGHT: u64 = 100;
+
 pub fn default_weight_value() -> u64 {
-    100
+    1
 }
 
 pub fn default_weight_tiers() -> BTreeMap<String, u64> {
     [
-        ("team5x", 200),
-        ("team", 200),
-        ("pro500", 100),
-        ("pro200", 100),
-        ("pro100", 100),
-        ("pro", 100),
-        ("plus", 100),
-        ("go", 100),
-        ("free", 100),
-        ("unknown", 100),
+        ("team5x", 100),
+        ("team", 100),
+        ("pro500", 1),
+        ("pro200", 1),
+        ("pro100", 1),
+        ("pro", 1),
+        ("plus", 1),
+        ("go", 1),
+        ("free", 1),
+        ("unknown", 1),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect()
 }
 
-/// Per-plan CPR scheduling weight rule (`1..=65535`, higher weight = strictly higher priority).
+/// Per-plan CPR scheduling weight rule (`1..=100`, default `1`, higher weight = strictly higher priority).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct WeightConfig {
@@ -257,18 +260,48 @@ impl Default for WeightConfig {
 
 impl WeightConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if !(1..=65535).contains(&self.default_weight) {
-            return Err("默认权重须为 1 至 65535 的整数".into());
+        if !(1..=MAX_ACCOUNT_WEIGHT).contains(&self.default_weight) {
+            return Err(format!("默认权重须为 1 至 {MAX_ACCOUNT_WEIGHT} 的整数"));
         }
         if self.tiers.len() > 32 {
             return Err("套餐权重规则最多 32 项".into());
         }
         for (plan, &w) in &self.tiers {
-            if plan.trim().is_empty() || !(1..=65535).contains(&w) {
-                return Err(format!("套餐「{plan}」的权重须为 1 至 65535 的整数"));
+            if plan.trim().is_empty() || !(1..=MAX_ACCOUNT_WEIGHT).contains(&w) {
+                return Err(format!(
+                    "套餐「{plan}」的权重须为 1 至 {MAX_ACCOUNT_WEIGHT} 的整数"
+                ));
             }
         }
         Ok(())
+    }
+
+    /// Migrates v0.1.29 configs that used 100/200 (invalid in CPR's 1..=100 range) into valid 1..=100 weights.
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        let legacy_default = self.default_weight == 100
+            && self.tiers.get("team5x").copied() == Some(200)
+            && self.tiers.get("team").copied() == Some(200)
+            && self
+                .tiers
+                .iter()
+                .filter(|(k, _)| k.as_str() != "team5x" && k.as_str() != "team")
+                .all(|(_, &v)| v == 100);
+        if legacy_default {
+            *self = Self::default();
+            return true;
+        }
+        let mut changed = false;
+        if self.default_weight > MAX_ACCOUNT_WEIGHT || self.default_weight == 0 {
+            self.default_weight = self.default_weight.clamp(1, MAX_ACCOUNT_WEIGHT);
+            changed = true;
+        }
+        for w in self.tiers.values_mut() {
+            if *w > MAX_ACCOUNT_WEIGHT || *w == 0 {
+                *w = (*w).clamp(1, MAX_ACCOUNT_WEIGHT);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn weight_for_plan(&self, plan_type: Option<&str>) -> u64 {
@@ -1917,15 +1950,48 @@ mod tests {
         assert!(cfg.validate().is_ok());
         assert_eq!(
             cfg.weight_for_plan(Some("self_serve_business_prolite")),
-            200
+            100
         );
-        assert_eq!(cfg.weight_for_plan(Some("team")), 200);
-        assert_eq!(cfg.weight_for_plan(Some("pro")), 100);
-        assert_eq!(cfg.weight_for_plan(Some("plus")), 100);
-        cfg.tiers.insert("pro500".into(), 300);
-        assert_eq!(cfg.weight_for_plan(Some("promax")), 300);
+        assert_eq!(cfg.weight_for_plan(Some("team")), 100);
+        assert_eq!(cfg.weight_for_plan(Some("pro")), 1);
+        assert_eq!(cfg.weight_for_plan(Some("plus")), 1);
+        cfg.tiers.insert("pro500".into(), 50);
+        assert_eq!(cfg.weight_for_plan(Some("promax")), 50);
+        cfg.tiers.insert("plus".into(), 101);
+        assert!(cfg.validate().is_err());
         cfg.tiers.insert("plus".into(), 0);
         assert!(cfg.validate().is_err());
+
+        // Legacy v0.1.29 default (team 200 / others 100) migrates to CPR 1..=100 (team 100 / others 1).
+        let mut legacy = WeightConfig {
+            default_weight: 100,
+            tiers: [
+                ("team5x", 200),
+                ("team", 200),
+                ("pro500", 100),
+                ("pro200", 100),
+                ("plus", 100),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        };
+        assert!(legacy.migrate_legacy_defaults());
+        assert_eq!(legacy, WeightConfig::default());
+        assert!(!legacy.migrate_legacy_defaults());
+
+        // Custom out-of-range values clamp cleanly into 1..=100.
+        let mut custom = WeightConfig {
+            default_weight: 150,
+            tiers: [("team5x".into(), 300), ("plus".into(), 5)]
+                .into_iter()
+                .collect(),
+        };
+        assert!(custom.migrate_legacy_defaults());
+        assert_eq!(custom.default_weight, 100);
+        assert_eq!(custom.tiers["team5x"], 100);
+        assert_eq!(custom.tiers["plus"], 5);
+        assert!(custom.validate().is_ok());
     }
     #[test]
     fn daily_dst_and_interval() {

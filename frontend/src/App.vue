@@ -950,8 +950,8 @@ const WEIGHT_TIERS = [
 ] as const
 function defaultWeightConfig(): WeightConfig {
   return {
-    defaultWeight: 100,
-    tiers: { team5x: 200, team: 200, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+    defaultWeight: 1,
+    tiers: { team5x: 100, team: 100, pro500: 1, pro200: 1, pro100: 1, pro: 1, plus: 1, go: 1, free: 1, unknown: 1 },
   }
 }
 const weightsOpen = ref(false)
@@ -974,13 +974,13 @@ function draftWeightForAccount(a: Account, w: WeightConfig): number {
   if (k && Number.isFinite(Number(w.tiers[k]))) return Number(w.tiers[k])
   if (k === 'pro200' && Number.isFinite(Number(w.tiers.pro))) return Number(w.tiers.pro)
   if (k === 'team5x' && Number.isFinite(Number(w.tiers.team))) return Number(w.tiers.team)
-  return Number(w.defaultWeight) || 100
+  return Number(w.defaultWeight) || 1
 }
 const weightsPreviewDiff = computed(() => {
   let change = 0, same = 0
   for (const a of weightsTargetRows.value) {
     const target = draftWeightForAccount(a, weightsDraft.value)
-    if ((a.weight ?? 100) === target) same++
+    if ((a.weight ?? 1) === target) same++
     else change++
   }
   return { change, same }
@@ -989,9 +989,19 @@ function openWeightsDialog() {
   weightsError.value = ''
   const src = config.value?.weights
   const def = defaultWeightConfig()
+  const clamp = (v: unknown, fb: number) => {
+    const n = Math.round(Number(v))
+    return Number.isFinite(n) && n >= 1 ? Math.min(100, n) : fb
+  }
+  const mergedTiers: Record<string, number> = { ...def.tiers }
+  if (src?.tiers) {
+    for (const [k, v] of Object.entries(src.tiers)) {
+      mergedTiers[k] = clamp(v, def.tiers[k] ?? 1)
+    }
+  }
   weightsDraft.value = {
-    defaultWeight: src?.defaultWeight ?? def.defaultWeight,
-    tiers: { ...def.tiers, ...(src?.tiers ?? {}) },
+    defaultWeight: clamp(src?.defaultWeight, def.defaultWeight),
+    tiers: mergedTiers,
   }
   weightsOpen.value = true
 }
@@ -1001,13 +1011,13 @@ function applyWeightPreset(kind: 'team_top' | 'all_default' | 'tiered') {
     weightsDraft.value = defaultWeightConfig()
   } else if (kind === 'all_default') {
     weightsDraft.value = {
-      defaultWeight: 100,
-      tiers: { team5x: 100, team: 100, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+      defaultWeight: 1,
+      tiers: { team5x: 1, team: 1, pro500: 1, pro200: 1, pro100: 1, pro: 1, plus: 1, go: 1, free: 1, unknown: 1 },
     }
   } else {
     weightsDraft.value = {
-      defaultWeight: 100,
-      tiers: { team5x: 300, team: 250, pro500: 200, pro200: 150, pro100: 120, pro: 150, plus: 100, go: 100, free: 100, unknown: 100 },
+      defaultWeight: 1,
+      tiers: { team5x: 100, team: 90, pro500: 50, pro200: 20, pro100: 10, pro: 20, plus: 5, go: 2, free: 1, unknown: 1 },
     }
   }
 }
@@ -1016,14 +1026,14 @@ async function submitWeights(fromSettings = false) {
   const draft = fromSettings ? (config.value?.weights ?? defaultWeightConfig()) : weightsDraft.value
   const tiers: Record<string, number> = {}
   const defW = Math.round(Number(draft.defaultWeight))
-  if (!Number.isInteger(defW) || defW < 1 || defW > 65535) {
-    weightsError.value = '默认权重须为 1 至 65535 的整数'
+  if (!Number.isInteger(defW) || defW < 1 || defW > 100) {
+    weightsError.value = '默认权重须为 1 至 100 的整数'
     return
   }
   for (const [k, raw] of Object.entries(draft.tiers)) {
     const n = Math.round(Number(raw))
-    if (!Number.isInteger(n) || n < 1 || n > 65535) {
-      weightsError.value = `套餐 ${k} 的权重须为 1 至 65535 的整数`
+    if (!Number.isInteger(n) || n < 1 || n > 100) {
+      weightsError.value = `套餐 ${k} 的权重须为 1 至 100 的整数`
       return
     }
     tiers[k] = n
@@ -1803,7 +1813,7 @@ const acctForm = ref({
   rpmLimit: '',
   quota5hLimit: '',
   quota7dLimit: '',
-  weight: '100',
+  weight: '1',
   groupIds: [] as string[],
 })
 const acctSettingsError = ref('')
@@ -1820,7 +1830,7 @@ function openAccountSettings(a: Account) {
     rpmLimit: a.rpmLimit != null ? String(a.rpmLimit) : '',
     quota5hLimit: a.quota5hLimitPercent != null ? String(a.quota5hLimitPercent) : '',
     quota7dLimit: a.quota7dLimitPercent != null ? String(a.quota7dLimitPercent) : '',
-    weight: a.weight != null && a.weight >= 1 ? String(a.weight) : '100',
+    weight: a.weight != null && a.weight >= 1 ? String(a.weight) : '1',
     groupIds: a.groups.map(g => g.id),
   }
   acctSettingsOpen.value = true
@@ -1912,9 +1922,9 @@ async function submitAccountSettings() {
     rpm = n
   }
   const rawWeight = trimInput(acctForm.value.weight)
-  const weight = rawWeight === '' ? 100 : Number(rawWeight)
-  if (!Number.isInteger(weight) || weight < 1 || weight > 65535) {
-    acctSettingsError.value = '调度权重须为 1–65535 的整数。'
+  const weight = rawWeight === '' ? 1 : Number(rawWeight)
+  if (!Number.isInteger(weight) || weight < 1 || weight > 100) {
+    acctSettingsError.value = '调度权重须为 1–100 的整数。'
     return
   }
   let q5: number | null = null
@@ -2175,7 +2185,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             </div></Transition>
             <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限、RPM 上限、使用额度上限、充值地区与出口代理" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发/限额</ZButton>
             <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-naming'" :title="selectedAccounts.length ? `按三态命名规则批量重命名已选的 ${selectedAccounts.length} 个账户` : '按三态命名规则一键批量重命名全部 OpenAI 账户'" @click="applyNamingAll(selectedAccounts.length ? selectedAccounts.map(a => a.id) : undefined)"><template #icon><Tag :size="15" /></template>{{ selectedAccounts.length ? `一键改名（${selectedAccounts.length}）` : '一键改名' }}</ZButton>
-            <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-weights'" :title="selectedAccounts.length ? `按套餐优先级一键修改已选 ${selectedAccounts.length} 个账户的调度权重（默认 Team 200 最高，其他 100）` : '按套餐优先级一键修改全部 OpenAI 账户的调度权重（数值越大优先级越高，默认 Team 200、其他 100）'" @click="openWeightsDialog"><template #icon><Scale :size="15" /></template>{{ selectedAccounts.length ? `一键改权重（${selectedAccounts.length}）` : '一键改权重' }}</ZButton>
+            <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-weights'" :title="selectedAccounts.length ? `按套餐优先级一键修改已选 ${selectedAccounts.length} 个账户的调度权重（1–100，默认 Team 100 最高，其他 1）` : '按套餐优先级一键修改全部 OpenAI 账户的调度权重（1–100，数值越大优先级越高，默认 Team 100、其他 1）'" @click="openWeightsDialog"><template #icon><Scale :size="15" /></template>{{ selectedAccounts.length ? `一键改权重（${selectedAccounts.length}）` : '一键改权重' }}</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -2297,7 +2307,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </span>
                 <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
                 <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
-                <span v-if="row.weight != null && row.weight !== 100" class="lm-row" :class="row.weight > 100 ? 'tone-weight-high' : 'tone-weight-low'" :title="`CPR 调度权重 ${row.weight}（数值越大优先级越高，默认 100）`"><span class="lm-k">权重</span><b>{{ row.weight }}</b></span>
+                <span v-if="row.weight != null && row.weight !== 1" class="lm-row tone-weight-high" :title="`CPR 调度权重 ${row.weight}（1–100，数值越大优先级越高，默认 1）`"><span class="lm-k">权重</span><b>{{ row.weight }}</b></span>
               </button>
             </div>
           </template>
@@ -2719,7 +2729,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </div>
           <div class="limits-field">
             <label class="limits-label">调度权重</label>
-            <ZInput v-model="acctForm.weight" type="number" min="1" max="65535" placeholder="默认 100" aria-label="调度权重" />
+            <ZInput v-model="acctForm.weight" type="number" min="1" max="100" placeholder="默认 1（1-100）" aria-label="调度权重" />
           </div>
         </div>
         <div class="acct-set-grid2">
@@ -2820,13 +2830,13 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
     <ViewportDialog v-model="weightsOpen" title="一键改权重（CPR 调度优先级）" width="36rem" :close-on-click-modal="!busy">
       <div class="limits-dlg">
         <p class="dlg-lead">
-          CPR 按权重<b>严格分层优先</b>调度（数值越大优先级越高，默认 100）。本次作用于
+          CPR 按权重<b>严格分层优先</b>调度（范围 1–100，数值越大优先级越高，默认 1）。本次作用于
           <b>{{ selectedAccounts.length ? `已选 ${weightsTargetRows.length} 个` : `全部 ${weightsTargetRows.length} 个` }}</b> OpenAI 账户。
         </p>
         <div class="region-presets">
-          <button type="button" class="region-preset-btn" @click="applyWeightPreset('team_top')">Team 最高（200 / 其他 100）</button>
-          <button type="button" class="region-preset-btn" @click="applyWeightPreset('all_default')">全部恢复默认（100）</button>
-          <button type="button" class="region-preset-btn" @click="applyWeightPreset('tiered')">按档位递进（Team 300 / Pro500 200）</button>
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('team_top')">Team 最高（Team 100 / 其他 1）</button>
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('all_default')">全部恢复默认（1）</button>
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('tiered')">按档位递进（Team 100 / Pro500 50）</button>
         </div>
         <div class="weight-tier-grid">
           <div v-for="item in WEIGHT_TIERS" :key="item.key" class="weight-tier-row">
@@ -2834,14 +2844,14 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <span class="pill sm plan-pill" :class="planTierClass(item.key)" :style="planStyle(item.key)">{{ item.label }}</span>
               <span class="wt-cnt tabular">{{ weightsTierCounts[item.key] ?? 0 }} 号</span>
             </div>
-            <input v-model.number="weightsDraft.tiers[item.key]" type="number" min="1" max="65535" step="1" class="control mono wt-input" :aria-label="`${item.label} 权重`">
+            <input v-model.number="weightsDraft.tiers[item.key]" type="number" min="1" max="100" step="1" class="mono wt-input" :aria-label="`${item.label} 权重`">
           </div>
           <div class="weight-tier-row">
             <div class="wt-left">
               <span class="pill sm">其他默认</span>
               <span class="wt-cnt tabular">{{ weightsTierCounts.unknown ?? 0 }} 号</span>
             </div>
-            <input v-model.number="weightsDraft.defaultWeight" type="number" min="1" max="65535" step="1" class="control mono wt-input" aria-label="其他套餐默认权重">
+            <input v-model.number="weightsDraft.defaultWeight" type="number" min="1" max="100" step="1" class="mono wt-input" aria-label="其他套餐默认权重">
           </div>
         </div>
         <p class="help tabular">
