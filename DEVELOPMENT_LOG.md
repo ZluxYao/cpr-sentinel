@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.38`：修复请求日志将 `running` 误显为「失败」与成功行误显「未分类」，默认筛选改为「近 3 小时 + 仅失败」
+
+- **问题 / 需求**：用户实测 `v0.1.37`「请求日志」截图反馈：正在进行的 HTTP 200 请求被误标为红色「失败 · 未分类」，成功行也带「未分类」；希望默认筛选改为「近 3 小时 + 仅失败」，且优化最右侧「用量 / 耗时」列避免裁切。
+- **根因**：
+  1. CPR `RequestOutcome` 包含 `"running"`（进行中），旧 `outcomeBadge` 未匹配该值而落入默认分支返回「失败」；
+  2. CPR `UsageListRecord::error_origin()` 无错误证据时恒返回 `"unknown"`，旧 `originBadge` 未判断终态导致成功/进行中行也展示「未分类」。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)：`append_time_range_query` 新增 `"3h"`（3 小时）窗口支持并更新单测；
+  - 前端 [LogsView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LogsView.vue)：
+    - `outcomeBadge` 补充 `"running"` → 蓝色脉冲「进行中」；新增 `isErrorOutcome` 仅在 `failed | incomplete | rejected` 时显示 `originBadge` 与行首红条；
+    - 默认筛选改为 `range = '3h'`（近 3 小时）+ `statusFilter = 'error'`（仅失败）；
+    - 收紧表头与四列最小宽度避免桌面端右侧「用量 / 耗时」列裁切；
+  - 版本与文档：升级至 `0.1.38`，新增 [v0.1.38.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.38.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（80/80 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送并在真实 CPR 宿主机升级 `v0.1.38` 后复核进行中请求显示与默认 3h 仅失败列表。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.37`：新增「请求日志（上下游全链路）」页面，清晰拆解下游与上游视图
 
 - **需求**：用户反馈原版日志查看不够清晰，希望新增日志模块并明确拆分为「下游部分」与「上游部分」。

@@ -27,8 +27,8 @@ const emit = defineEmits<{ error: [message: string] }>()
 
 type LogMode = 'requests' | 'upstream_errors'
 const mode = ref<LogMode>('requests')
-const range = ref<'1h' | 'today' | '24h' | '7d'>('today')
-const statusFilter = ref<'all' | 'success' | 'error'>('all')
+const range = ref<'1h' | '3h' | 'today' | '24h' | '7d'>('3h')
+const statusFilter = ref<'all' | 'success' | 'error'>('error')
 const originFilter = ref<'' | 'upstream' | 'proxy' | 'connection' | 'unknown'>('')
 const accountSearch = ref('')
 const keySearch = ref('')
@@ -53,6 +53,7 @@ const copiedField = ref('')
 
 const rangeOptions = [
   { value: '1h', label: '近 1 小时' },
+  { value: '3h', label: '近 3 小时' },
   { value: 'today', label: '今日' },
   { value: '24h', label: '近 24 小时' },
   { value: '7d', label: '近 7 天' },
@@ -196,8 +197,16 @@ function shortTime(iso?: string | null, display?: string | null): string {
   return display || '—'
 }
 
-function outcomeBadge(outcome: string | null | undefined, recovered?: boolean): { text: string; tone: string } {
+function isErrorOutcome(outcome: string | null | undefined): boolean {
   const s = (outcome || '').toLowerCase()
+  return s === 'failed' || s === 'incomplete' || s === 'rejected'
+}
+
+function outcomeBadge(outcome: string | null | undefined, recovered?: boolean): { text: string; tone: string; pulse?: boolean } {
+  const s = (outcome || '').toLowerCase()
+  if (s === 'running' || s === 'in_progress' || s === 'pending') {
+    return { text: '进行中', tone: 'tone-primary', pulse: true }
+  }
   if (s === 'succeeded' || s === 'success') {
     return recovered
       ? { text: '重试成功', tone: 'tone-info' }
@@ -206,10 +215,12 @@ function outcomeBadge(outcome: string | null | undefined, recovered?: boolean): 
   if (s === 'cancelled') return { text: '已取消', tone: 'tone-neutral' }
   if (s === 'incomplete') return { text: '未完成', tone: 'tone-warning' }
   if (s === 'rejected') return { text: '被拒绝', tone: 'tone-danger' }
-  return { text: '失败', tone: 'tone-danger' }
+  if (s === 'failed') return { text: '失败', tone: 'tone-danger' }
+  return { text: outcome || '未知', tone: 'tone-neutral' }
 }
 
-function originBadge(origin?: string | null): { text: string; tone: string } | null {
+function originBadge(origin?: string | null, outcome?: string | null): { text: string; tone: string } | null {
+  if (outcome !== undefined && !isErrorOutcome(outcome)) return null
   switch (origin) {
     case 'upstream': return { text: '上游故障', tone: 'tone-danger' }
     case 'proxy': return { text: '网关/策略', tone: 'tone-warning' }
@@ -387,15 +398,15 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
               v-for="item in visibleRequests"
               :key="item.id"
               class="log-row"
-              :class="{ 'is-error': item.logicalOutcome !== 'succeeded' && item.logicalOutcome !== 'success' }"
+              :class="{ 'is-error': isErrorOutcome(item.logicalOutcome) }"
               @click="openDetail(item.id)"
             >
               <td class="col-time">
                 <div class="log-cell-stack">
                   <time class="log-time tabular" :title="date(item.createdAt)">{{ shortTime(item.createdAt, item.createdAtDisplay) }}</time>
                   <div class="log-pill-row">
-                    <span class="pill dot sm" :class="outcomeBadge(item.logicalOutcome, item.recovered).tone">{{ outcomeBadge(item.logicalOutcome, item.recovered).text }}</span>
-                    <span v-if="originBadge(item.errorOrigin)" class="pill sm" :class="originBadge(item.errorOrigin)!.tone">{{ originBadge(item.errorOrigin)!.text }}</span>
+                    <span class="pill dot sm" :class="[outcomeBadge(item.logicalOutcome, item.recovered).tone, { pulse: outcomeBadge(item.logicalOutcome, item.recovered).pulse }]">{{ outcomeBadge(item.logicalOutcome, item.recovered).text }}</span>
+                    <span v-if="originBadge(item.errorOrigin, item.logicalOutcome)" class="pill sm" :class="originBadge(item.errorOrigin, item.logicalOutcome)!.tone">{{ originBadge(item.errorOrigin, item.logicalOutcome)!.text }}</span>
                   </div>
                 </div>
               </td>
@@ -413,7 +424,7 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
                     <span v-if="item.clientIp" class="muted tabular">{{ item.clientIp }}</span>
                     <span v-if="shortUa(item.userAgent)" class="muted" :title="item.userAgent || undefined">{{ shortUa(item.userAgent) }}</span>
                   </div>
-                  <div v-if="item.errorMessage && item.logicalOutcome !== 'succeeded'" class="log-err-line" :title="item.errorMessage">
+                  <div v-if="item.errorMessage && isErrorOutcome(item.logicalOutcome)" class="log-err-line" :title="item.errorMessage">
                     {{ item.errorCode ? `[${item.errorCode}] ` : '' }}{{ item.errorMessage }}
                   </div>
                 </div>
@@ -559,8 +570,8 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
       <div v-else-if="detail" class="log-detail">
         <div class="ld-banner">
           <div class="ld-banner-left">
-            <span class="pill dot" :class="outcomeBadge(detail.logicalOutcome, detail.recovered).tone">{{ outcomeBadge(detail.logicalOutcome, detail.recovered).text }}</span>
-            <span v-if="originBadge(detail.errorOrigin)" class="pill" :class="originBadge(detail.errorOrigin)!.tone">{{ originBadge(detail.errorOrigin)!.text }}</span>
+            <span class="pill dot" :class="[outcomeBadge(detail.logicalOutcome, detail.recovered).tone, { pulse: outcomeBadge(detail.logicalOutcome, detail.recovered).pulse }]">{{ outcomeBadge(detail.logicalOutcome, detail.recovered).text }}</span>
+            <span v-if="originBadge(detail.errorOrigin, detail.logicalOutcome)" class="pill" :class="originBadge(detail.errorOrigin, detail.logicalOutcome)!.tone">{{ originBadge(detail.errorOrigin, detail.logicalOutcome)!.text }}</span>
             <span v-if="detail.attemptCount && detail.attemptCount > 1" class="pill tone-info">共 {{ detail.attemptCount }} 次上游尝试</span>
             <button type="button" class="ld-id-btn mono" title="点击复制请求 ID" @click="copyVal('reqId', detail.requestId || detail.id)">
               <span>{{ detail.requestId || detail.id }}</span>
@@ -601,7 +612,7 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
                 合计 <b>{{ detail.billing.totalAmountDisplay }}</b>
                 <span class="muted">（入 {{ detail.billing.inputAmountDisplay }} · 缓 {{ detail.billing.cacheReadAmountDisplay }} · 出 {{ detail.billing.outputAmountDisplay }}）</span>
               </dd></div>
-              <div v-if="detail.message && detail.logicalOutcome !== 'succeeded'"><dt>下游报错</dt><dd class="ld-err">{{ detail.errorCode ? `[${detail.errorCode}] ` : '' }}{{ detail.message }}</dd></div>
+              <div v-if="detail.message && isErrorOutcome(detail.logicalOutcome)"><dt>下游报错</dt><dd class="ld-err">{{ detail.errorCode ? `[${detail.errorCode}] ` : '' }}{{ detail.message }}</dd></div>
             </dl>
           </section>
 
@@ -713,22 +724,22 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
 .logs-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--separator); border-radius: var(--radius-md); }
 .logs-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .logs-table thead th {
-  text-align: left; padding: 9px 12px; font-size: 12px; font-weight: 600;
+  text-align: left; padding: 9px 10px; font-size: 12px; font-weight: 600;
   color: var(--label-2); background: var(--surface-fill); border-bottom: 1px solid var(--separator);
   white-space: nowrap;
 }
 .logs-table tbody td {
-  padding: 10px 12px; border-bottom: 1px solid var(--separator); vertical-align: top;
+  padding: 9px 10px; border-bottom: 1px solid var(--separator); vertical-align: top;
 }
 .logs-table tbody tr:last-child td { border-bottom: 0; }
 .log-row { cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out); }
 .log-row:hover td { background: color-mix(in srgb, var(--fill-1) 70%, transparent); }
 .log-row.is-error td:first-child { box-shadow: inset 3px 0 0 var(--red); }
 
-.col-time { width: 134px; white-space: nowrap; }
-.col-down { min-width: 240px; border-left: 1px solid var(--separator); }
-.col-up { min-width: 280px; border-left: 1px solid var(--separator); }
-.col-cost { width: 162px; border-left: 1px solid var(--separator); text-align: right; }
+.col-time { width: 122px; white-space: nowrap; }
+.col-down { min-width: 205px; border-left: 1px solid var(--separator); }
+.col-up { min-width: 225px; border-left: 1px solid var(--separator); }
+.col-cost { width: 148px; border-left: 1px solid var(--separator); text-align: right; white-space: nowrap; }
 
 .dir-tag {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;

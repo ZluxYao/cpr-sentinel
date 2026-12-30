@@ -1168,11 +1168,11 @@ fn append_time_range_query(
     now_ms: u64,
 ) {
     match range.trim() {
-        "1h" | "24h" => {
-            let span_ms = if range.trim() == "1h" {
-                3_600_000u64
-            } else {
-                24 * 3_600_000u64
+        "1h" | "3h" | "24h" => {
+            let span_ms = match range.trim() {
+                "1h" => 3_600_000u64,
+                "3h" => 3 * 3_600_000u64,
+                _ => 24 * 3_600_000u64,
             };
             let start_ms = now_ms.saturating_sub(span_ms);
             if let Some(dt) =
@@ -3318,7 +3318,7 @@ mod tests {
             &OpsErrorsQueryParams {
                 page: 1,
                 page_size: 20,
-                range: "24h",
+                range: "3h",
                 search: "429",
                 ..Default::default()
             },
