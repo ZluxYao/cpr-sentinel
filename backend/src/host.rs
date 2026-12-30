@@ -317,6 +317,85 @@ async fn send_batch_update(
     Ok(updated)
 }
 
+/// Batch updates account weights (`1..=65535`) grouped by target weight via CPR's
+/// `POST /api/admin/accounts/batch-update`.
+pub async fn batch_update_weights(
+    host: &HostClient,
+    groups: &[(u64, Vec<String>)],
+) -> Result<Vec<String>, PluginFault> {
+    let mut updated = Vec::new();
+    for (weight, account_ids) in groups {
+        if account_ids.is_empty() {
+            continue;
+        }
+        if !(1..=65535).contains(weight) {
+            return Err(fault("权重须为 1 至 65535 的整数"));
+        }
+        for chunk in account_ids.chunks(1000) {
+            let body = HttpBody::from_bytes(
+                serde_json::to_vec(&json!({
+                    "accountIds": chunk,
+                    "weight": weight,
+                }))
+                .unwrap(),
+            );
+            let mut r = host
+                .dispatch_http(DispatchRequest {
+                    settings: Value::Null,
+                    method: "POST".into(),
+                    uri: "/api/admin/accounts/batch-update".into(),
+                    version: Version::Http11,
+                    headers: vec![MiddlewareHeader {
+                        name: "content-type".into(),
+                        value: b"application/json".to_vec(),
+                    }],
+                    timeout_ms: Some(20_000),
+                    body,
+                })
+                .await?;
+            let mut bytes = vec![];
+            while let Some(frame) = r.body.read().await? {
+                if let HttpFrame::Data(c) = frame {
+                    if bytes.len() + c.len() > 2 * 1024 * 1024 {
+                        let _ = r.body.close().await;
+                        return Err(fault("批量更新权重接口响应过大"));
+                    }
+                    bytes.extend(c);
+                }
+            }
+            let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+            let host_msg = parsed
+                .as_ref()
+                .and_then(|v| v["message"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if !(200..300).contains(&r.status) {
+                return Err(fault(match (r.status, host_msg.as_deref()) {
+                    (_, Some(msg)) => format!("修改权重失败：{msg}"),
+                    (408 | 504, None) => format!("修改权重超时（HTTP {}）", r.status),
+                    (_, None) => format!("修改权重失败（HTTP {}）", r.status),
+                }));
+            }
+            let v = parsed.ok_or_else(|| fault("批量更新权重接口返回格式无效"))?;
+            if v["code"] != 200 {
+                let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
+                return Err(fault(format!("修改权重失败：{msg}")));
+            }
+            if let Some(ids) = v["data"]["accountIds"].as_array() {
+                for id in ids {
+                    if let Some(s) = id.as_str() {
+                        updated.push(s.to_owned());
+                    }
+                }
+            } else {
+                updated.extend(chunk.iter().cloned());
+            }
+        }
+    }
+    Ok(updated)
+}
+
 struct AccountQuotaMeta {
     supported: bool,
     key_5h: Option<String>,

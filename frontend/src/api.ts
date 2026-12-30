@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, TodayUsageSummary, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState } from './types'
+import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, TodayUsageSummary, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -107,6 +107,8 @@ export const api = {
     }),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
+  applyWeights: (payload?: { accountIds?: string[]; weights?: WeightConfig; saveRule?: boolean }) =>
+    request<{ ok: boolean; updated: number; skipped: number; updatedWeights?: Record<string, number>; weights?: WeightConfig }>('POST', 'api/weights/apply', payload ?? {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; refreshed?: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),
   wecomPreview: (wecom?: WeComConfig, opts?: { slotId?: string; forceRefresh?: boolean }) =>
     request<WeComPreview>('POST', 'api/wecom/preview', {

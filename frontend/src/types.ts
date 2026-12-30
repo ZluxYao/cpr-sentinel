@@ -35,6 +35,10 @@ export interface NamingConfig {
   enabled: boolean; format: string; normalCode: string; recoveringCode: string; degradedCode: string
   tiers: Record<string, NamingTier>
 }
+export interface WeightConfig {
+  defaultWeight: number
+  tiers: Record<string, number>
+}
 export type TodayUsageMode = 'real' | 'all' | 'test'
 export interface QuotaEstimateConfig {
   enabled: boolean; expiryWarnDays: number; estimateFromUsage: boolean
@@ -341,7 +345,7 @@ export interface Config {
   triggerPaused?: boolean;
   passive?: { enabled: boolean; plans: string[]; groups: string[]; rules: PassiveRule[] };
   requestModel: string; probeModel?: string; probeCases?: ProbeCase[]; timeline?: TimelineConfig;
-  recovery?: RecoveryConfig; naming?: NamingConfig; quotaEstimate?: QuotaEstimateConfig; wecom?: WeComConfig; regionPresets?: string[];
+  recovery?: RecoveryConfig; naming?: NamingConfig; weights?: WeightConfig; quotaEstimate?: QuotaEstimateConfig; wecom?: WeComConfig; regionPresets?: string[];
   keyId: string; temperature: number | null; reasoningEffort: string; maxOutputTokens: number; timeoutSeconds: number;
   degradedModels: string[]; detectionMethod: DetectionMethod; detectionMethods?: DetectionMethod[]; confirmationMethod?: DetectionMethod | null; degradeRule: 'degraded_model' | 'target_mismatch'; normalGroupId: string; normalGroupIds?: string[]; aliases: Record<string, string>; lowConfidencePercent: number; degradedPercent: number; confirmationRounds: number;
   triggerErrorCodes: TriggerCode[]; triggerCooldownMinutes: number; triggerPlans: string[]; triggerGroups: string[]; pendingGroupId: string; moveBeforeDetection: boolean; autoRestore: boolean; restoreOriginal?: boolean; reviewTestGroup?: boolean;

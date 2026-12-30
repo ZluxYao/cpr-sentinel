@@ -585,6 +585,14 @@
 .lm-conc-row.tone-warn b { color: var(--orange-text); }
 .lm-conc-row.tone-full .lm-cells i.lit { background: #ef4444; }
 .lm-conc-row.tone-full b { color: var(--red-text); }
+.lm-row.tone-weight-high b { color: var(--teal-text); font-weight: 700; }
+.lm-row.tone-weight-low b { color: var(--label-3); }
+.weight-tier-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.weight-tier-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--surface-fill); border: 1px solid var(--separator); }
+.wt-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.wt-cnt { font-size: 11.5px; color: var(--label-3); white-space: nowrap; }
+.wt-input { width: 88px; flex-shrink: 0; }
+@media (max-width: 640px) { .weight-tier-grid { grid-template-columns: minmax(0, 1fr); } }
 .account-table .row-actions { gap: 4px; }
 .limits-dlg { display: flex; flex-direction: column; gap: 14px; }
 .dlg-footer-stack { display: flex; flex-direction: column; gap: 10px; width: 100%; }

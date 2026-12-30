@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.29`：新增「一键改权重（CPR 调度优先级）」（默认 Team 200 最高、其他 100，可自定义保存）
+
+- **需求**：确认 CPR 宿主的 `weight` 字段即严格分层优先级（越大越优先、默认 `100`）后，用户需要在 CPR 哨兵增加「一键改权重」功能——默认 Team 优先级最高、其他默认，并支持按套餐自由设置保存。
+- **改动**：
+  - 后端 `backend/src/domain.rs`、`backend/src/host.rs`、`backend/src/main.rs`：
+    - `domain.rs` 新增 `WeightConfig`（默认 `team5x = 200`、`team = 200`、`其他 = 100`，`1..=65535` 校验与 `weight_for_plan`）及单元测试 `weight_config_prioritizes_team_and_validates_bounds`；
+    - `host.rs` 新增 `batch_update_weights` 对接 CPR `POST /api/admin/accounts/batch-update` 按目标权重聚合批更；
+    - `main.rs` 注册并实现无锁路由 `POST api/weights/apply`（支持单次覆盖、持久化 `saveRule`、按选定 `accountIds` 或全量 OpenAI 账户更新，自动跳过已符合权重账号并返回 `updatedWeights`），补齐路由注册断言。
+  - 前端 `frontend/src/types.ts`、`frontend/src/api.ts`、`frontend/src/App.vue`、`frontend/src/components/Settings.vue`、`frontend/src/style.css`：
+    - 「账户检测」工具栏在「一键改名」旁新增「**一键改权重**」按钮与紧凑弹窗：内置 `Team 最高（200 / 其他 100）`、`全部恢复默认（100）`、`按档位递进` 预设，展示各套餐当前号数与预计修改人数，支持「保存规则并应用」即时更新本地列表与持久化规则；
+    - 主表「状态 / 负载」列对 `weight != 100` 的账号展示紧凑 `权重 N` 指标；
+    - 「参数配置 → 降智处理」同步新增「套餐调度权重（CPR 优先级）」配置区与一键应用按钮。
+  - 版本与文档：递增补丁版本至 `0.1.29`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.29.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（77 项单元测试含 `weight_config_prioritizes_team_and_validates_bounds` 与路由注册校验 + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送发版并在 CPR 宿主机更新插件后，实测点击「一键改权重」将 Team 5x / Team 1x 设为 200 并核验主表 `权重 200` 展示。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.28`：全链路自动跳过「额度暂停 / 额度耗尽」账号检测，消除排队拥堵与黄色报错条
 
 - **问题**：触发 5h/7d 使用额度上限进入 `quota_paused`（额度暂停）的账号仍不断被定时计划与触发器送入检测队列，每次重试 5 次报 `no_available_provider`，拖慢队列（排队 200+ 秒）并在 30 格色条写满黄色失败格；用户希望要么突破限制要么直接不测。

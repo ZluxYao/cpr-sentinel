@@ -182,6 +182,9 @@ pub struct Config {
     /// Three-state automatic account naming configuration.
     #[serde(default)]
     pub naming: crate::naming::NamingConfig,
+    /// Per-plan scheduling weight (CPR strict tier priority, higher = preferred).
+    #[serde(default)]
+    pub weights: WeightConfig,
     /// Header 7-day remaining quota estimation & expiry warning configuration.
     #[serde(default)]
     pub quota_estimate: crate::health::QuotaEstimateConfig,
@@ -209,6 +212,87 @@ pub fn default_region_presets() -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+pub fn default_weight_value() -> u64 {
+    100
+}
+
+pub fn default_weight_tiers() -> BTreeMap<String, u64> {
+    [
+        ("team5x", 200),
+        ("team", 200),
+        ("pro500", 100),
+        ("pro200", 100),
+        ("pro100", 100),
+        ("pro", 100),
+        ("plus", 100),
+        ("go", 100),
+        ("free", 100),
+        ("unknown", 100),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+/// Per-plan CPR scheduling weight rule (`1..=65535`, higher weight = strictly higher priority).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct WeightConfig {
+    #[serde(default = "default_weight_value")]
+    pub default_weight: u64,
+    #[serde(default = "default_weight_tiers")]
+    pub tiers: BTreeMap<String, u64>,
+}
+
+impl Default for WeightConfig {
+    fn default() -> Self {
+        Self {
+            default_weight: default_weight_value(),
+            tiers: default_weight_tiers(),
+        }
+    }
+}
+
+impl WeightConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=65535).contains(&self.default_weight) {
+            return Err("默认权重须为 1 至 65535 的整数".into());
+        }
+        if self.tiers.len() > 32 {
+            return Err("套餐权重规则最多 32 项".into());
+        }
+        for (plan, &w) in &self.tiers {
+            if plan.trim().is_empty() || !(1..=65535).contains(&w) {
+                return Err(format!("套餐「{plan}」的权重须为 1 至 65535 的整数"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn weight_for_plan(&self, plan_type: Option<&str>) -> u64 {
+        let key = crate::naming::normalize_plan_key(plan_type);
+        if let Some(&w) = self.tiers.get(&key) {
+            return w;
+        }
+        if key == "pro"
+            && let Some(&w) = self.tiers.get("pro200")
+        {
+            return w;
+        }
+        if key == "pro200"
+            && let Some(&w) = self.tiers.get("pro")
+        {
+            return w;
+        }
+        if key == "team5x"
+            && let Some(&w) = self.tiers.get("team")
+        {
+            return w;
+        }
+        self.default_weight
+    }
 }
 // Retain the flat configuration wire format used by existing backups and reports.
 impl std::ops::Deref for Config {
@@ -487,6 +571,7 @@ impl Default for Config {
             timeline: crate::health::TimelineConfig::default(),
             recovery: crate::health::RecoveryConfig::default(),
             naming: crate::naming::NamingConfig::default(),
+            weights: WeightConfig::default(),
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
             wecom: crate::wecom::WeComConfig::default(),
             region_presets: default_region_presets(),
@@ -691,6 +776,7 @@ impl Config {
         self.timeline.validate()?;
         self.recovery.validate()?;
         self.naming.validate()?;
+        self.weights.validate()?;
         self.quota_estimate.validate()?;
         self.wecom.validate()?;
         if self.region_presets.len() > 30 {
@@ -1823,6 +1909,23 @@ mod tests {
         a.status = "normal".into();
         a.quota_limit_reached = true;
         assert!(a.is_quota_blocked());
+    }
+
+    #[test]
+    fn weight_config_prioritizes_team_and_validates_bounds() {
+        let mut cfg = WeightConfig::default();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(
+            cfg.weight_for_plan(Some("self_serve_business_prolite")),
+            200
+        );
+        assert_eq!(cfg.weight_for_plan(Some("team")), 200);
+        assert_eq!(cfg.weight_for_plan(Some("pro")), 100);
+        assert_eq!(cfg.weight_for_plan(Some("plus")), 100);
+        cfg.tiers.insert("pro500".into(), 300);
+        assert_eq!(cfg.weight_for_plan(Some("promax")), 300);
+        cfg.tiers.insert("plus".into(), 0);
+        assert!(cfg.validate().is_err());
     }
     #[test]
     fn daily_dst_and_interval() {

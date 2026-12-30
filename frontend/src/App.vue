@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, Trash2, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, Scale, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, Trash2, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -24,7 +24,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TodayUsageMode, TriggerCode, WeComState } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -937,6 +937,130 @@ async function syncSubscriptions() {
     notice.value = `订阅到期已同步：成功 ${r.synced} 个${r.refreshed ? `（自动刷令牌 ${r.refreshed} 个）` : ''}${r.missing ? `，无订阅信息 ${r.missing} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}。`
   }, 'sync-subs')
 }
+// ── One-click tier weight (CPR priority) modal ───────────────────────────────
+const WEIGHT_TIERS = [
+  { key: 'team5x', label: 'Team 5x' },
+  { key: 'team', label: 'Team 1x' },
+  { key: 'pro500', label: 'Pro 500' },
+  { key: 'pro200', label: 'Pro 200' },
+  { key: 'pro100', label: 'Pro 100' },
+  { key: 'plus', label: 'Plus' },
+  { key: 'go', label: 'Go' },
+  { key: 'free', label: 'Free' },
+] as const
+function defaultWeightConfig(): WeightConfig {
+  return {
+    defaultWeight: 100,
+    tiers: { team5x: 200, team: 200, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+  }
+}
+const weightsOpen = ref(false)
+const weightsDraft = ref<WeightConfig>(defaultWeightConfig())
+const weightsError = ref('')
+const weightsTargetRows = computed(() => {
+  const base = selectedAccounts.value.length ? selectedAccounts.value : accounts.value
+  return base.filter(a => a.supported)
+})
+const weightsTierCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const a of weightsTargetRows.value) {
+    const k = normalizeTierKey(a.planType) || 'unknown'
+    counts[k] = (counts[k] || 0) + 1
+  }
+  return counts
+})
+function draftWeightForAccount(a: Account, w: WeightConfig): number {
+  const k = normalizeTierKey(a.planType)
+  if (k && Number.isFinite(Number(w.tiers[k]))) return Number(w.tiers[k])
+  if (k === 'pro200' && Number.isFinite(Number(w.tiers.pro))) return Number(w.tiers.pro)
+  if (k === 'team5x' && Number.isFinite(Number(w.tiers.team))) return Number(w.tiers.team)
+  return Number(w.defaultWeight) || 100
+}
+const weightsPreviewDiff = computed(() => {
+  let change = 0, same = 0
+  for (const a of weightsTargetRows.value) {
+    const target = draftWeightForAccount(a, weightsDraft.value)
+    if ((a.weight ?? 100) === target) same++
+    else change++
+  }
+  return { change, same }
+})
+function openWeightsDialog() {
+  weightsError.value = ''
+  const src = config.value?.weights
+  const def = defaultWeightConfig()
+  weightsDraft.value = {
+    defaultWeight: src?.defaultWeight ?? def.defaultWeight,
+    tiers: { ...def.tiers, ...(src?.tiers ?? {}) },
+  }
+  weightsOpen.value = true
+}
+function applyWeightPreset(kind: 'team_top' | 'all_default' | 'tiered') {
+  weightsError.value = ''
+  if (kind === 'team_top') {
+    weightsDraft.value = defaultWeightConfig()
+  } else if (kind === 'all_default') {
+    weightsDraft.value = {
+      defaultWeight: 100,
+      tiers: { team5x: 100, team: 100, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+    }
+  } else {
+    weightsDraft.value = {
+      defaultWeight: 100,
+      tiers: { team5x: 300, team: 250, pro500: 200, pro200: 150, pro100: 120, pro: 150, plus: 100, go: 100, free: 100, unknown: 100 },
+    }
+  }
+}
+async function submitWeights(fromSettings = false) {
+  weightsError.value = ''
+  const draft = fromSettings ? (config.value?.weights ?? defaultWeightConfig()) : weightsDraft.value
+  const tiers: Record<string, number> = {}
+  const defW = Math.round(Number(draft.defaultWeight))
+  if (!Number.isInteger(defW) || defW < 1 || defW > 65535) {
+    weightsError.value = '默认权重须为 1 至 65535 的整数'
+    return
+  }
+  for (const [k, raw] of Object.entries(draft.tiers)) {
+    const n = Math.round(Number(raw))
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+      weightsError.value = `套餐 ${k} 的权重须为 1 至 65535 的整数`
+      return
+    }
+    tiers[k] = n
+  }
+  tiers.pro = tiers.pro200 ?? tiers.pro ?? defW
+  const payloadWeights: WeightConfig = { defaultWeight: defW, tiers }
+  const accountIds = !fromSettings && selectedAccounts.value.length ? selectedAccounts.value.map(a => a.id) : undefined
+  busy.value = true
+  pending.value = 'apply-weights'
+  error.value = ''
+  try {
+    const res = await api.applyWeights({
+      ...(accountIds ? { accountIds } : {}),
+      weights: payloadWeights,
+      saveRule: !fromSettings,
+    })
+    if (res.weights && config.value) {
+      config.value = { ...config.value, weights: res.weights }
+    }
+    const map = res.updatedWeights ?? {}
+    if (Object.keys(map).length) {
+      accounts.value = accounts.value.map(a => map[a.id] != null ? { ...a, weight: map[a.id] } : a)
+    }
+    weightsOpen.value = false
+    notice.value = res.updated > 0
+      ? `已按权重规则更新 ${res.updated} 个账户（${res.skipped} 个已符合跳过）。`
+      : `全部 ${res.skipped} 个目标账户均已符合当前权重规则，无需改动。`
+  } catch (e) {
+    const msg = (e as Error).message
+    if (fromSettings) error.value = msg
+    else weightsError.value = msg
+  } finally {
+    busy.value = false
+    pending.value = ''
+  }
+}
+
 async function applyNamingAll(accountIds?: string[]) {
   await action(async () => {
     const r = await api.applyNaming(accountIds?.length ? accountIds : undefined)
@@ -2051,6 +2175,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             </div></Transition>
             <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限、RPM 上限、使用额度上限、充值地区与出口代理" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发/限额</ZButton>
             <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-naming'" :title="selectedAccounts.length ? `按三态命名规则批量重命名已选的 ${selectedAccounts.length} 个账户` : '按三态命名规则一键批量重命名全部 OpenAI 账户'" @click="applyNamingAll(selectedAccounts.length ? selectedAccounts.map(a => a.id) : undefined)"><template #icon><Tag :size="15" /></template>{{ selectedAccounts.length ? `一键改名（${selectedAccounts.length}）` : '一键改名' }}</ZButton>
+            <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-weights'" :title="selectedAccounts.length ? `按套餐优先级一键修改已选 ${selectedAccounts.length} 个账户的调度权重（默认 Team 200 最高，其他 100）` : '按套餐优先级一键修改全部 OpenAI 账户的调度权重（数值越大优先级越高，默认 Team 200、其他 100）'" @click="openWeightsDialog"><template #icon><Scale :size="15" /></template>{{ selectedAccounts.length ? `一键改权重（${selectedAccounts.length}）` : '一键改权重' }}</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -2172,6 +2297,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 </span>
                 <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
                 <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
+                <span v-if="row.weight != null && row.weight !== 100" class="lm-row" :class="row.weight > 100 ? 'tone-weight-high' : 'tone-weight-low'" :title="`CPR 调度权重 ${row.weight}（数值越大优先级越高，默认 100）`"><span class="lm-k">权重</span><b>{{ row.weight }}</b></span>
               </button>
             </div>
           </template>
@@ -2230,7 +2356,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
-      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @wecom-state="wecomState=$event" @notice="notice=$event" @error="error=$event" />
+      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @apply-weights="submitWeights(true)" @wecom-state="wecomState=$event" @notice="notice=$event" @error="error=$event" />
     </div>
 
     <div v-else-if="tab==='history'" key="history" class="view">
@@ -2686,6 +2812,50 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <div class="dlg-footer-btns">
             <ZButton :disabled="busy" @click="acctDeleteOpen=false">取消</ZButton>
             <ZButton type="danger" :loading="pending==='delete-accounts'" :disabled="busy || !acctDeleteTargets.length" @click="confirmDeleteAccounts">确认删除（{{ acctDeleteTargets.length }}）</ZButton>
+          </div>
+        </div>
+      </template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="weightsOpen" title="一键改权重（CPR 调度优先级）" width="36rem" :close-on-click-modal="!busy">
+      <div class="limits-dlg">
+        <p class="dlg-lead">
+          CPR 按权重<b>严格分层优先</b>调度（数值越大优先级越高，默认 100）。本次作用于
+          <b>{{ selectedAccounts.length ? `已选 ${weightsTargetRows.length} 个` : `全部 ${weightsTargetRows.length} 个` }}</b> OpenAI 账户。
+        </p>
+        <div class="region-presets">
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('team_top')">Team 最高（200 / 其他 100）</button>
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('all_default')">全部恢复默认（100）</button>
+          <button type="button" class="region-preset-btn" @click="applyWeightPreset('tiered')">按档位递进（Team 300 / Pro500 200）</button>
+        </div>
+        <div class="weight-tier-grid">
+          <div v-for="item in WEIGHT_TIERS" :key="item.key" class="weight-tier-row">
+            <div class="wt-left">
+              <span class="pill sm plan-pill" :class="planTierClass(item.key)" :style="planStyle(item.key)">{{ item.label }}</span>
+              <span class="wt-cnt tabular">{{ weightsTierCounts[item.key] ?? 0 }} 号</span>
+            </div>
+            <input v-model.number="weightsDraft.tiers[item.key]" type="number" min="1" max="65535" step="1" class="control mono wt-input" :aria-label="`${item.label} 权重`">
+          </div>
+          <div class="weight-tier-row">
+            <div class="wt-left">
+              <span class="pill sm">其他默认</span>
+              <span class="wt-cnt tabular">{{ weightsTierCounts.unknown ?? 0 }} 号</span>
+            </div>
+            <input v-model.number="weightsDraft.defaultWeight" type="number" min="1" max="65535" step="1" class="control mono wt-input" aria-label="其他套餐默认权重">
+          </div>
+        </div>
+        <p class="help tabular">
+          预计修改 <b>{{ weightsPreviewDiff.change }}</b> 个账户（<b>{{ weightsPreviewDiff.same }}</b> 个已符合目标权重自动跳过）。保存后此规则会记住供下次一键应用。
+        </p>
+      </div>
+      <template #footer>
+        <div class="dlg-footer-stack">
+          <div v-if="weightsError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ weightsError }}</span></div>
+          <div class="dlg-footer-btns">
+            <ZButton :disabled="busy" @click="weightsOpen=false">取消</ZButton>
+            <ZButton type="primary" :loading="pending==='apply-weights'" :disabled="busy || !weightsTargetRows.length" @click="submitWeights(false)">
+              保存规则并应用{{ weightsPreviewDiff.change ? `（更新 ${weightsPreviewDiff.change} 个）` : '' }}
+            </ZButton>
           </div>
         </div>
       </template>

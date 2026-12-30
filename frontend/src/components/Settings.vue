@@ -17,7 +17,7 @@ import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectio
 import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
 const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; pending?: string }>()
-const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; wecomState: [state: WeComState]; notice: [message: string]; error: [message: string] }>()
+const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; applyWeights: []; wecomState: [state: WeComState]; notice: [message: string]; error: [message: string] }>()
 
 const uid = useId()
 const id = (name: string) => `${uid}-${name}`
@@ -96,6 +96,22 @@ function normalizeFilters(config: Config) {
   config.naming.tiers.go ??= { code: '6', label: 'go' }
   config.naming.tiers.free ??= { code: '9', label: 'free' }
   config.naming.tiers.unknown ??= { code: '8', label: 'unknown' }
+  config.weights ??= {
+    defaultWeight: 100,
+    tiers: { team5x: 200, team: 200, pro500: 100, pro200: 100, pro100: 100, pro: 100, plus: 100, go: 100, free: 100, unknown: 100 },
+  }
+  config.weights.defaultWeight ??= 100
+  config.weights.tiers ??= {}
+  config.weights.tiers.team5x ??= 200
+  config.weights.tiers.team ??= 200
+  config.weights.tiers.pro500 ??= 100
+  config.weights.tiers.pro200 ??= 100
+  config.weights.tiers.pro100 ??= 100
+  config.weights.tiers.pro ??= 100
+  config.weights.tiers.plus ??= 100
+  config.weights.tiers.go ??= 100
+  config.weights.tiers.free ??= 100
+  config.weights.tiers.unknown ??= 100
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
@@ -590,8 +606,16 @@ const recoveryNamingError = computed(() => {
     if (n.enabled && !n.format.trim()) return '启用自动改名时，命名模板不能为空。'
     if (!n.normalCode.trim() || !n.recoveringCode.trim() || !n.degradedCode.trim()) return '正常 / 观察 / 降智三个状态码均不能为空。'
   }
+  const w = cfg.value.weights
+  if (w) {
+    if (!Number.isInteger(w.defaultWeight) || w.defaultWeight < 1 || w.defaultWeight > 65535) return '默认权重须为 1–65535 的整数。'
+    for (const [k, v] of Object.entries(w.tiers)) {
+      if (!Number.isInteger(v) || v < 1 || v > 65535) return `套餐 ${k} 的权重须为 1–65535 的整数。`
+    }
+  }
   return ''
 })
+const weightTierKeys = ['team5x', 'team', 'pro500', 'pro200', 'pro100', 'plus', 'go', 'free'] as const
 const planQuotaKeys = ['plus', 'team', 'team5x', 'pro', 'pro100', 'pro200', 'pro500', 'go'] as const
 const planQuotaLabels: Record<(typeof planQuotaKeys)[number], string> = {
   plus: 'plus',
@@ -1453,6 +1477,26 @@ function save() {
             <span>Plus 正常：<b>{{ previewNaming('normal', 'plus') }}</b></span>
             <span>观察：<b>{{ previewNaming('recovering', 'plus') }}</b></span>
             <span>降智：<b>{{ previewNaming('degraded', 'plus') }}</b></span>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="cfg.weights" class="action-section span-all" role="group" :aria-labelledby="id('weights')">
+        <h4 :id="id('weights')"><SlidersHorizontal :size="16" />套餐调度权重（CPR 优先级）</h4>
+        <div class="action-box">
+          <div class="action-row">
+            <span class="help">CPR 严格优先调度权重最高档位（1–65535，默认 100；推荐 Team 设 200 优先消耗，其他保持 100）。</span>
+            <ZButton size="small" :disabled="busy || dirty" :loading="pending==='apply-weights'" :title="dirty ? '请先保存全部参数后再执行批量改权重' : '按当前已保存的权重规则批量更新全部 OpenAI 账户权重'" @click="emit('applyWeights')">立即按规则批量改权重</ZButton>
+          </div>
+          <div class="quota-tier-grid">
+            <div v-for="tk in weightTierKeys" :key="tk" class="field">
+              <label class="field-label" :for="id(`wt-${tk}`)">{{ namingTierNames[tk] }}</label>
+              <input :id="id(`wt-${tk}`)" v-model.number="cfg.weights.tiers[tk]" class="control mono" type="number" min="1" max="65535" step="1">
+            </div>
+            <div class="field">
+              <label class="field-label" :for="id('wt-default')">其他默认</label>
+              <input :id="id('wt-default')" v-model.number="cfg.weights.defaultWeight" class="control mono" type="number" min="1" max="65535" step="1">
+            </div>
           </div>
         </div>
       </div>

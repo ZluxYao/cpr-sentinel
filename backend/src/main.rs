@@ -100,6 +100,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/move-original"),
         ("POST", "api/move-degraded"),
         ("POST", "api/naming/apply"),
+        ("POST", "api/weights/apply"),
         ("POST", "api/subscriptions/sync"),
         ("POST", "api/wecom/preview"),
         ("POST", "api/wecom/test"),
@@ -657,6 +658,90 @@ async fn handle(
             "ok": true,
             "deletedIds": deleted_ids,
             "deletedCount": deleted_ids.len(),
+        }));
+    }
+    if route == ("POST", "api/weights/apply") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let account_ids: Option<Vec<String>> = body
+            .get("accountIds")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|_| host::fault("账户列表格式错误"))?;
+        let draft_weights: Option<domain::WeightConfig> = body
+            .get("weights")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|_| host::fault("权重配置格式无效"))?;
+        let save_rule = body
+            .get("saveRule")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let weights_cfg = if let Some(w) = draft_weights {
+            w.validate().map_err(host::fault)?;
+            if save_rule {
+                let mut m = runtime.state.lock().await;
+                m.load(h).await?;
+                m.control.config.weights = w.clone();
+                m.control.config_revision += 1;
+                m.save(h).await?;
+            }
+            w
+        } else {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.weights.clone()
+        };
+
+        let accounts = host::accounts(h).await?;
+        let filter_set: Option<std::collections::BTreeSet<&str>> = account_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect());
+
+        let mut by_target: std::collections::BTreeMap<u64, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut skipped = 0usize;
+        let mut target_map = std::collections::BTreeMap::<String, u64>::new();
+        for acct in &accounts {
+            if !acct.supported {
+                continue;
+            }
+            if let Some(set) = &filter_set
+                && !set.contains(acct.id.as_str())
+            {
+                continue;
+            }
+            let target_w = weights_cfg.weight_for_plan(acct.plan_type.as_deref());
+            if acct.weight == Some(target_w) {
+                skipped += 1;
+                continue;
+            }
+            by_target.entry(target_w).or_default().push(acct.id.clone());
+            target_map.insert(acct.id.clone(), target_w);
+        }
+
+        let groups: Vec<(u64, Vec<String>)> = by_target.into_iter().collect();
+        let updated_ids = host::batch_update_weights(h, &groups).await?;
+        runtime.passive.invalidate_accounts_cache();
+
+        let mut applied_weights = serde_json::Map::new();
+        for id in &updated_ids {
+            if let Some(&w) = target_map.get(id) {
+                applied_weights.insert(id.clone(), json!(w));
+            }
+        }
+        return Ok(json!({
+            "ok": true,
+            "updated": updated_ids.len(),
+            "skipped": skipped,
+            "updatedWeights": applied_weights,
+            "weights": weights_cfg,
         }));
     }
     if route == ("POST", "api/wecom/preview") {
@@ -1861,6 +1946,7 @@ mod tests {
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),
             ("POST", "api/accounts/delete"),
+            ("POST", "api/weights/apply"),
             ("POST", "api/move-normal"),
             ("POST", "api/move-degraded"),
             ("POST", "api/move-original"),
