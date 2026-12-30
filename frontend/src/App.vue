@@ -1341,16 +1341,40 @@ function rpmTone(a: Account): string {
   if (rpm > 0) return 'tone-active'
   return ''
 }
+function tpsTone(a: Account): string {
+  if (a.avgTps == null) return 'tone-muted'
+  if (a.avgTps >= 50) return 'tone-ok'
+  if (a.avgTps < 20) return 'tone-warn'
+  return ''
+}
+function errorRateTone(a: Account): string {
+  if (a.errorRate == null) return 'tone-muted'
+  if (a.errorRate >= 10) return 'tone-danger'
+  if (a.errorRate > 0) return 'tone-warn'
+  return 'tone-ok'
+}
+function formatTps(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  return v >= 100 ? `${Math.round(v)}` : v.toFixed(1)
+}
+function formatErrorRate(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  if (v === 0) return '0%'
+  return v >= 10 ? `${v.toFixed(0)}%` : `${v.toFixed(1)}%`
+}
 function loadTooltip(a: Account): string {
   const used = a.capacityUsed ?? 0
   const total = effectiveConcurrencyTotal(a)
   const sessions = a.activeSessions ?? 0
   const rpm = a.currentRpm ?? 0
   const rpmLim = a.rpmLimit && a.rpmLimit > 0 ? a.rpmLimit : null
+  const winLabel = a.statsWindow === 'today' ? '今日累计' : '近 1 小时'
   const lines = [
     `并发：${used} / ${total ?? '∞'}（CPR 实时占用槽位 / 上限）`,
     `会话：${sessions}（近 15 分钟活跃会话，哨兵实时观测）`,
     `RPM：${rpm} / ${rpmLim ?? '∞'}（近 60 秒请求数 / 上限）`,
+    `平均 TPS：${a.avgTps != null ? `${a.avgTps.toFixed(1)} tok/s（${winLabel}按输出 Token 加权）` : '暂无样本'}`,
+    `错误率：${a.errorRate != null ? `${a.errorRate.toFixed(1)}%（${winLabel}失败 ${a.statsFailed ?? 0} / 共 ${a.statsRequests ?? 0} 次）` : '暂无样本'}`,
     `权重：${a.weight ?? 1}（1–100，数值越大优先级越高，默认 1）`,
     '点击负载行可修改并发 / RPM 上限，点击权重行可修改调度权重',
   ]
@@ -2447,6 +2471,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                   </span>
                   <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
                   <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
+                  <span class="lm-row" :class="tpsTone(row)"><span class="lm-k">TPS</span><b>{{ formatTps(row.avgTps) }}</b></span>
+                  <span class="lm-row" :class="errorRateTone(row)"><span class="lm-k">错误率</span><b>{{ formatErrorRate(row.errorRate) }}</b></span>
                 </button>
                 <button
                   type="button"

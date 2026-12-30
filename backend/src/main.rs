@@ -186,7 +186,15 @@ async fn handle(
         }
         let offset = query(&call.request, "offset").parse::<usize>().unwrap_or(0);
         let mut rows = monitor.accounts(h).await?;
-        runtime.metrics.enrich_accounts(&mut rows, host::now());
+        let now_ms = host::now();
+        runtime.metrics.enrich_accounts(&mut rows, now_ms);
+        {
+            let mut m = runtime.state.lock().await;
+            let _ = m.lifecycle.load(h).await;
+            let usage_acc = m.usage_acc.clone();
+            m.lifecycle
+                .enrich_today_perf_fallback(&mut rows, &usage_acc, now_ms);
+        }
         let end = offset.saturating_add(500).min(rows.len());
         if offset > rows.len() {
             return Err(host::fault("账户分页位置无效，请刷新"));

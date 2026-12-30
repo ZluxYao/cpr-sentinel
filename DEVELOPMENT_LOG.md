@@ -1,5 +1,21 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.36`：主表每号新增实时「平均 TPS」与「错误率」（近 1 小时滑动窗口 + 当日持久化回退）
+
+- **需求**：用户希望在主页面每个账号行直接看到平均 TPS（输出速率）与错误率，便于直观对比单号质量与稳定性。
+- **改动**：
+  - 后端 [domain.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/domain.rs) & [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs)：`Account` 新增可选字段 `avgTps`、`errorRate`、`statsRequests`、`statsFailed`、`statsWindow`；
+  - 后端 [metrics.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/metrics.rs)：
+    - 新增 `compute_decode_ms`（从 `upstream_response_ms`/`latency_ms` 扣除 TTFT 得到纯解码耗时）；
+    - `RuntimeMetrics` 新增每号近 1 小时（上限 512 样本）已完成请求窗口，在 `observe_completed` 中先于 RPM 去重记录样本，按输出 Token 加权计算平均 TPS，并按 CPR `observability.rs` 同口径（`Failed | Incomplete` 占比，剔除 `Cancelled`）计算错误率；补齐单测覆盖加权 TPS、剔除取消与 1 小时过期；
+  - 后端 [lifecycle.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/lifecycle.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：`DailyLifecycleStat` 新增 `decodeMsSum` / `decodeOutputTokens`（向后兼容旧记录）并提供 `enrich_today_perf_fallback`，当账号尚无近 1 小时内存样本时自动以今日持久化/待落盘统计补全 TPS 与错误率（零额外 RPC）；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：主表「状态 / 负载」列新增 `TPS` 与 `错误率` 紧凑行（按阈值绿/橙/红着色，无样本显示 `—`），悬停提示展示窗口口径、加权速率与 `失败 / 共 N 次` 明细；
+  - 版本与文档：递增补丁版本至 `0.1.36`（`plugin.json`、`backend/Cargo.toml`、`frontend/package.json`），新增 [v0.1.36.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.36.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，588ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo test --offline`（78 项单测 + 1 项 `host_compatibility`，79/79 通过）、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo fmt --check` 通过。
+- **未验证项**：待推送并在真实 CPR `3.70.0` 宿主机升级 `v0.1.36` 后观察真实流量下的每号 TPS 与错误率显示效果。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.35`：修复沙箱 iframe 复制失败、主页新增调度启停开关（停调即停测）与操作列宽度自适应
 
 - **需求 / 问题**：

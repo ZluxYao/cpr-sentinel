@@ -277,6 +277,8 @@ pub struct DailyLifecycleStat {
     pub ttft_samples: u64,
     pub latency_ms_sum: u64,
     pub latency_samples: u64,
+    pub decode_ms_sum: u64,
+    pub decode_output_tokens: u64,
     pub probe_normal: u32,
     pub probe_degraded: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1215,6 +1217,10 @@ pub fn build_range_stats(
             local.ttft_samples = local.ttft_samples.saturating_add(st.ttft_samples);
             local.latency_ms_sum = local.latency_ms_sum.saturating_add(st.latency_ms_sum);
             local.latency_samples = local.latency_samples.saturating_add(st.latency_samples);
+            local.decode_ms_sum = local.decode_ms_sum.saturating_add(st.decode_ms_sum);
+            local.decode_output_tokens = local
+                .decode_output_tokens
+                .saturating_add(st.decode_output_tokens);
         }
     }
 
@@ -1431,7 +1437,21 @@ impl UsageAccumulator {
                 st.latency_ms_sum = st.latency_ms_sum.saturating_add(lat);
                 st.latency_samples = st.latency_samples.saturating_add(1);
             }
+            if event.terminal.outcome == RequestOutcome::Succeeded
+                && let Some(out) = event.usage.output_tokens.filter(|&v| v > 0)
+                && let Some(dec) = crate::metrics::compute_decode_ms(t)
+            {
+                st.decode_ms_sum = st.decode_ms_sum.saturating_add(dec);
+                st.decode_output_tokens = st.decode_output_tokens.saturating_add(out);
+            }
         }
+    }
+
+    pub fn peek_day(&self, account_id: &str, day: &str) -> Option<DailyLifecycleStat> {
+        let map = self.pending.lock().unwrap();
+        map.get(account_id)
+            .and_then(|days| days.get(day))
+            .map(|p| p.stat.clone())
     }
 
     pub fn take(&self) -> BTreeMap<String, BTreeMap<String, PendingDayUsage>> {
@@ -1751,6 +1771,10 @@ impl LifecycleStore {
                 dst.ttft_samples = dst.ttft_samples.saturating_add(st.ttft_samples);
                 dst.latency_ms_sum = dst.latency_ms_sum.saturating_add(st.latency_ms_sum);
                 dst.latency_samples = dst.latency_samples.saturating_add(st.latency_samples);
+                dst.decode_ms_sum = dst.decode_ms_sum.saturating_add(st.decode_ms_sum);
+                dst.decode_output_tokens = dst
+                    .decode_output_tokens
+                    .saturating_add(st.decode_output_tokens);
                 if dst.plan.is_empty() && !plan_now.is_empty() && plan_now != "unknown" {
                     dst.plan = plan_now;
                 }
@@ -1764,6 +1788,77 @@ impl LifecycleStore {
             }
         }
         self.save_dirty(host).await
+    }
+
+    /// Hydrates today's persisted + pending TPS & error-rate onto accounts that do
+    /// not yet have live 1-hour in-memory observer samples (e.g. right after restart).
+    pub fn enrich_today_perf_fallback(
+        &self,
+        accounts: &mut [Account],
+        usage_acc: &UsageAccumulator,
+        now_ms: u64,
+    ) {
+        let today = date_key_shanghai(now_ms);
+        let mut by_cpr_id: BTreeMap<&str, &DailyLifecycleStat> = BTreeMap::new();
+        for bucket in &self.shards {
+            for profile in bucket.entries.values() {
+                if let Some(cid) = profile.cpr_account_id.as_deref()
+                    && let Some(st) = profile.daily_stats.get(&today)
+                {
+                    by_cpr_id.insert(cid, st);
+                }
+            }
+        }
+        for acct in accounts.iter_mut() {
+            if acct.stats_requests.unwrap_or(0) > 0 || acct.avg_tps.is_some() {
+                continue;
+            }
+            let persisted = by_cpr_id.get(acct.id.as_str()).copied();
+            let pending = usage_acc.peek_day(&acct.id, &today);
+            if persisted.is_none() && pending.is_none() {
+                continue;
+            }
+            let mut succeeded = 0u64;
+            let mut failed = 0u64;
+            let mut decode_tokens = 0u64;
+            let mut decode_ms = 0u64;
+            let mut fallback_out = 0u64;
+            let mut fallback_lat = 0u64;
+            let mut fallback_ttft = 0u64;
+            for st in persisted.into_iter().chain(pending.as_ref()) {
+                succeeded = succeeded.saturating_add(st.succeeded);
+                failed = failed.saturating_add(st.failed);
+                decode_tokens = decode_tokens.saturating_add(st.decode_output_tokens);
+                decode_ms = decode_ms.saturating_add(st.decode_ms_sum);
+                fallback_out = fallback_out.saturating_add(st.output_tokens);
+                fallback_lat = fallback_lat.saturating_add(st.latency_ms_sum);
+                fallback_ttft = fallback_ttft.saturating_add(st.ttft_ms_sum);
+            }
+            let eligible = succeeded.saturating_add(failed);
+            let avg_tps = if decode_tokens > 0 && decode_ms > 0 {
+                Some(((decode_tokens as f64) * 1000.0 / (decode_ms as f64) * 10.0).round() / 10.0)
+            } else if fallback_out > 0 && fallback_lat > 0 {
+                let est_ms = fallback_lat
+                    .saturating_sub(fallback_ttft)
+                    .max(fallback_lat / 2)
+                    .max(1);
+                Some(((fallback_out as f64) * 1000.0 / (est_ms as f64) * 10.0).round() / 10.0)
+            } else {
+                None
+            };
+            let error_rate = if eligible > 0 {
+                Some(((failed as f64) * 100.0 / (eligible as f64) * 10.0).round() / 10.0)
+            } else {
+                None
+            };
+            if eligible > 0 || avg_tps.is_some() {
+                acct.avg_tps = avg_tps;
+                acct.error_rate = error_rate;
+                acct.stats_requests = Some(eligible.min(u32::MAX as u64) as u32);
+                acct.stats_failed = Some(failed.min(u32::MAX as u64) as u32);
+                acct.stats_window = Some("today".into());
+            }
+        }
     }
 
     fn find_duplicate_keys_for_account(

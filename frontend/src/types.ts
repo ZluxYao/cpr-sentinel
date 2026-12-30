@@ -441,6 +441,9 @@ export interface Account {
   capacityUsed?: number | null; capacityTotal?: number | null
   concurrencyLimit?: number | null; rpmLimit?: number | null
   activeSessions?: number | null; currentRpm?: number | null
+  avgTps?: number | null; errorRate?: number | null
+  statsRequests?: number | null; statsFailed?: number | null
+  statsWindow?: '1h' | 'today' | null
   canRefreshToken?: boolean; accessTokenExpiresAt?: string | null
   notes?: string | null; weight?: number | null
   outboundProxyId?: string | null; outboundProxyName?: string | null; outboundProxyEndpoint?: string | null
