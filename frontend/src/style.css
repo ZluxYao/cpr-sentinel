@@ -565,7 +565,8 @@
 .status-load-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
 .load-metrics { display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.3; color: var(--label-3); width: 100%; }
 .load-metrics-btn {
-  padding: 2px 4px; margin: -2px -4px; border: 0; border-radius: 6px;
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  padding: 2px 4px; margin: -2px -4px 0; border: 0; border-radius: 6px;
   background: transparent; font: inherit; color: inherit; text-align: left;
   cursor: pointer; transition: background-color 0.14s ease;
 }
@@ -585,8 +586,20 @@
 .lm-conc-row.tone-warn b { color: var(--orange-text); }
 .lm-conc-row.tone-full .lm-cells i.lit { background: #ef4444; }
 .lm-conc-row.tone-full b { color: var(--red-text); }
-.lm-row.tone-weight-high b { color: var(--teal-text); font-weight: 700; }
-.lm-row.tone-weight-low b { color: var(--label-3); }
+.lm-weight-btn {
+  width: 100%; max-width: 104px; align-items: center;
+  padding: 1px 4px; margin: 0 -4px -2px; border: 0; border-radius: 6px;
+  background: transparent; font: inherit; color: inherit; text-align: left;
+  cursor: pointer; transition: background-color 0.14s ease;
+}
+.lm-weight-btn:hover { background: var(--fill-1, rgba(120, 120, 128, 0.08)); }
+.lm-weight-btn.tone-weight-default .lm-weight-val { color: var(--label-3); font-weight: 500; }
+.lm-weight-btn.tone-weight-high .lm-weight-val {
+  display: inline-flex; align-items: center; padding: 0 5px; border-radius: 999px;
+  background: color-mix(in srgb, var(--teal-text) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--teal-text) 34%, transparent);
+  color: var(--teal-text); font-weight: 700; line-height: 1.45;
+}
 .region-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .region-preset-btn {
   display: inline-flex; align-items: center; height: 28px; padding: 0 11px;
@@ -800,6 +813,6 @@ html[data-theme='dark'] .wt-input { color-scheme: dark; }
 }
 @media(max-width: 760px) {
   .status-load-cell { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-  .load-metrics { flex-direction: row; flex-wrap: wrap; gap: 4px 10px; width: auto; }
-  .lm-row { max-width: none; gap: 4px; }
+  .load-metrics, .load-metrics-btn { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px 10px; width: auto; margin: 0; padding: 0; }
+  .lm-row, .lm-weight-btn { max-width: none; width: auto; gap: 4px; margin: 0; padding: 0; }
 }

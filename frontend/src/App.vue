@@ -1241,7 +1241,8 @@ function loadTooltip(a: Account): string {
     `并发：${used} / ${total ?? '∞'}（CPR 实时占用槽位 / 上限）`,
     `会话：${sessions}（近 15 分钟活跃会话，哨兵实时观测）`,
     `RPM：${rpm} / ${rpmLim ?? '∞'}（近 60 秒请求数 / 上限）`,
-    '点击此处可单独修改该账户并发 / RPM 上限',
+    `权重：${a.weight ?? 1}（1–100，数值越大优先级越高，默认 1）`,
+    '点击负载行可修改并发 / RPM 上限，点击权重行可修改调度权重',
   ]
   if (a.accessTokenExpiresAt) lines.push(`令牌到期：${date(a.accessTokenExpiresAt)}`)
   return lines.join('\n')
@@ -2297,18 +2298,30 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <template #status="{row}">
             <div class="status-load-cell" :title="loadTooltip(row)">
               <span class="pill dot account-status" :class="`tone-${accountTone(row)}`">{{ status(row) }}</span>
-              <button type="button" class="load-metrics load-metrics-btn tabular" :aria-label="`修改 ${row.email || row.name} 的并发和 RPM 上限`" @click.stop="openLimitsDialog(row)">
-                <span class="lm-conc-row" :class="`tone-${concurrencyCells(row).tone}`">
-                  <span v-if="concurrencyCells(row).segs > 0" class="lm-cells" aria-hidden="true">
-                    <i v-for="idx in concurrencyCells(row).segs" :key="idx" :class="{ lit: idx <= concurrencyCells(row).lit }" />
+              <div class="load-metrics tabular">
+                <button type="button" class="load-metrics-btn" :aria-label="`修改 ${row.email || row.name} 的并发和 RPM 上限`" @click.stop="openLimitsDialog(row)">
+                  <span class="lm-conc-row" :class="`tone-${concurrencyCells(row).tone}`">
+                    <span v-if="concurrencyCells(row).segs > 0" class="lm-cells" aria-hidden="true">
+                      <i v-for="idx in concurrencyCells(row).segs" :key="idx" :class="{ lit: idx <= concurrencyCells(row).lit }" />
+                    </span>
+                    <span v-else class="lm-k">并发</span>
+                    <b>{{ concurrencyCells(row).label }}</b>
                   </span>
-                  <span v-else class="lm-k">并发</span>
-                  <b>{{ concurrencyCells(row).label }}</b>
-                </span>
-                <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
-                <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
-                <span v-if="row.weight != null && row.weight !== 1" class="lm-row tone-weight-high" :title="`CPR 调度权重 ${row.weight}（1–100，数值越大优先级越高，默认 1）`"><span class="lm-k">权重</span><b>{{ row.weight }}</b></span>
-              </button>
+                  <span class="lm-row" :class="{ 'tone-active': (row.activeSessions ?? 0) > 0 }"><span class="lm-k">会话</span><b>{{ row.activeSessions ?? 0 }}</b></span>
+                  <span class="lm-row" :class="rpmTone(row)"><span class="lm-k">RPM</span><b>{{ row.currentRpm ?? 0 }}/{{ row.rpmLimit && row.rpmLimit > 0 ? row.rpmLimit : '∞' }}</b></span>
+                </button>
+                <button
+                  type="button"
+                  class="lm-row lm-weight-btn"
+                  :class="(row.weight ?? 1) > 1 ? 'tone-weight-high' : 'tone-weight-default'"
+                  :title="`CPR 调度权重 ${row.weight ?? 1}（1–100，数值越大优先级越高，默认 1）· 点击修改该账户权重`"
+                  :aria-label="`修改 ${row.email || row.name} 的调度权重（当前 ${row.weight ?? 1}）`"
+                  @click.stop="openAccountSettings(row)"
+                >
+                  <span class="lm-k">权重</span>
+                  <b class="lm-weight-val">{{ row.weight ?? 1 }}</b>
+                </button>
+              </div>
             </div>
           </template>
           <template #result="{row}">

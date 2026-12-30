@@ -1,5 +1,19 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.31`：主页面全量展示所有账户权重（高优青绿胶囊高亮 + 点击直改）
+
+- **需求**：用户希望在主页面明确看到每个账户的调度权重（此前 `v0.1.30` 隐藏了默认权重 `1`，仅非 `1` 账号显示，且点击会误跳并发/限额弹窗）。
+- **改动**：
+  - 前端 `frontend/src/App.vue`、`frontend/src/style.css`：
+    - 「状态 / 负载」列移除 `row.weight !== 1` 隐藏条件，对所有账户常驻展示 `权重 {{ row.weight ?? 1 }}`；
+    - 权重 `> 1` 以青绿色胶囊高亮（`tone-weight-high`），默认权重 `1` 以次级灰字展示（`tone-weight-default`）；
+    - 将权重行拆为独立可点按钮 `lm-weight-btn`：点击直接打开该账户设置弹窗修改权重，点击 `并发 / 会话 / RPM` 保持打开并发/限额弹窗，并更新悬停提示与移动端换行样式。
+  - 版本与文档：递增补丁版本至 `0.1.31`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.31.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，671ms）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法均一致为 `0.1.31`；
+  - 后端：仅递增 `Cargo.toml`/`Cargo.lock` 版本号，无 Rust 逻辑变更。
+- **未验证项 / 限制**：待推送发版并在 CPR 宿主升级后确认主表每行权重显示与点击直改交互。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.30`：修复「一键改权重」`weight 字段不合法`（严格对齐 CPR `1–100` / 默认 `1`）及弹窗样式
 
 - **问题**：用户升级 `v0.1.29` 后点击「一键改权重」将 Team 5x 设为 `200` 报错 `修改权重失败：weight 字段不合法`，同时主表所有默认账号显示 `权重 1`，且弹窗内预设按钮与数字输入框缺少全局样式（呈现无边框纯文本）。
