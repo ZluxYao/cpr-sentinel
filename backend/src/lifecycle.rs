@@ -2207,6 +2207,114 @@ impl LifecycleStore {
         Ok((cleared, stats))
     }
 
+    /// Immediately snapshots and archives CPR accounts that were just deleted by the user,
+    /// preserving all lifetime usage, plan history, and health trajectories.
+    pub async fn archive_deleted_accounts(
+        &mut self,
+        host: &HostClient,
+        deleted_accounts: &[Account],
+        health: &HealthStore,
+        timeline_cfg: &TimelineConfig,
+        reason: &str,
+        now_ms: u64,
+    ) -> Result<(), PluginFault> {
+        if deleted_accounts.is_empty() {
+            return Ok(());
+        }
+        self.load(host).await?;
+        let clean_reason = reason.trim();
+        for acct in deleted_accounts {
+            let key = self
+                .find_key_by_identity(
+                    Some(&acct.id),
+                    acct.upstream_account_id.as_deref(),
+                    acct.email.as_deref(),
+                )
+                .unwrap_or_else(|| acct.id.clone());
+            let shard = shard_of(&key);
+            let bucket = &mut self.shards[shard];
+            let profile = bucket
+                .entries
+                .entry(key.clone())
+                .or_insert_with(|| LifecycleProfile {
+                    id: key.clone(),
+                    cpr_account_id: Some(acct.id.clone()),
+                    upstream_account_id: acct.upstream_account_id.clone(),
+                    email: acct.email.clone(),
+                    account_name: acct.name.clone(),
+                    provider: acct.provider.clone(),
+                    stage: LifecycleStage::Active,
+                    current_plan: String::new(),
+                    first_seen_at: now_ms,
+                    last_seen_at: now_ms,
+                    monthly_cost_currency: default_currency(),
+                    ..Default::default()
+                });
+            if acct.upstream_account_id.is_some() {
+                profile.upstream_account_id = acct.upstream_account_id.clone();
+            }
+            if acct.email.is_some() {
+                profile.email = acct.email.clone();
+            }
+            if !acct.name.is_empty() {
+                profile.account_name = acct.name.clone();
+            }
+            if let Some(proxy) = acct
+                .outbound_proxy_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                profile.snapshot_proxy_name = proxy.to_owned();
+            }
+            if !acct.groups.is_empty() {
+                profile.snapshot_groups = acct.groups.iter().map(|g| g.name.clone()).collect();
+            }
+            profile.record_plan(acct.plan_type.as_deref(), now_ms, "auto", "");
+            if let Some(usd) = acct.usage_cost_usd {
+                profile.output.cpr_usd = profile.output.cpr_usd.max(usd);
+            }
+            if let Some(toks) = acct.usage_tokens {
+                profile.output.cpr_tokens = profile.output.cpr_tokens.max(toks);
+            }
+            if let Some(reqs) = acct.usage_requests {
+                profile.output.cpr_requests = profile.output.cpr_requests.max(reqs);
+            }
+            if let Some(hrec) = health.record_of(&acct.id) {
+                let (segs, _) = project_timeline(&hrec.runs, timeline_cfg);
+                if !segs.is_empty() {
+                    profile.set_segments(segs);
+                }
+                if let Some(sub) = &hrec.subscription
+                    && sub.expires_at.is_some()
+                {
+                    profile.subscription_expires_at = sub.expires_at.clone();
+                }
+                if let Some(reg) = &hrec.region_override {
+                    profile.billing_region = Some(reg.clone());
+                }
+            }
+            profile.cpr_account_id = None;
+            profile.stage = LifecycleStage::Archived;
+            profile.archived_at = Some(now_ms);
+            profile.archive_reason = if !clean_reason.is_empty() {
+                clean_reason.to_owned()
+            } else if profile.archive_reason.is_empty() {
+                "手动从 CPR 删除".into()
+            } else {
+                profile.archive_reason.clone()
+            };
+            let ev_reason = profile.archive_reason.clone();
+            profile.push_event(now_ms, "archived", "已从 CPR 删除并永久归档", ev_reason);
+            profile.last_seen_at = now_ms;
+            bucket.dirty = true;
+            if self.index.shards.insert(shard) {
+                self.index_dirty = true;
+            }
+        }
+        self.save_dirty(host).await
+    }
+
     /// Queries CPR usage statistics for all billing cycles of one profile and persists improvements.
     pub async fn refresh_profile_cycles(
         &mut self,

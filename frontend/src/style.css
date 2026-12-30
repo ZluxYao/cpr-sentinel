@@ -590,6 +590,13 @@
 .dlg-footer-stack { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 .dlg-footer-stack .notice { text-align: left; }
 .dlg-footer-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
+.dlg-footer-btns.is-between { justify-content: space-between; }
+.dlg-footer-right { display: inline-flex; align-items: center; gap: 8px; }
+.acct-del-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.acct-del-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 7px; background: var(--surface-fill); border: 1px solid var(--separator); font-size: 12.5px; }
+.acct-del-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--label); font-weight: 500; }
+.acct-del-tags { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.acct-del-more { font-size: 12px; color: var(--label-3); padding: 2px 4px; }
 .limits-scope, .limits-seg {
   display: flex; gap: 4px; padding: 3px; border-radius: 8px;
   background: var(--fill-1, rgba(120, 120, 128, 0.08));
@@ -715,6 +722,7 @@
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .row-gear-btn:hover:not(:disabled) { background: var(--fill-1, rgba(120, 120, 128, 0.10)); color: var(--label); border-color: var(--separator); }
+.row-gear-btn.is-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.10); color: var(--red-text); border-color: rgba(239, 68, 68, 0.32); }
 .row-gear-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* Per-account settings modal */

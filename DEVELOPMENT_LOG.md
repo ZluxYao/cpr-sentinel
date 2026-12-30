@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.27`：「账户检测」新增直接从 CPR 删除账号功能（单删 / 批量删 + 自动归档生命周期）
+
+- **需求**：用户希望在「账户检测」页直接删除已到期的 Go / Free 等过期账号，无需跳回 CPR 宿主后台逐个查找删除。
+- **接口核查**：已核查 CPR 宿主 `gateway-api/src/admin/accounts/{handlers,credentials,mod}.rs`，确认删除接口为 `POST /api/admin/accounts/delete`（请求体 `{"provider":"<provider>","accountIds":["acct_..."]}`，`deny_unknown_fields`，单批上限 `MAX_ACCOUNT_DELETE_BATCH = 200`）。
+- **改动**：
+  - 后端 `backend/src/host.rs`、`backend/src/lifecycle.rs`、`backend/src/main.rs`：
+    - `host.rs` 新增 `group_delete_batches_by_provider`（去重校验 `acct_`、按 `provider` 分组并按 200 分片）与 `delete_accounts`（调用 CPR `POST /api/admin/accounts/delete` 并透出明确报错）；新增单元测试 `groups_account_deletes_by_provider_and_chunks_200`。
+    - `lifecycle.rs` 新增 `archive_deleted_accounts`，删除后立刻将账号元数据、产额与健康轨迹归入 `LifecycleStage::Archived` 并写入归档原因（永不丢历史）。
+    - `main.rs` 注册并实现无锁路由 `POST api/accounts/delete`（不等待探测队列锁，删除后立即失效账户缓存并触发归档），同步补齐路由注册单测断言。
+  - 前端 `frontend/src/api.ts`、`frontend/src/App.vue`、`frontend/src/style.css`：
+    - 新增 3 处删除入口：行操作列紧凑删除图标、勾选账号时选择栏自动浮现「删除所选（N）」按钮、以及「账户设置」弹窗底部左侧「删除账号」按钮；
+    - 新增「确认从 CPR 删除账号」弹窗：展示待删账号名单、套餐与到期状态，若所选账号均已到期自动预选归档原因「已到期删除」（提供快选标签并可编辑），明确提示将从 CPR 永久删除且历史自动归档至生命周期，报错固定显示在底部按钮正上方；删除后本地即时移除行并更新勾选态。
+  - 版本与文档：递增补丁版本至 `0.1.27`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.27.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（75 项单元测试含 `groups_account_deletes_by_provider_and_chunks_200` 与路由注册校验 + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送发版并在 CPR 宿主机更新插件后，实测删除已到期账号的宿主接口返回及生命周期自动归档联动。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.26`：Team（`team5x` / `team`）默认改名档位码统一为 `0`（`0-0-...`）+ 参数配置开放档位码可视化编辑
 
 - **需求**：用户希望 Team 账号（5x Team 与 1x Team）默认命名都是 `0-0-...`（即正常态状态码 `0` + 档位码 `0`）。

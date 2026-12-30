@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, Trash2, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -618,7 +618,7 @@ watch(filtered, a => { page.value=Math.min(page.value,Math.max(1,Math.ceil(a.len
 watch(history, a => { historyPage.value=Math.min(historyPage.value,Math.max(1,Math.ceil(a.length/historySize.value))) })
 watch(() => report.value?.id, () => { showAllModels.value=false })
 
-const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:200},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:114},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:224},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:92},{key:'actions',label:'操作',kind:'actions',width:374}]
+const columns: TableColumn<Account>[] = [{key:'select',label:'',kind:'selection',width:40},{key:'identity',label:'账户',sortable:true,kind:'identity',minWidth:164},{key:'plan',label:'订阅 / 额度 / 到期',sortable:true,kind:'custom',minWidth:200},{key:'groups',label:'分组 / 地区',sortable:true,kind:'custom',minWidth:114},{key:'status',label:'状态 / 负载',sortable:true,kind:'custom',width:108},{key:'result',label:'检测结果',sortable:true,kind:'custom',minWidth:224},{key:'time',label:'检测时间',sortable:true,kind:'custom',width:92},{key:'actions',label:'操作',kind:'actions',width:402}]
 const mobileSortOptions = [{value:'',label:'默认排序'}, ...columns.filter(c => c.sortable).flatMap(c => [
   { value:c.key, label:c.label + '升序' }, { value:'-' + c.key, label:c.label + '降序' },
 ])]
@@ -1705,6 +1705,52 @@ function toggleAcctGroup(groupId: string) {
     ? list.filter(id => id !== groupId)
     : [...list, groupId]
 }
+const acctDeleteOpen = ref(false)
+const acctDeleteTargets = ref<Account[]>([])
+const acctDeleteReason = ref('已到期删除')
+const acctDeleteError = ref('')
+const DELETE_REASON_PRESETS = ['已到期删除', '封号失效', '弃用清理', '手动从 CPR 删除'] as const
+
+function openDeleteAccounts(rows: Account[]) {
+  if (!rows.length) return
+  acctDeleteError.value = ''
+  acctDeleteTargets.value = rows
+  const allExpired = rows.every(a => {
+    const info = expiryInfo(a)
+    return info != null && info.days <= 0
+  })
+  acctDeleteReason.value = allExpired ? '已到期删除' : '手动从 CPR 删除'
+  acctDeleteOpen.value = true
+}
+
+async function confirmDeleteAccounts() {
+  const targets = acctDeleteTargets.value
+  if (!targets.length) return
+  acctDeleteError.value = ''
+  const ids = targets.map(a => a.id)
+  busy.value = true
+  pending.value = 'delete-accounts'
+  error.value = ''
+  try {
+    const res = await api.deleteAccounts(ids, acctDeleteReason.value)
+    const removed = new Set(res.deletedIds.length ? res.deletedIds : ids)
+    accounts.value = accounts.value.filter(a => !removed.has(a.id))
+    selected.value = selected.value.filter(id => !removed.has(id))
+    if (acctSettingsTarget.value && removed.has(acctSettingsTarget.value.id)) {
+      acctSettingsOpen.value = false
+      acctSettingsTarget.value = null
+    }
+    acctDeleteOpen.value = false
+    acctDeleteTargets.value = []
+    notice.value = `已从 CPR 删除 ${res.deletedCount} 个账号（历史数据已自动归档至「生命周期 → 已删除归档」）。`
+  } catch (e) {
+    acctDeleteError.value = (e as Error).message
+  } finally {
+    busy.value = false
+    pending.value = ''
+  }
+}
+
 async function submitAccountSettings() {
   const target = acctSettingsTarget.value
   if (!target) return
@@ -2012,6 +2058,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <ZCheckbox :model-value="allPage" :disabled="!pageCandidates.length || busy" label="选择当前页" @change="selectPage" />
           <span class="selection-count">已选 <b>{{ selectedAccounts.length }}</b> 个 · 匹配 <b>{{ filtered.length }}</b> 个</span>
           <ZButton v-if="selected.length" size="small" variant="text" :disabled="busy" @click="selected=[]">清空选择</ZButton>
+          <ZButton v-if="selectedAccounts.length" type="danger" variant="plain" size="small" :disabled="busy" title="从 CPR 永久删除已勾选的账户（生命周期历史将自动归档保留）" @click="openDeleteAccounts(selectedAccounts)"><template #icon><Trash2 :size="13" /></template>删除所选（{{ selectedAccounts.length }}）</ZButton>
           <ZButton v-if="resultFilter || queueOnly || paidFilter" size="small" variant="text" @click="resultFilter='';paidFilter='';queueOnly=false">清除结果筛选</ZButton>
           <div class="paid-quick-bar" role="group" aria-label="付费账户快捷筛选">
             <span class="pq-tag">付费</span>
@@ -2160,6 +2207,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
               <ZButton v-if="jobOf(row)" size="small" variant="text" :disabled="busy" :loading="pending===`report:${jobOf(row)!.id}`" @click="openReport(jobOf(row)!.id)">报告</ZButton>
               <ZButton v-if="row.supported" size="small" variant="text" :disabled="busy" @click="openLifecycleFor(row.id)">档案</ZButton>
               <button type="button" class="row-gear-btn" :disabled="busy" :title="`设置 ${row.email || row.name}（名称、备注、代理地区、并发/RPM、权重、分组）`" :aria-label="`设置 ${row.email || row.name}`" @click="openAccountSettings(row)"><Settings2 :size="14" /></button>
+              <button type="button" class="row-gear-btn is-danger" :disabled="busy" :title="`从 CPR 删除 ${row.email || row.name}（生命周期历史会自动归档保留）`" :aria-label="`删除 ${row.email || row.name}`" @click="openDeleteAccounts([row])"><Trash2 :size="14" /></button>
             </div>
           </template>
         </ZTable>
@@ -2594,9 +2642,48 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       <template #footer>
         <div class="dlg-footer-stack">
           <div v-if="acctSettingsError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ acctSettingsError }}</span></div>
+          <div class="dlg-footer-btns is-between">
+            <ZButton v-if="acctSettingsTarget" type="danger" variant="plain" :disabled="busy" @click="openDeleteAccounts([acctSettingsTarget])"><template #icon><Trash2 :size="14" /></template>删除账号</ZButton>
+            <div class="dlg-footer-right">
+              <ZButton :disabled="busy" @click="acctSettingsOpen=false">取消</ZButton>
+              <ZButton type="primary" :loading="pending==='save-acct-settings'" :disabled="busy" @click="submitAccountSettings">保存设置</ZButton>
+            </div>
+          </div>
+        </div>
+      </template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="acctDeleteOpen" title="确认从 CPR 删除账号" width="33rem" :close-on-click-modal="!busy">
+      <div class="limits-dlg">
+        <p class="dlg-lead">将从 CPR 中永久删除以下 <b>{{ acctDeleteTargets.length }}</b> 个账号：</p>
+        <div class="acct-del-list">
+          <div v-for="a in acctDeleteTargets.slice(0, 8)" :key="a.id" class="acct-del-item">
+            <span class="acct-del-name">{{ a.email || a.name }}</span>
+            <span class="acct-del-tags">
+              <span v-if="a.planType" class="pill sm plan-pill" :class="planTierClass(a.planType)" :style="planStyle(a.planType)">{{ planDisplayName(a.planType) }}</span>
+              <span v-if="expiryInfo(a)" class="pill sm" :class="expiryInfo(a)!.days <= 0 ? 'tone-danger' : 'tone-warning'">{{ expiryInfo(a)!.remain }}</span>
+            </span>
+          </div>
+          <div v-if="acctDeleteTargets.length > 8" class="acct-del-more">另 {{ acctDeleteTargets.length - 8 }} 个账号…</div>
+        </div>
+        <div class="limits-field">
+          <label class="limits-label">生命周期归档原因</label>
+          <div class="region-presets">
+            <button v-for="r in DELETE_REASON_PRESETS" :key="r" type="button" class="region-preset-btn" :class="{ active: acctDeleteReason === r }" @click="acctDeleteReason = r">{{ r }}</button>
+          </div>
+          <ZInput v-model="acctDeleteReason" placeholder="如：已到期删除 / 封号失效" maxlength="128" aria-label="归档原因" />
+        </div>
+        <div class="notice tone-warning">
+          <TriangleAlert :size="15" aria-hidden="true" />
+          <span>此操作会直接从 <b>CPR</b> 删除所选账号（不可恢复）；账号历史产出与智商轨迹会自动沉淀至「生命周期 → 已删除归档」保留。</span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="dlg-footer-stack">
+          <div v-if="acctDeleteError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ acctDeleteError }}</span></div>
           <div class="dlg-footer-btns">
-            <ZButton :disabled="busy" @click="acctSettingsOpen=false">取消</ZButton>
-            <ZButton type="primary" :loading="pending==='save-acct-settings'" :disabled="busy" @click="submitAccountSettings">保存设置</ZButton>
+            <ZButton :disabled="busy" @click="acctDeleteOpen=false">取消</ZButton>
+            <ZButton type="danger" :loading="pending==='delete-accounts'" :disabled="busy || !acctDeleteTargets.length" @click="confirmDeleteAccounts">确认删除（{{ acctDeleteTargets.length }}）</ZButton>
           </div>
         </div>
       </template>

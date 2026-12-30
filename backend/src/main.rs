@@ -81,6 +81,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/accounts/refresh"),
         ("POST", "api/accounts/limits"),
         ("POST", "api/accounts/update"),
+        ("POST", "api/accounts/delete"),
         ("GET", "api/models"),
         ("GET", "api/jobs"),
         ("GET", "api/progress"),
@@ -597,6 +598,65 @@ async fn handle(
         return Ok(json!({
             "ok": true,
             "account": account,
+        }));
+    }
+    if route == ("POST", "api/accounts/delete") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let account_ids: Vec<String> = if let Some(arr) = body.get("accountIds") {
+            serde_json::from_value(arr.clone()).map_err(|_| host::fault("账户 ID 列表格式无效"))?
+        } else {
+            let id = body["accountId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| host::fault("缺少账户 ID"))?;
+            vec![id.to_owned()]
+        };
+        let reason = body
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if reason.chars().count() > 128 || reason.chars().any(char::is_control) {
+            return Err(host::fault("删除/归档原因不能超过 128 个有效字符"));
+        }
+        let all_accounts = host::accounts(h).await?;
+        let batches = host::group_delete_batches_by_provider(&account_ids, &all_accounts)?;
+        let deleted_ids = host::delete_accounts(h, &batches).await?;
+        runtime.passive.invalidate_accounts_cache();
+        let deleted_set: std::collections::BTreeSet<&str> =
+            deleted_ids.iter().map(String::as_str).collect();
+        let deleted_snapshots: Vec<domain::Account> = all_accounts
+            .into_iter()
+            .filter(|a| deleted_set.contains(a.id.as_str()))
+            .collect();
+        if !deleted_snapshots.is_empty() {
+            let ts = host::now();
+            let mut m = runtime.state.lock().await;
+            if m.load(h).await.is_ok() {
+                let _ = m.health.load(h).await;
+                let mgr = &mut *m;
+                let _ = mgr
+                    .lifecycle
+                    .archive_deleted_accounts(
+                        h,
+                        &deleted_snapshots,
+                        &mgr.health,
+                        &mgr.control.config.timeline,
+                        reason,
+                        ts,
+                    )
+                    .await;
+            }
+        }
+        return Ok(json!({
+            "ok": true,
+            "deletedIds": deleted_ids,
+            "deletedCount": deleted_ids.len(),
         }));
     }
     if route == ("POST", "api/wecom/preview") {
@@ -1800,6 +1860,7 @@ mod tests {
             ("POST", "api/accounts/refresh"),
             ("POST", "api/accounts/limits"),
             ("POST", "api/accounts/update"),
+            ("POST", "api/accounts/delete"),
             ("POST", "api/move-normal"),
             ("POST", "api/move-degraded"),
             ("POST", "api/move-original"),

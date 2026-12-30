@@ -100,6 +100,11 @@ export const api = {
     quota5hLimitPercent?: number | null
     quota7dLimitPercent?: number | null
   }) => request<{ ok: boolean; account?: Record<string, unknown> }>('POST', 'api/accounts/update', payload),
+  deleteAccounts: (accountIds: string[], reason?: string) =>
+    request<{ ok: boolean; deletedIds: string[]; deletedCount: number }>('POST', 'api/accounts/delete', {
+      accountIds,
+      ...(reason?.trim() ? { reason: reason.trim() } : {}),
+    }),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   syncSubscriptions: (accountIds?: string[]) => request<{ synced: number; refreshed?: number; missing: number; failed: number }>('POST', 'api/subscriptions/sync', accountIds ? { accountIds } : {}),

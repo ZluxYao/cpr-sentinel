@@ -1362,6 +1362,124 @@ pub async fn set_account_enabled(
     Ok(())
 }
 
+pub const MAX_DELETE_ACCOUNTS_BATCH: usize = 200;
+
+/// Groups validated account IDs by their CPR provider and chunks each provider to <= 200
+/// (CPR's `MAX_ACCOUNT_DELETE_BATCH`).
+pub fn group_delete_batches_by_provider(
+    account_ids: &[String],
+    accounts: &[Account],
+) -> Result<Vec<(String, Vec<String>)>, PluginFault> {
+    if account_ids.is_empty() {
+        return Err(fault("请选择要删除的账户"));
+    }
+    let lookup: std::collections::BTreeMap<&str, &Account> =
+        accounts.iter().map(|a| (a.id.as_str(), a)).collect();
+    let mut seen = BTreeSet::new();
+    let mut by_provider: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for raw in account_ids {
+        let id = raw.trim();
+        if id.is_empty() || id.len() > 128 || !id.starts_with("acct_") {
+            return Err(fault(format!("账户 ID 格式无效：{id}")));
+        }
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let Some(acct) = lookup.get(id) else {
+            return Err(fault(format!("账户 {id} 在 CPR 中不存在或已被删除")));
+        };
+        let provider = acct.provider.trim();
+        if provider.is_empty() {
+            return Err(fault(format!("账户 {id} 缺少 provider 信息")));
+        }
+        by_provider
+            .entry(provider.to_owned())
+            .or_default()
+            .push(id.to_owned());
+    }
+    if by_provider.is_empty() {
+        return Err(fault("请选择要删除的账户"));
+    }
+    let mut batches = Vec::new();
+    for (provider, ids) in by_provider {
+        for chunk in ids.chunks(MAX_DELETE_ACCOUNTS_BATCH) {
+            batches.push((provider.clone(), chunk.to_vec()));
+        }
+    }
+    Ok(batches)
+}
+
+/// Permanently deletes accounts from CPR via `POST /api/admin/accounts/delete`.
+pub async fn delete_accounts(
+    host: &HostClient,
+    batches: &[(String, Vec<String>)],
+) -> Result<Vec<String>, PluginFault> {
+    let mut deleted = Vec::new();
+    for (provider, ids) in batches {
+        let body = HttpBody::from_bytes(
+            serde_json::to_vec(&json!({
+                "provider": provider,
+                "accountIds": ids,
+            }))
+            .unwrap(),
+        );
+        let mut r = host
+            .dispatch_http(DispatchRequest {
+                settings: Value::Null,
+                method: "POST".into(),
+                uri: "/api/admin/accounts/delete".into(),
+                version: Version::Http11,
+                headers: vec![MiddlewareHeader {
+                    name: "content-type".into(),
+                    value: b"application/json".to_vec(),
+                }],
+                timeout_ms: Some(30_000),
+                body,
+            })
+            .await?;
+        let mut bytes = vec![];
+        while let Some(frame) = r.body.read().await? {
+            if let HttpFrame::Data(c) = frame {
+                if bytes.len() + c.len() > 2 * 1024 * 1024 {
+                    let _ = r.body.close().await;
+                    return Err(fault("删除账户响应过大"));
+                }
+                bytes.extend(c);
+            }
+        }
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+        let host_msg = parsed
+            .as_ref()
+            .and_then(|v| v["message"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !(200..300).contains(&r.status) {
+            return Err(fault(match (r.status, host_msg.as_deref()) {
+                (_, Some(msg)) => format!("删除账户失败：{msg}"),
+                (408 | 504, None) => format!("删除账户超时（HTTP {}）", r.status),
+                (_, None) => format!("删除账户失败（HTTP {}）", r.status),
+            }));
+        }
+        let v = parsed.ok_or_else(|| fault("删除账户接口返回格式无效"))?;
+        if v["code"] != 200 {
+            let msg = host_msg.as_deref().unwrap_or("宿主返回异常");
+            return Err(fault(format!("删除账户失败：{msg}")));
+        }
+        if let Some(arr) = v["data"]["accountIds"].as_array() {
+            for item in arr {
+                if let Some(id) = item.as_str() {
+                    deleted.push(id.to_owned());
+                }
+            }
+        } else {
+            deleted.extend(ids.iter().cloned());
+        }
+    }
+    Ok(deleted)
+}
+
 /// Reads subscription expiry and renewal info from CPR `/api/admin/accounts/personal-info`.
 pub async fn personal_info(
     host: &HostClient,
@@ -2732,5 +2850,39 @@ mod tests {
         assert_eq!(payload["weight"], 150);
         assert_eq!(payload["outboundProxyId"], "");
         assert_eq!(payload["modelAccess"]["mode"], "allowlist");
+    }
+
+    #[test]
+    fn groups_account_deletes_by_provider_and_chunks_200() {
+        let mut accounts = Vec::new();
+        let mut ids = Vec::new();
+        for i in 0..205 {
+            let id = format!("acct_oa_{i}");
+            ids.push(id.clone());
+            accounts.push(Account {
+                id,
+                provider: "openai".into(),
+                ..Default::default()
+            });
+        }
+        ids.push("acct_oa_0".into()); // duplicate must be deduplicated
+        ids.push("acct_ag_1".into());
+        accounts.push(Account {
+            id: "acct_ag_1".into(),
+            provider: "antigravity".into(),
+            ..Default::default()
+        });
+
+        let batches = group_delete_batches_by_provider(&ids, &accounts).unwrap();
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].0, "antigravity");
+        assert_eq!(batches[0].1, vec!["acct_ag_1"]);
+        assert_eq!(batches[1].0, "openai");
+        assert_eq!(batches[1].1.len(), 200);
+        assert_eq!(batches[2].0, "openai");
+        assert_eq!(batches[2].1.len(), 5);
+
+        assert!(group_delete_batches_by_provider(&["bad_id".into()], &accounts).is_err());
+        assert!(group_delete_batches_by_provider(&["acct_missing".into()], &accounts).is_err());
     }
 }
