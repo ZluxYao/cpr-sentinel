@@ -9,7 +9,11 @@
     - 新增 `compute_decode_ms`（从 `upstream_response_ms`/`latency_ms` 扣除 TTFT 得到纯解码耗时）；
     - `RuntimeMetrics` 新增每号近 1 小时（上限 512 样本）已完成请求窗口，在 `observe_completed` 中先于 RPM 去重记录样本，按输出 Token 加权计算平均 TPS，并按 CPR `observability.rs` 同口径（`Failed | Incomplete` 占比，剔除 `Cancelled`）计算错误率；补齐单测覆盖加权 TPS、剔除取消与 1 小时过期；
   - 后端 [lifecycle.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/lifecycle.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：`DailyLifecycleStat` 新增 `decodeMsSum` / `decodeOutputTokens`（向后兼容旧记录）并提供 `enrich_today_perf_fallback`，当账号尚无近 1 小时内存样本时自动以今日持久化/待落盘统计补全 TPS 与错误率（零额外 RPC）；
-  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：主表「状态 / 负载」列新增 `TPS` 与 `错误率` 紧凑行（按阈值绿/橙/红着色，无样本显示 `—`），悬停提示展示窗口口径、加权速率与 `失败 / 共 N 次` 明细；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)、[clipboard.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/clipboard.ts)、[SiwcAccountModal.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/SiwcAccountModal.vue)：
+    - 主表「状态 / 负载」列新增 `TPS` 与 `错误率` 紧凑行（按阈值绿/橙/红着色，无样本显示 `—`），悬停提示展示窗口口径、加权速率与 `失败 / 共 N 次` 明细；
+    - 修复 `style.css` 中 `tr:has(input:checked)` 误命中调度 `ZSwitch` 导致全部启用行整行变蓝（收窄为 `tr:has(> td:first-child input:checked)`）；
+    - 修复 `clipboard.ts` 在 `document.body` `-9999px` 挂载并 `focus()` 导致 `ZDialog` 焦点陷阱与 iframe 滚动闪烁（改为挂载在 `[aria-modal="true"]` 内并 `focus({ preventScroll: true })` 恢复焦点）；
+    - 修复 SIWC 授权完成后触发 `cpr-siwc` 热重载期间 `loadSiwcStatus` 短暂返回 `detected: false` 导致列宽/按钮跳变错乱（改为先即时局部合并槽位、900ms 防抖刷新，遇瞬时掉线自动保留视图并 1 秒静默重试）；
   - 版本与文档：递增补丁版本至 `0.1.36`（`plugin.json`、`backend/Cargo.toml`、`frontend/package.json`），新增 [v0.1.36.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.36.md)，同步更新 `TASKS.md`。
 - **验证**：
   - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，588ms）通过、`node scripts/api_smoke.mjs` 通过；

@@ -133,8 +133,8 @@
 .list-panel thead th { border-bottom: 1px solid var(--separator); }
 .list-panel th button:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 .list-panel tbody tr:not(:last-child) td { border-bottom: 1px solid var(--separator); border-radius: 0; }
-.list-panel tbody tr:has(input:checked) td { background: var(--z-table-row-selected-bg); }
-.list-panel tbody tr:has(input:checked):hover td { background: var(--z-table-row-selected-hover-bg); }
+.list-panel tbody tr:has(> td:first-child input:checked) td { background: var(--z-table-row-selected-bg); }
+.list-panel tbody tr:has(> td:first-child input:checked):hover td { background: var(--z-table-row-selected-hover-bg); }
 .list-panel .avatar, .rpt-who .avatar {
   width: 32px; height: 32px; border-radius: 50%; color: white; font-size: 13px; font-weight: 600;
   background: linear-gradient(#a8adb7, #858b96);

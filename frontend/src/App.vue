@@ -310,11 +310,51 @@ function openSiwcModal(row: Account) {
   siwcModalAccountId.value = row.id
   siwcModalOpen.value = true
 }
-async function loadSiwcStatus() {
+let siwcRefreshTimer: ReturnType<typeof setTimeout> | undefined
+async function loadSiwcStatus(explicit = false) {
   try {
-    siwcStatus.value = await api.siwcStatus()
+    const next = await api.siwcStatus()
+    if (!explicit && siwcStatus.value?.detected && !next.detected) {
+      // cpr-siwc increments syncNonce on enable/disable which triggers a brief hot-reload;
+      // keep existing status intact and retry once instead of collapsing table columns.
+      if (siwcRefreshTimer) clearTimeout(siwcRefreshTimer)
+      siwcRefreshTimer = setTimeout(() => {
+        void (async () => {
+          try {
+            const retried = await api.siwcStatus()
+            siwcStatus.value = retried
+            if (!siwcActive.value) siwcFilter.value = ''
+          } catch { /* keep previous snapshot on transient failure */ }
+        })()
+      }, 1000)
+      return
+    }
+    siwcStatus.value = next
     if (!siwcActive.value) siwcFilter.value = ''
   } catch { /* Non-fatal: SIWC plugin is optional */ }
+}
+function handleSiwcUpdated(patch?: { accountId: string; slot: SiwcSlotView | null }) {
+  if (patch && siwcStatus.value?.detected) {
+    const nextSlots = { ...siwcStatus.value.slots }
+    if (patch.slot) nextSlots[patch.accountId] = patch.slot
+    else delete nextSlots[patch.accountId]
+    const values = Object.values(nextSlots)
+    const prevSummary = siwcStatus.value.summary
+    siwcStatus.value = {
+      ...siwcStatus.value,
+      slots: nextSlots,
+      summary: {
+        totalOAuth: prevSummary?.totalOAuth ?? 0,
+        orphans: prevSummary?.orphans ?? 0,
+        bound: values.length,
+        enabled: values.filter(s => s.enabled && s.eligibility !== 'ineligible').length,
+        verified: values.filter(s => s.eligibility === 'verified').length,
+        ineligible: values.filter(s => s.eligibility === 'ineligible').length,
+      },
+    }
+  }
+  if (siwcRefreshTimer) clearTimeout(siwcRefreshTimer)
+  siwcRefreshTimer = setTimeout(() => { void loadSiwcStatus(false) }, 900)
 }
 const DEFAULT_REGION_PRESETS = ['美区', '菲区', '智利', '埃及', '土区', '印度', '巴西', '尼日利亚', '加拿大', '黑充'] as const
 const regionPresets = computed<string[]>(() => {
@@ -2544,7 +2584,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
 
     <div v-else-if="tab==='settings' && config && banks" key="settings" class="view">
     <Settings :key="settingsKey" :pending="pending" v-model:section="settingsSection"
-      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" :siwc-status="siwcStatus" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @apply-weights="submitWeights(true)" @wecom-state="wecomState=$event" @refresh-siwc="loadSiwcStatus" @notice="notice=$event" @error="error=$event" />
+      v-model:fingerprint-open="fingerprintOpen" v-model:general-open="generalOpen" :config="config" :revision="revision" :banks="banks" :keys="keys" :accounts="accounts" :accounts-ready="accountsReady" :groups="allGroups" :selected="selected" :schedule-states="scheduleStates" :wecom-state="wecomState" :siwc-status="siwcStatus" @run="runPlan" @downgrade="downgrade" :next-due="nextDue" :schedule-error="scheduleError" :error-trigger="errorTrigger" :busy="busy" @save="save" @bank="bank" @apply-naming="applyNamingAll" @apply-weights="submitWeights(true)" @wecom-state="wecomState=$event" @refresh-siwc="loadSiwcStatus(true)" @notice="notice=$event" @error="error=$event" />
     </div>
 
     <div v-else-if="tab==='history'" key="history" class="view">
@@ -3009,7 +3049,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       v-model="siwcModalOpen"
       :account="siwcModalAccount"
       :siwc-status="siwcStatus"
-      @updated="loadSiwcStatus"
+      @updated="handleSiwcUpdated"
       @notice="notice = $event"
     />
 

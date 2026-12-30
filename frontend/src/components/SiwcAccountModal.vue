@@ -27,7 +27,7 @@ const props = defineProps<{
   siwcStatus: SiwcStatus | null
 }>()
 const emit = defineEmits<{
-  updated: []
+  updated: [patch?: { accountId: string; slot: SiwcSlotView | null }]
   notice: [message: string]
 }>()
 
@@ -138,7 +138,8 @@ async function submitCallback() {
     session.value = null
     callbackUrl.value = ''
     reauthMode.value = false
-    emit('updated')
+    const finalSlot = res.toggleResult?.slot ?? res.verifyResult?.slot ?? res.slot
+    emit('updated', { accountId: props.account.id, slot: finalSlot })
     const label = props.account.email || props.account.name
     if (!autoVerifyAndEnable.value) {
       localInfo.value = '已完成 SIWC 凭据绑定（默认未开启），请点击「验证资格」确认非 403 后再切换通道。'
@@ -170,7 +171,7 @@ async function runVerify() {
   busy.value = 'verify'
   try {
     const res = await api.siwcVerify(props.account.id)
-    emit('updated')
+    emit('updated', { accountId: props.account.id, slot: res.result.slot })
     if (res.result.eligibility === 'verified') {
       localInfo.value = res.result.message
       emit('notice', `${props.account.email || props.account.name}：${res.result.message}`)
@@ -191,7 +192,7 @@ async function runToggle(nextEnabled: boolean) {
   busy.value = 'toggle'
   try {
     const res = await api.siwcToggle(props.account.id, nextEnabled)
-    emit('updated')
+    emit('updated', { accountId: props.account.id, slot: res.slot })
     const label = props.account.email || props.account.name
     const msg = res.syncError
       ? `已${nextEnabled ? '开启' : '关闭'} ${label} 的 SIWC 通道，但同步适配器失败：${res.syncError}`
@@ -211,8 +212,8 @@ async function runRefresh() {
   localInfo.value = ''
   busy.value = 'refresh'
   try {
-    await api.siwcRefresh(props.account.id)
-    emit('updated')
+    const res = await api.siwcRefresh(props.account.id)
+    emit('updated', { accountId: props.account.id, slot: res.slot })
     localInfo.value = '已刷新该账号的 SIWC 访问令牌。'
   } catch (e) {
     localError.value = (e as Error).message
@@ -229,7 +230,7 @@ async function runUnbind() {
   try {
     await api.siwcUnbind(props.account.id)
     confirmUnbind.value = false
-    emit('updated')
+    emit('updated', { accountId: props.account.id, slot: null })
     const label = props.account.email || props.account.name
     const msg = `已解绑 ${label} 的 SIWC 凭据（CPR 原生 Codex OA 账号完整保留）。`
     localInfo.value = msg
