@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-30 (Asia/Shanghai) — `v0.1.28`：全链路自动跳过「额度暂停 / 额度耗尽」账号检测，消除排队拥堵与黄色报错条
+
+- **问题**：触发 5h/7d 使用额度上限进入 `quota_paused`（额度暂停）的账号仍不断被定时计划与触发器送入检测队列，每次重试 5 次报 `no_available_provider`，拖慢队列（排队 200+ 秒）并在 30 格色条写满黄色失败格；用户希望要么突破限制要么直接不测。
+- **源码核查**：核查 CPR 宿主 `gateway-plugin/sdk/src/call/host.rs`（`ModelExecuteRequest`）与 `providers/openai/src/credential/selector/scheduling.rs:365`，确认 `host.model.execute_stream` 强制运行在 `AccountEligibilityPolicy::Enforce` 下，无插件级绕过参数（`BypassForDiagnostic` 仅限宿主内部诊断路由），因此「自动跳过额度暂停/耗尽账号，待窗口重置后自动恢复检测」是最准确干净的方案。
+- **改动**：
+  - 后端 `backend/src/domain.rs`、`backend/src/manager/schedules.rs`、`backend/src/manager.rs`：
+    - `Account` 新增 `is_quota_blocked(&self) -> bool`（覆盖 `quota_limit_reached`、`quota_paused` 与 `quota_exhausted`）及单元测试 `quota_blocked_accounts_are_detected`；
+    - 定时计划 `enqueue_plan` 自动跳过 `is_quota_blocked()` 账号（并新增 `ScheduleState.skipped_quota`）；
+    - 被动触发与日志触发 `poll_triggers` 自动过滤 `is_quota_blocked()` 账号；
+    - `submit_from` 对单个手动提交返回明确提示、对批量/自动提交自动跳过额度暂停账号；
+    - `begin_probe` 开测前核查缓存账户状态，若排队期间（或升级前遗留队列中）已进入额度暂停则直接干净跳过取消，不发必败请求也不污染 30 格探针色条。
+  - 前端 `frontend/src/App.vue`：
+    - `canDetect` 排除 `isQuotaBlocked(a)`，单行「检测」按钮自动置灰并展示悬停提示，批量「检测所选」自动过滤额度暂停账号（仍允许勾选用于移组/改限额/删除）；顶部「全部账户」概览卡补充 `额度暂停 N` 实时计数。
+  - 版本与文档：递增补丁版本至 `0.1.28`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 `docs/releases/v0.1.28.md`，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`）通过、`node scripts/api_smoke.mjs` 通过、Python 严格校验三份清单语法通过。
+  - 后端：`cargo fmt --check` 通过、`cargo test --offline`（76 项单元测试含 `quota_blocked_accounts_are_detected` + 1 项宿主兼容测试）通过、`cargo clippy --locked --offline --all-targets -- -D warnings` 零警告通过。
+- **未验证项 / 限制**：待推送构建并在 CPR 宿主机更新插件后，观察下一轮定时计划中额度暂停账号被直接跳过、不再堆积排队与黄格。
+
 ## 2026-12-30 (Asia/Shanghai) — `v0.1.27`：「账户检测」新增直接从 CPR 删除账号功能（单删 / 批量删 + 自动归档生命周期）
 
 - **需求**：用户希望在「账户检测」页直接删除已到期的 Go / Free 等过期账号，无需跳回 CPR 宿主后台逐个查找删除。

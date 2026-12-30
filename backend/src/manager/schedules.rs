@@ -12,6 +12,12 @@ pub struct ScheduleState {
     submitted: usize,
     busy: usize,
     overlap: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    skipped_quota: usize,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 impl Manager {
@@ -156,7 +162,9 @@ impl Manager {
                 }
         }) {
             state.matched += 1;
-            if claimed.contains(&a.id) {
+            if a.is_quota_blocked() {
+                state.skipped_quota += 1;
+            } else if claimed.contains(&a.id) {
                 state.overlap += 1;
             } else if self.account_busy(&a.id)
                 || manual_busy.is_some_and(|busy| busy.contains(&a.id))

@@ -481,7 +481,8 @@ const accountTone = (a: Account): Tone => !a.enabled ? 'neutral' : ({ normal:'su
 const latest = computed(() => { const result = new Map<string, Job>(); for (const job of jobs.value) if (!result.has(job.accountId)) result.set(job.accountId, job); return result })
 const latestCompleted = computed(() => { const result = new Map<string, Job>(); for (const job of jobs.value) if (job.status === 'completed' && (job.verdict === 'degraded' || job.verdict === 'no_match') && !result.has(job.accountId)) result.set(job.accountId, job); return result })
 const jobOf = (a: Account) => latest.value.get(a.id)
-const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !processingAccounts.value.has(a.id)
+const isQuotaBlocked = (a: Account) => Boolean(a.quotaLimitReached || a.status === 'quota_paused' || a.status === 'quota_exhausted')
+const canDetect = (a: Account) => !!config.value && a.enabled && a.supported && !isQuotaBlocked(a) && !processingAccounts.value.has(a.id)
 const filtered = computed(() => accounts.value.filter(a => {
   const ren = effectiveRenew(a).value
   const reg = billingRegionInfo(a).raw
@@ -541,7 +542,8 @@ const passiveJobs = computed(() => jobs.value.filter(j => j.source === 'passive'
 const triggeredJobs = computed(() => jobs.value.filter(j => j.source === 'error_code' && active(j)).length)
 const runningJobs = computed(() => jobs.value.filter(j => j.status === 'running').length)
 const queueBreakdown = computed(() => [['手动', manualJobs.value], ['定时', scheduledJobs.value], ['日志触发', triggeredJobs.value], ['被动触发', passiveJobs.value]].filter(([, n]) => n).map(([label, n]) => `${label} ${n}`).join(' · '))
-const detectable = computed(() => accounts.value.filter(a => a.enabled && a.supported).length)
+const detectable = computed(() => accounts.value.filter(a => a.enabled && a.supported && !isQuotaBlocked(a)).length)
+const quotaPausedCount = computed(() => accounts.value.filter(a => a.enabled && a.supported && isQuotaBlocked(a)).length)
 const disabledCount = computed(() => accounts.value.filter(a => !a.enabled).length)
 const degradedCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'degraded').length)
 const noMatchCount = computed(() => accounts.value.filter(a => a.supported && accountResultCategory(a) === 'no_match').length)
@@ -1987,7 +1989,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
         <button type="button" class="ov-tile ov-filter tone-primary" :class="{ active: listMode==='all' }" :aria-pressed="listMode==='all'" :aria-label="`全部账户 ${accounts.length}`" aria-describedby="ov-all-foot" @click="resultFilter='';queueOnly=false">
           <span class="ov-head"><span class="ov-icon"><Users :size="15" /></span><span class="ov-label">全部账户</span></span>
           <span class="ov-value tabular"><span v-if="firstLoad" class="skeleton" aria-hidden="true" /><template v-else>{{ accounts.length }}</template></span>
-          <span id="ov-all-foot" class="ov-foot">可检测 {{ detectable }} · 已停用 {{ disabledCount }}</span>
+          <span id="ov-all-foot" class="ov-foot">可检测 {{ detectable }}<template v-if="quotaPausedCount"> · 额度暂停 {{ quotaPausedCount }}</template> · 已停用 {{ disabledCount }}</span>
         </button>
         <button type="button" class="ov-tile ov-filter" :class="[{ active: listMode==='queue' }, activeJobs ? 'tone-primary' : '']" :aria-pressed="listMode==='queue'" :aria-label="`检测队列 ${activeJobs}`" aria-describedby="ov-queue-foot" @click="resultFilter='';queueOnly=true">
           <span class="ov-head"><span class="ov-icon"><Activity :size="15" /></span><span class="ov-label">检测队列</span></span>
@@ -2198,7 +2200,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           </template>
           <template #actions="{row}">
             <div class="row-actions">
-              <ZButton size="small" :disabled="!canDetect(row) || busy" @click="openSubmit([row.id])">检测</ZButton>
+              <ZButton size="small" :disabled="!canDetect(row) || busy" :title="isQuotaBlocked(row) ? '账户已达额度上限（额度暂停），CPR 宿主会拒绝调度，已自动跳过检测，窗口重置后自动恢复' : undefined" @click="openSubmit([row.id])">检测</ZButton>
               <ZButton v-if="manualOriginal" size="small" :disabled="!canMoveGroup(row, row.originalGroupIds)" :title="row.originalGroupIds ? '移回原分组「' + originalName(row.originalGroupIds) + '」' : '无历史原分组信息'" @click="openMove('original', [], [row], true)">回原组</ZButton>
               <ZButton v-else-if="normalTargets.length" size="small" :disabled="!canMoveRow(row, normalTargets)" :loading="movingAccounts[row.id]==='normal'" :title="moveHint(row, normalTargets)" @click="moveAccountGroup(row, 'normal', normalTargets)">回正常</ZButton>
               <ZButton v-if="degradedTargets.length" size="small" :disabled="!canMoveRow(row, degradedTargets)" :loading="movingAccounts[row.id]==='degraded'" :title="moveHint(row, degradedTargets)" @click="moveAccountGroup(row, 'degraded', degradedTargets)">移隔离</ZButton>

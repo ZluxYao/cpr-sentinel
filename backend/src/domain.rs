@@ -976,6 +976,13 @@ pub struct Group {
     pub name: String,
 }
 impl Account {
+    /// Returns true when CPR will refuse to schedule model requests for this account
+    /// because it has reached its configured quota pause threshold or exhausted upstream quota.
+    pub fn is_quota_blocked(&self) -> bool {
+        self.quota_limit_reached
+            || matches!(self.status.as_str(), "quota_paused" | "quota_exhausted")
+    }
+
     pub fn matches_scope(&self, plans: &[String], groups: &[String]) -> bool {
         let plan = self
             .plan_type
@@ -1797,6 +1804,25 @@ mod tests {
                 .unwrap_err()
                 .contains("定时订阅类型")
         );
+    }
+
+    #[test]
+    fn quota_blocked_accounts_are_detected() {
+        let mut a = Account {
+            id: "acct_1".into(),
+            status: "normal".into(),
+            enabled: true,
+            supported: true,
+            ..Default::default()
+        };
+        assert!(!a.is_quota_blocked());
+        a.status = "quota_paused".into();
+        assert!(a.is_quota_blocked());
+        a.status = "quota_exhausted".into();
+        assert!(a.is_quota_blocked());
+        a.status = "normal".into();
+        a.quota_limit_reached = true;
+        assert!(a.is_quota_blocked());
     }
     #[test]
     fn daily_dst_and_interval() {

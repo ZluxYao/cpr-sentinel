@@ -745,6 +745,18 @@ impl Manager {
             if !a.supported || !a.enabled {
                 return Err(fault(format!("账户未启用或不支持检测：{}", a.name)));
             }
+            if a.is_quota_blocked() {
+                if matches!(trigger, Trigger::Manual(_)) && ids.len() == 1 {
+                    return Err(fault(format!(
+                        "账户处于额度暂停/耗尽状态（CPR 宿主拒绝调度），待窗口重置后再测：{}",
+                        a.email
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&a.name)
+                    )));
+                }
+                continue;
+            }
             selected.push((existing, Some(a.clone())));
         }
         self.prune(host).await?;
@@ -2212,6 +2224,7 @@ impl Manager {
             let Some(account) = account.filter(|a| {
                 a.enabled
                     && a.supported
+                    && !a.is_quota_blocked()
                     && match record.origin {
                         TriggerOrigin::Passive(_) => {
                             passive.is_some_and(|p| a.matches_scope(&p.plans, &p.groups))
@@ -3396,6 +3409,22 @@ impl Manager {
             return self.save_job(host, i).await.map(|()| None);
         }
         if self.jobs[i].0.status == "queued" {
+            // Skip jobs whose account is currently quota_paused / quota_exhausted in CPR
+            // so they don't burn retries or pollute probe bars with guaranteed 503 errors.
+            if let Ok(rows) = self.passive.accounts_cached(host, 15_000, now()).await
+                && rows
+                    .iter()
+                    .find(|a| a.id == self.jobs[i].0.account_id)
+                    .is_some_and(Account::is_quota_blocked)
+            {
+                self.jobs[i].0.finish(
+                    "cancelled",
+                    "inconclusive",
+                    "账户当前处于额度暂停/耗尽状态，已自动跳过检测",
+                    now(),
+                );
+                return self.save_job(host, i).await.map(|()| None);
+            }
             let ident = self.check_identity(host, i).await?;
             self.jobs[i].0.identity = Some(ident);
             if self.jobs[i].0.config.uses_fingerprint() {
