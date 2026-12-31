@@ -383,6 +383,10 @@ async fn handle(
         let account_search = query(&call.request, "account");
         let model = query(&call.request, "model");
         let provider = query(&call.request, "provider");
+        let exclude_probe = matches!(
+            query(&call.request, "excludeProbeKey").as_str(),
+            "1" | "true" | "yes"
+        );
         let probe_key_id = {
             let mut m = runtime.state.lock().await;
             m.load(h).await?;
@@ -399,27 +403,34 @@ async fn handle(
             model: &model,
             provider: &provider,
         };
-        let (data, keys_res) = tokio::join!(host::usage_records(h, &params), async {
-            if probe_key_id.is_empty() {
-                Ok(vec![])
-            } else {
-                host::keys(h).await
-            }
-        });
-        let mut payload = data?;
-        let probe_key_name = keys_res
-            .ok()
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|k| k.id == probe_key_id)
-                    .map(|k| k.name)
-            })
-            .filter(|n| !n.trim().is_empty());
+        let probe_key_name = if probe_key_id.is_empty() {
+            None
+        } else {
+            host::keys(h)
+                .await
+                .ok()
+                .and_then(|list| {
+                    list.into_iter()
+                        .find(|k| k.id == probe_key_id)
+                        .map(|k| k.name)
+                })
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+        };
+        if exclude_probe
+            && client_api_key_name.trim().is_empty()
+            && let Some(ref probe_name) = probe_key_name
+        {
+            return host::usage_records_excluding_key(h, &params, probe_name).await;
+        }
+        let mut payload = host::usage_records(h, &params).await?;
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
                 "probeKeyName".into(),
                 probe_key_name.map(Value::String).unwrap_or(Value::Null),
             );
+            obj.insert("hiddenProbeCount".into(), json!(0));
+            obj.insert("totalApproximate".into(), json!(false));
         }
         return Ok(payload);
     }
@@ -438,20 +449,52 @@ async fn handle(
         let provider = query(&call.request, "provider");
         let account_id = query(&call.request, "accountId");
         let request_id = query(&call.request, "requestId");
-        return host::ops_errors(
-            h,
-            &host::OpsErrorsQueryParams {
-                page,
-                page_size,
-                range: &range,
-                search: &search,
-                model: &model,
-                provider: &provider,
-                account_id: &account_id,
-                request_id: &request_id,
-            },
-        )
-        .await;
+        let exclude_probe = matches!(
+            query(&call.request, "excludeProbeKey").as_str(),
+            "1" | "true" | "yes"
+        );
+        let probe_key_id = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            m.control.config.key_id.trim().to_owned()
+        };
+        let probe_key_name = if probe_key_id.is_empty() {
+            None
+        } else {
+            host::keys(h)
+                .await
+                .ok()
+                .and_then(|list| {
+                    list.into_iter()
+                        .find(|k| k.id == probe_key_id)
+                        .map(|k| k.name)
+                })
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+        };
+        let params = host::OpsErrorsQueryParams {
+            page,
+            page_size,
+            range: &range,
+            search: &search,
+            model: &model,
+            provider: &provider,
+            account_id: &account_id,
+            request_id: &request_id,
+        };
+        if exclude_probe && let Some(ref probe_name) = probe_key_name {
+            return host::ops_errors_excluding_key(h, &params, probe_name).await;
+        }
+        let mut payload = host::ops_errors(h, &params).await?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "probeKeyName".into(),
+                probe_key_name.map(Value::String).unwrap_or(Value::Null),
+            );
+            obj.insert("hiddenProbeCount".into(), json!(0));
+            obj.insert("totalApproximate".into(), json!(false));
+        }
+        return Ok(payload);
     }
     if route == ("POST", "api/accounts/refresh") {
         let body: Value = if call.payload.is_empty() {

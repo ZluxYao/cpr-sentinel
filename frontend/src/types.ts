@@ -600,6 +600,8 @@ export interface RequestLogPage {
   pageSize: number
   total: number
   probeKeyName?: string | null
+  hiddenProbeCount?: number
+  totalApproximate?: boolean
 }
 export interface RequestLogAttempt {
   id: string
@@ -736,6 +738,9 @@ export interface UpstreamErrorPage {
   currentPage: number
   pageSize: number
   total: number
+  probeKeyName?: string | null
+  hiddenProbeCount?: number
+  totalApproximate?: boolean
 }
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }

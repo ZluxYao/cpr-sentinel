@@ -1267,6 +1267,240 @@ pub async fn usage_records(
     admin(host, "GET", &format!("/api/admin/usage/records?{q}"), None).await
 }
 
+const LOG_EXCLUDE_FETCH_SIZE: u16 = 100;
+const LOG_EXCLUDE_MAX_SCAN_PAGES: u32 = 25;
+const LOG_EXCLUDE_EXACT_THRESHOLD: u64 = 1200;
+const LOG_EXCLUDE_BATCH_CONCURRENCY: u32 = 4;
+
+struct LogFilterScan {
+    filtered: Vec<Value>,
+    raw_total: u64,
+    raw_scanned: u64,
+    hidden_probe: u64,
+    exhausted: bool,
+}
+
+fn slice_filtered_log_page(
+    scan: &LogFilterScan,
+    page: u32,
+    page_size: u16,
+    exclude_key_name: &str,
+) -> Value {
+    let page = page.max(1);
+    let page_size = page_size.clamp(1, 100);
+    let need = (page.saturating_sub(1) as usize)
+        .saturating_mul(page_size as usize)
+        .saturating_add(page_size as usize);
+
+    let total = if scan.exhausted {
+        scan.filtered.len() as u64
+    } else if scan.raw_scanned == 0 {
+        0
+    } else {
+        let ratio = (scan.filtered.len() as f64) / (scan.raw_scanned as f64);
+        let est = (scan.raw_total as f64 * ratio).round() as u64;
+        let min_total = if scan.filtered.len() > need {
+            (need + 1) as u64
+        } else {
+            scan.filtered.len() as u64
+        };
+        est.max(min_total)
+            .min(scan.raw_total.saturating_sub(scan.hidden_probe))
+    };
+
+    let total_pages = total.div_ceil(u64::from(page_size)).max(1) as u32;
+    let actual_page = page.min(total_pages);
+    let start = (actual_page.saturating_sub(1) as usize).saturating_mul(page_size as usize);
+    let end = start
+        .saturating_add(page_size as usize)
+        .min(scan.filtered.len());
+    let items = if start < scan.filtered.len() {
+        scan.filtered[start..end].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    json!({
+        "items": items,
+        "currentPage": actual_page,
+        "pageSize": page_size,
+        "total": total,
+        "hiddenProbeCount": scan.hidden_probe,
+        "totalApproximate": !scan.exhausted,
+        "probeKeyName": exclude_key_name,
+    })
+}
+
+fn append_non_probe_items(
+    page_val: &Value,
+    exclude_key_name: &str,
+    filtered: &mut Vec<Value>,
+    raw_scanned: &mut u64,
+    hidden_probe: &mut u64,
+) -> usize {
+    let items = page_val["items"].as_array();
+    let count = items.map_or(0, Vec::len);
+    *raw_scanned = raw_scanned.saturating_add(count as u64);
+    if let Some(arr) = items {
+        for item in arr {
+            let key_name = item["clientApiKeyName"].as_str().map(str::trim);
+            if key_name == Some(exclude_key_name) {
+                *hidden_probe = hidden_probe.saturating_add(1);
+            } else {
+                filtered.push(item.clone());
+            }
+        }
+    }
+    count
+}
+
+async fn collect_filtered_log_page<F, Fut>(
+    page: u32,
+    page_size: u16,
+    exclude_key_name: &str,
+    fetch_page: F,
+) -> Result<Value, PluginFault>
+where
+    F: Fn(u32, u16) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, PluginFault>>,
+{
+    let page = page.max(1);
+    let page_size = page_size.clamp(1, 100);
+    let exclude = exclude_key_name.trim();
+    let need = (page.saturating_sub(1) as usize)
+        .saturating_mul(page_size as usize)
+        .saturating_add(page_size as usize);
+
+    let first = fetch_page(1, LOG_EXCLUDE_FETCH_SIZE).await?;
+    let raw_total = first["total"].as_u64().unwrap_or(0);
+    let mut filtered = Vec::with_capacity(page_size as usize * 2);
+    let mut raw_scanned = 0u64;
+    let mut hidden_probe = 0u64;
+    let first_count = append_non_probe_items(
+        &first,
+        exclude,
+        &mut filtered,
+        &mut raw_scanned,
+        &mut hidden_probe,
+    );
+    let mut saw_short_page = first_count < LOG_EXCLUDE_FETCH_SIZE as usize;
+
+    let max_src_page = raw_total
+        .div_ceil(u64::from(LOG_EXCLUDE_FETCH_SIZE))
+        .min(u64::from(LOG_EXCLUDE_MAX_SCAN_PAGES)) as u32;
+    let want_exact_total = raw_total <= LOG_EXCLUDE_EXACT_THRESHOLD;
+
+    let mut next_page = 2u32;
+    while !saw_short_page && next_page <= max_src_page {
+        if !want_exact_total && filtered.len() > need {
+            break;
+        }
+        let batch_end = (next_page + LOG_EXCLUDE_BATCH_CONCURRENCY - 1).min(max_src_page);
+        let mut futs = Vec::with_capacity((batch_end - next_page + 1) as usize);
+        for p in next_page..=batch_end {
+            futs.push(fetch_page(p, LOG_EXCLUDE_FETCH_SIZE));
+        }
+        let mut results = Vec::with_capacity(futs.len());
+        // Run small batches concurrently while preserving strict page order.
+        match futs.len() {
+            1 => results.push(futs.remove(0).await?),
+            2 => {
+                let f1 = futs.remove(0);
+                let f2 = futs.remove(0);
+                let (r1, r2) = tokio::join!(f1, f2);
+                results.push(r1?);
+                results.push(r2?);
+            }
+            3 => {
+                let f1 = futs.remove(0);
+                let f2 = futs.remove(0);
+                let f3 = futs.remove(0);
+                let (r1, r2, r3) = tokio::join!(f1, f2, f3);
+                results.push(r1?);
+                results.push(r2?);
+                results.push(r3?);
+            }
+            _ => {
+                let f1 = futs.remove(0);
+                let f2 = futs.remove(0);
+                let f3 = futs.remove(0);
+                let f4 = futs.remove(0);
+                let (r1, r2, r3, r4) = tokio::join!(f1, f2, f3, f4);
+                results.push(r1?);
+                results.push(r2?);
+                results.push(r3?);
+                results.push(r4?);
+            }
+        }
+        for val in &results {
+            let n = append_non_probe_items(
+                val,
+                exclude,
+                &mut filtered,
+                &mut raw_scanned,
+                &mut hidden_probe,
+            );
+            if n < LOG_EXCLUDE_FETCH_SIZE as usize {
+                saw_short_page = true;
+                break;
+            }
+        }
+        next_page = batch_end + 1;
+    }
+
+    let exhausted = saw_short_page || raw_scanned >= raw_total;
+    let scan = LogFilterScan {
+        filtered,
+        raw_total,
+        raw_scanned,
+        hidden_probe,
+        exhausted,
+    };
+    Ok(slice_filtered_log_page(&scan, page, page_size, exclude))
+}
+
+pub async fn usage_records_excluding_key(
+    host: &HostClient,
+    params: &UsageRecordsQueryParams<'_>,
+    exclude_key_name: &str,
+) -> Result<Value, PluginFault> {
+    let now_ms = now();
+    collect_filtered_log_page(params.page, params.page_size, exclude_key_name, |p, sz| {
+        let q = build_usage_records_query(
+            &UsageRecordsQueryParams {
+                page: p,
+                page_size: sz,
+                ..*params
+            },
+            now_ms,
+        );
+        let path = format!("/api/admin/usage/records?{q}");
+        async move { admin(host, "GET", &path, None).await }
+    })
+    .await
+}
+
+pub async fn ops_errors_excluding_key(
+    host: &HostClient,
+    params: &OpsErrorsQueryParams<'_>,
+    exclude_key_name: &str,
+) -> Result<Value, PluginFault> {
+    let now_ms = now();
+    collect_filtered_log_page(params.page, params.page_size, exclude_key_name, |p, sz| {
+        let q = build_ops_errors_query(
+            &OpsErrorsQueryParams {
+                page: p,
+                page_size: sz,
+                ..*params
+            },
+            now_ms,
+        );
+        let path = format!("/api/admin/operations/errors?{q}");
+        async move { admin(host, "GET", &path, None).await }
+    })
+    .await
+}
+
 pub async fn usage_record_detail(host: &HostClient, id: &str) -> Result<Value, PluginFault> {
     let clean = id.trim();
     if clean.is_empty() || clean.len() > 256 || clean.chars().any(char::is_control) {
@@ -3415,5 +3649,64 @@ mod tests {
 
         assert!(group_delete_batches_by_provider(&["bad_id".into()], &accounts).is_err());
         assert!(group_delete_batches_by_provider(&["acct_missing".into()], &accounts).is_err());
+    }
+
+    #[tokio::test]
+    async fn collect_filtered_log_page_backfills_full_pages_and_exact_total() {
+        // Simulate 669 raw failed records where 90% belong to the probe key (67 real + 602 probe)
+        let mut all_rows = Vec::with_capacity(669);
+        for i in 0..669usize {
+            let is_real = i % 10 == 0; // 0, 10, 20, ..., 660 -> 67 real rows
+            all_rows.push(json!({
+                "id": format!("req-{i}"),
+                "clientApiKeyName": if is_real { "正常" } else { "探针测试Key" },
+            }));
+        }
+        let all = std::sync::Arc::new(all_rows);
+
+        let fetch = |p: u32, sz: u16| {
+            let all = std::sync::Arc::clone(&all);
+            async move {
+                let start = ((p.saturating_sub(1)) as usize) * (sz as usize);
+                let end = (start + sz as usize).min(all.len());
+                let slice = if start < all.len() {
+                    all[start..end].to_vec()
+                } else {
+                    vec![]
+                };
+                Ok(json!({
+                    "items": slice,
+                    "currentPage": p,
+                    "pageSize": sz,
+                    "total": all.len(),
+                }))
+            }
+        };
+
+        // Page 1 (30/page) must backfill a FULL 30 real records, not 3!
+        let p1 = collect_filtered_log_page(1, 30, "探针测试Key", fetch)
+            .await
+            .unwrap();
+        assert_eq!(p1["items"].as_array().unwrap().len(), 30);
+        assert_eq!(p1["total"], 67);
+        assert_eq!(p1["hiddenProbeCount"], 602);
+        assert_eq!(p1["totalApproximate"], false);
+        assert_eq!(p1["items"][0]["id"], "req-0");
+        assert_eq!(p1["items"][29]["id"], "req-290");
+
+        // Page 3 gets the remaining 7 real records
+        let p3 = collect_filtered_log_page(3, 30, "探针测试Key", fetch)
+            .await
+            .unwrap();
+        assert_eq!(p3["currentPage"], 3);
+        assert_eq!(p3["items"].as_array().unwrap().len(), 7);
+        assert_eq!(p3["items"][0]["id"], "req-600");
+
+        // Out-of-range page 9 clamps cleanly to last page 3
+        let p9 = collect_filtered_log_page(9, 30, "探针测试Key", fetch)
+            .await
+            .unwrap();
+        assert_eq!(p9["currentPage"], 3);
+        assert_eq!(p9["items"].as_array().unwrap().len(), 7);
     }
 }

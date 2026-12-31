@@ -41,6 +41,8 @@ const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(30)
 const total = ref(0)
+const totalApproximate = ref(false)
+const hiddenProbeCount = ref(0)
 const probeKeyName = ref<string | null>(null)
 const requestItems = ref<RequestLogItem[]>([])
 const upstreamErrorItems = ref<UpstreamErrorItem[]>([])
@@ -72,13 +74,8 @@ const originOptions = [
 ]
 
 const visibleRequests = computed(() => {
-  if (!hideProbeKey.value || !probeKeyName.value) return requestItems.value
+  if (!hideProbeKey.value || !probeKeyName.value || keySearch.value.trim()) return requestItems.value
   return requestItems.value.filter(r => r.clientApiKeyName !== probeKeyName.value)
-})
-
-const hiddenProbeCount = computed(() => {
-  if (!hideProbeKey.value || !probeKeyName.value) return 0
-  return requestItems.value.length - visibleRequests.value.length
 })
 
 const visibleOpsErrors = computed(() => {
@@ -88,6 +85,7 @@ const visibleOpsErrors = computed(() => {
 
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let pollTimer: ReturnType<typeof setInterval> | undefined
+let suppressPageWatch = false
 
 function scheduleLoad(resetPage = false) {
   if (resetPage) page.value = 1
@@ -109,9 +107,17 @@ async function loadLogs(silent = false) {
         account: accountSearch.value,
         keyName: keySearch.value,
         model: modelSearch.value,
+        excludeProbeKey: hideProbeKey.value,
       })
       requestItems.value = res.items ?? []
       total.value = res.total ?? 0
+      totalApproximate.value = Boolean(res.totalApproximate)
+      hiddenProbeCount.value = res.hiddenProbeCount ?? 0
+      if (res.currentPage && res.currentPage !== page.value) {
+        suppressPageWatch = true
+        page.value = res.currentPage
+        suppressPageWatch = false
+      }
       if (res.probeKeyName !== undefined) probeKeyName.value = res.probeKeyName ?? null
     } else {
       const res = await api.logsUpstreamErrors({
@@ -120,9 +126,18 @@ async function loadLogs(silent = false) {
         range: range.value,
         search: opsSearch.value,
         model: modelSearch.value,
+        excludeProbeKey: hideProbeKey.value,
       })
       upstreamErrorItems.value = res.items ?? []
       total.value = res.total ?? 0
+      totalApproximate.value = Boolean(res.totalApproximate)
+      hiddenProbeCount.value = res.hiddenProbeCount ?? 0
+      if (res.currentPage && res.currentPage !== page.value) {
+        suppressPageWatch = true
+        page.value = res.currentPage
+        suppressPageWatch = false
+      }
+      if (res.probeKeyName !== undefined) probeKeyName.value = res.probeKeyName ?? null
     }
   } catch (e) {
     if (!silent) emit('error', (e as Error).message)
@@ -160,11 +175,14 @@ watch(originFilter, val => {
 watch(statusFilter, val => {
   if (val !== 'error' && originFilter.value) originFilter.value = ''
 })
-watch([mode, range, statusFilter, originFilter, pageSize], () => {
+watch([mode, range, statusFilter, originFilter, pageSize, hideProbeKey], () => {
   page.value = 1
   void loadLogs()
 })
-watch(page, () => { void loadLogs() })
+watch(page, () => {
+  if (suppressPageWatch) return
+  void loadLogs()
+})
 watch([accountSearch, keySearch, modelSearch, opsSearch], () => { scheduleLoad(true) })
 
 watch(autoRefresh, on => {
@@ -368,11 +386,11 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
         <ZInput v-model="opsSearch" class="logs-input wide" clearable placeholder="搜索错误码、账号、请求 ID 或报错内容" aria-label="搜索上游异常"><template #prefix><Search :size="14" /></template></ZInput>
         <ZInput v-model="modelSearch" class="logs-input sm" clearable placeholder="模型名" aria-label="筛选模型" />
       </template>
-      <label v-if="probeKeyName" class="logs-toggle-chip" :title="`隐藏哨兵检测计量 Key（${probeKeyName}）产生的探针测试日志`">
+      <label v-if="probeKeyName" class="logs-toggle-chip" :title="`后端分页前自动排除哨兵检测计量 Key（${probeKeyName}）产生的探针测试日志，每页补满真实业务记录`">
         <ZSwitch v-model="hideProbeKey" />
-        <span>排除测试 Key<small v-if="hiddenProbeCount > 0">（已隐 {{ hiddenProbeCount }}）</small></span>
+        <span>排除测试 Key<small v-if="hideProbeKey && hiddenProbeCount > 0">（已排 {{ hiddenProbeCount }}）</small></span>
       </label>
-      <span class="logs-count tabular">共 {{ total }} 条</span>
+      <span class="logs-count tabular">{{ totalApproximate ? '约' : '共' }} {{ total }} 条</span>
     </div>
 
     <!-- Mode 1: Split Downstream vs Upstream Request Logs -->
@@ -380,7 +398,7 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
       <div v-if="!visibleRequests.length" class="logs-empty" role="status">
         <SearchX :size="28" />
         <p v-if="loading">正在加载请求日志…</p>
-        <p v-else-if="hiddenProbeCount > 0">本页 {{ hiddenProbeCount }} 条均为测试 Key 探针日志，关闭「排除测试 Key」即可查看。</p>
+        <p v-else-if="hideProbeKey && hiddenProbeCount > 0">当前筛选范围内共排除 {{ hiddenProbeCount }} 条测试 Key 探针日志，暂无真实业务记录；关闭「排除测试 Key」可查看探针日志。</p>
         <p v-else>当前筛选条件下暂无请求日志。</p>
       </div>
       <div v-else class="logs-table-wrap">

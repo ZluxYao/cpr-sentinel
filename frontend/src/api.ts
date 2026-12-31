@@ -72,6 +72,7 @@ export const api = {
     account?: string
     model?: string
     provider?: string
+    excludeProbeKey?: boolean
   }) => {
     const q = new URLSearchParams()
     if (params.page) q.set('page', String(params.page))
@@ -83,6 +84,7 @@ export const api = {
     if (params.account?.trim()) q.set('account', params.account.trim())
     if (params.model?.trim()) q.set('model', params.model.trim())
     if (params.provider?.trim()) q.set('provider', params.provider.trim())
+    if (params.excludeProbeKey) q.set('excludeProbeKey', '1')
     return request<RequestLogPage>('GET', `api/logs/requests?${q.toString()}`)
   },
   logsDetail: (id: string) =>
@@ -96,6 +98,7 @@ export const api = {
     provider?: string
     accountId?: string
     requestId?: string
+    excludeProbeKey?: boolean
   }) => {
     const q = new URLSearchParams()
     if (params.page) q.set('page', String(params.page))
@@ -106,6 +109,7 @@ export const api = {
     if (params.provider?.trim()) q.set('provider', params.provider.trim())
     if (params.accountId?.trim()) q.set('accountId', params.accountId.trim())
     if (params.requestId?.trim()) q.set('requestId', params.requestId.trim())
+    if (params.excludeProbeKey) q.set('excludeProbeKey', '1')
     return request<UpstreamErrorPage>('GET', `api/logs/upstream-errors?${q.toString()}`)
   },
   models: (key: string) => request<{ models: string[] }>('GET', `api/models?keyId=${encodeURIComponent(key)}`),

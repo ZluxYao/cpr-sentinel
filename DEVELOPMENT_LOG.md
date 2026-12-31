@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.42`：修复「请求日志」排除测试 Key 先分页再隐藏导致每页仅剩几条与总数虚高
+
+- **问题 / 根因**：
+  - 用户截图反馈在「请求日志」选「今日 + 仅失败 + 排除测试 Key」时，`30 条/页` 仅显示 3 条（已隐 27），`100 条/页` 仅显示 10 条（已隐 90），且总数仍显示包含测试 Key 的 `669 条` / 23 页。
+  - 核查 [LogsView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LogsView.vue) 与 CPR `/api/admin/usage/records` 源码（[query.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-api/src/admin/observability/query.rs#L33-L46)）：CPR 原生接口不支持反向排除某个 Key，旧实现先按 `pageSize=30` 拉 1 页再在前端隐藏测试 Key，导致当 90% 失败来自探针 Key 时每页严重残缺、页数与总数失真。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：
+    - 新增 `collect_filtered_log_page`、`usage_records_excluding_key` 与 `ops_errors_excluding_key`，并在 `GET api/logs/requests` 与 `GET api/logs/upstream-errors` 接入 `excludeProbeKey=1` 参数；
+    - 后端按 CPR 最大页宽（`100` 条/页、4 路并发、上限 25 页）过滤测试 Key 并**补齐完整的 `pageSize` 条真实业务记录**；当窗口原始总量 `≤ 1,200` 条时全量扫完返回**精确 `total` 与精确 `hiddenProbeCount`**，超过阈值时凑满当前页即停并按实测非探针占比估算返回 `totalApproximate: true`；页码越界自动钳制至末页；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[LogsView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LogsView.vue)：
+    - 两个日志视角均将 `excludeProbeKey: hideProbeKey` 透传给后端，切换「排除测试 Key」自动回到第 1 页重新向后端补齐拉取；
+    - 总数展示按 `totalApproximate` 区分「共 N 条」与「约 N 条」，测试 Key 开关旁显示后端返回的 `已排 N`；同步用 `suppressPageWatch` 避免钳制回写 `page` 触发重复请求；
+  - 测试与版本：在 `host.rs` 新增 `collect_filtered_log_page_backfills_full_pages_and_exact_total` 单元测试（模拟用户截图同款 669 条含 90% 探针数据，验证第 1 页补满 30 条、总数精确 67、第 3 页 7 条及越界钳制）；版本号递增至 `0.1.42`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 [v0.1.42.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.42.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，822ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（86 项单测 + 1 项宿主兼容测试，87/87 全部通过）。
+- **未验证项**：尚未推送触发 GitHub Actions 发版，待推送升级后在真实 CPR 宿主机验证「今日 + 仅失败 + 排除测试 Key」满页与精确总数表现。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.41`：新增按套餐 / 单号自动 Fast / Ultrafast 加速（`attempt` 中间件无侵入注入，用户照常走「正常」分组）
 
 - **需求 / 背景**：
