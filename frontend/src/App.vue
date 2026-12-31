@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Activity, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Globe, History, Layers, ListChecks, LoaderCircle, Play, Radio, RefreshCw, RotateCcw, Scale, ScrollText, Search, SearchX, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, Trash2, TriangleAlert, Users, Zap } from '@lucide/vue'
+import { Activity, CalendarClock, Check, ChevronRight, CircleAlert, CircleCheck, Copy, Globe, History, Layers, ListChecks, LoaderCircle, MessageSquareText, Play, Radio, RefreshCw, RotateCcw, Scale, ScrollText, Search, SearchX, Send, Settings2, ShieldAlert, SlidersHorizontal, Square, Tag, Trash2, TriangleAlert, Users, Zap } from '@lucide/vue'
 import { ZButton } from '@codex-proxy/ui/button'
 import { ZInput } from '@codex-proxy/ui/input'
 import { ZSelect } from '@codex-proxy/ui/select'
@@ -24,10 +24,11 @@ import Settings from './components/Settings.vue'
 import TriggerDetails from './components/TriggerDetails.vue'
 import ToastRegion from './components/ToastRegion.vue'
 import { api, active, date, percent, status, statusLabels, verdict } from './api'
+import { copyText } from './clipboard'
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, FastModeConfig, FastModeTier, Group, Job, OutboundProxy, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, FastModeConfig, FastModeTier, Group, Job, OutboundProxy, PromptTestResult, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -566,6 +567,26 @@ const historyPlans = computed(() => {
 const historySearch = ref(''), historyVerdict = ref(''), historyPage = ref(1), historySize = ref(20), historySelected = ref<string[]>([])
 const report = ref<Report>(), reportOpen = ref(false), roundIndex = ref(0), showAllModels = ref(false)
 const confirmIds = ref<string[]>([]), confirmOpen = ref(false), muteTouched = ref(false)
+const confirmMode = ref<'standard' | 'prompt'>('standard')
+const PROMPT_TEST_STORAGE_KEY = 'cpr-sentinel:prompt-test:v1'
+const promptText = ref('')
+const promptSystem = ref('')
+const promptShowSystem = ref(false)
+const promptModel = ref('')
+const promptReasoning = ref('')
+const promptMaxTokens = ref('1024')
+const promptModels = ref<string[]>([])
+const promptRunning = ref(false)
+const promptError = ref('')
+const promptResults = ref<PromptTestResult[]>([])
+const promptCopied = ref('')
+const promptReasoningOptions = [
+  { value: '', label: '默认（不指定）' },
+  { value: 'low', label: 'low（快）' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+]
 const deleteIds = ref<string[]>([]), deleteOpen = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined, clockTimer: ReturnType<typeof setInterval> | undefined
 let disposed = false, failures = 0, progressRevision: string | undefined
@@ -1041,10 +1062,120 @@ async function loadConfig() {
   } catch (e) { configError.value = (e as Error).message }
   finally { configLoading.value = false }
 }
+function loadPromptTestDraft() {
+  try {
+    const raw = localStorage.getItem(PROMPT_TEST_STORAGE_KEY)
+    if (raw) {
+      const saved = JSON.parse(raw) as { prompt?: string; system?: string; model?: string; reasoning?: string; maxTokens?: number }
+      if (typeof saved.prompt === 'string' && !promptText.value) promptText.value = saved.prompt
+      if (typeof saved.system === 'string' && !promptSystem.value) promptSystem.value = saved.system
+      if (typeof saved.model === 'string' && saved.model.trim()) promptModel.value = saved.model.trim()
+      if (typeof saved.reasoning === 'string') promptReasoning.value = saved.reasoning
+      if (typeof saved.maxTokens === 'number' && saved.maxTokens >= 16) promptMaxTokens.value = String(saved.maxTokens)
+    }
+  } catch {}
+  if (!promptModel.value.trim()) {
+    promptModel.value = (config.value?.probeModel || config.value?.requestModel || '').trim()
+  }
+}
+
+function savePromptTestDraft() {
+  try {
+    localStorage.setItem(PROMPT_TEST_STORAGE_KEY, JSON.stringify({
+      prompt: promptText.value,
+      system: promptSystem.value,
+      model: promptModel.value.trim(),
+      reasoning: promptReasoning.value,
+      maxTokens: Number(promptMaxTokens.value) || 1024,
+    }))
+  } catch {}
+}
+
+async function ensurePromptModels() {
+  const keyId = config.value?.keyId?.trim()
+  if (!keyId || promptModels.value.length) return
+  try {
+    const res = await api.models(keyId)
+    promptModels.value = res.models ?? []
+  } catch {}
+}
+
+function prepareConfirmDialog(ids: string[], mode: 'standard' | 'prompt') {
+  confirmIds.value = ids
+  confirmMode.value = mode
+  muteTouched.value = false
+  error.value = ''
+  promptError.value = ''
+  promptResults.value = []
+  loadPromptTestDraft()
+  if (mode === 'prompt') void ensurePromptModels()
+  confirmOpen.value = true
+}
+
 async function openSubmit(ids:string[]) {
   if (busy.value) return
   if (config.value?.skipDetectConfirm) { confirmIds.value=ids; await submit(); return }
-  confirmIds.value=ids; muteTouched.value=false; confirmOpen.value=true
+  prepareConfirmDialog(ids, 'standard')
+}
+
+function openPromptTest(ids: string[]) {
+  if (busy.value || !ids.length) return
+  prepareConfirmDialog(ids, 'prompt')
+}
+
+watch(confirmMode, mode => {
+  if (mode === 'prompt') {
+    loadPromptTestDraft()
+    void ensurePromptModels()
+  }
+})
+
+async function runPromptTest() {
+  if (promptRunning.value) return
+  const targetIds = confirmIds.value.slice(0, 10)
+  if (!targetIds.length) { promptError.value = '请先选择至少一个账户'; return }
+  const prompt = promptText.value.trim()
+  if (!prompt) { promptError.value = '请输入要发送的提示词'; return }
+  savePromptTestDraft()
+  promptError.value = ''
+  promptRunning.value = true
+  promptResults.value = []
+  try {
+    const maxTok = Math.min(16384, Math.max(16, Math.round(Number(promptMaxTokens.value) || 1024)))
+    const res = await api.promptTest({
+      accountIds: targetIds,
+      prompt,
+      ...(promptSystem.value.trim() ? { systemPrompt: promptSystem.value.trim() } : {}),
+      ...(promptModel.value.trim() ? { model: promptModel.value.trim() } : {}),
+      reasoningEffort: promptReasoning.value,
+      maxOutputTokens: maxTok,
+    })
+    if (res.model && !promptModel.value.trim()) promptModel.value = res.model
+    promptResults.value = res.results ?? []
+  } catch (e) {
+    promptError.value = (e as Error).message
+  } finally {
+    promptRunning.value = false
+  }
+}
+
+function promptAccountLabel(accountId: string): string {
+  const a = accounts.value.find(x => x.id === accountId)
+  return a ? (a.email || a.name || accountId) : accountId
+}
+
+function formatPromptRawError(raw?: string | null): string {
+  if (!raw) return ''
+  const s = raw.trim()
+  try { return JSON.stringify(JSON.parse(s), null, 2) } catch { return s }
+}
+
+async function copyPromptVal(key: string, text: string | null | undefined) {
+  if (!text) return
+  if (await copyText(text)) {
+    promptCopied.value = key
+    setTimeout(() => { if (promptCopied.value === key) promptCopied.value = '' }, 1600)
+  }
 }
 async function toggleConfirm() {
   await action(async () => {
@@ -2534,6 +2665,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           <ZCheckbox :model-value="allPage" :disabled="!pageCandidates.length || busy" label="选择当前页" @change="selectPage" />
           <span class="selection-count">已选 <b>{{ selectedAccounts.length }}</b> 个 · 匹配 <b>{{ filtered.length }}</b> 个</span>
           <ZButton v-if="selected.length" size="small" variant="text" :disabled="busy" @click="selected=[]">清空选择</ZButton>
+          <ZButton v-if="chosen.length" size="small" variant="plain" :disabled="busy" title="向已选账户发送自定义提示词并当场返回结果（不走检测队列、不改动健康状态）" @click="openPromptTest(chosen.map(a=>a.id))"><template #icon><MessageSquareText :size="13" /></template>提示词直测（{{ Math.min(chosen.length, 10) }}）</ZButton>
           <ZButton v-if="selectedEnabledAccounts.length" size="small" :disabled="busy" title="立即停止已勾选账户的 CPR 调度，并自动停止其正在运行/排队的哨兵检测任务" @click="toggleAccountsEnabled(selectedEnabledAccounts, false)">停止调度（{{ selectedEnabledAccounts.length }}）</ZButton>
           <ZButton v-if="selectedDisabledAccounts.length" size="small" type="primary" variant="plain" :disabled="busy" title="恢复已勾选账户的 CPR 调度与哨兵检测" @click="toggleAccountsEnabled(selectedDisabledAccounts, true)">开启调度（{{ selectedDisabledAccounts.length }}）</ZButton>
           <ZButton v-if="selectedAccounts.length" type="danger" variant="plain" size="small" :disabled="busy" title="从 CPR 永久删除已勾选的账户（生命周期历史将自动归档保留）" @click="openDeleteAccounts(selectedAccounts)"><template #icon><Trash2 :size="13" /></template>删除所选（{{ selectedAccounts.length }}）</ZButton>
@@ -3355,24 +3487,146 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
       <template #footer><ZButton :disabled="busy" @click="moveOpen=false">取消</ZButton><ZButton type="primary" :loading="pending==='move-selected'" :disabled="busy" @click="moveSelected">确认移组</ZButton></template>
     </ViewportDialog>
 
-    <ViewportDialog v-model="confirmOpen" title="开始账户检测" width="34rem" :close-on-click-modal="!busy">
+    <ViewportDialog v-model="confirmOpen" :title="confirmMode === 'prompt' ? '自定义提示词直测' : '开始账户检测'" :width="confirmMode === 'prompt' ? '44rem' : '34rem'" :close-on-click-modal="!busy && !promptRunning">
       <div class="dlg">
-        <div class="dlg-summary">
-          <div class="dlg-count"><b class="tabular">{{ confirmIds.length }}</b><span>个账户</span></div>
-          <dl class="dlg-facts">
-            <div><dt>请求模型</dt><dd class="mono">{{ config ? checkModels(config) : '—' }}</dd></div>
-            <div><dt>计量 Key</dt><dd>{{ keyName }}</dd></div>
-          </dl>
+        <div class="nav-tabs pt-mode-tabs" role="tablist" aria-label="检测模式" :style="{ '--tab-count': 2, '--tab-index': confirmMode === 'standard' ? 0 : 1 }">
+          <span class="nav-thumb" aria-hidden="true" />
+          <button type="button" role="tab" class="nav-tab" :class="{ active: confirmMode === 'standard' }" :aria-selected="confirmMode === 'standard'" :disabled="promptRunning" @click="confirmMode = 'standard'">常规检测</button>
+          <button type="button" role="tab" class="nav-tab" :class="{ active: confirmMode === 'prompt' }" :aria-selected="confirmMode === 'prompt'" :disabled="busy" @click="confirmMode = 'prompt'">自定义提示词直测</button>
         </div>
-        <div v-if="confirmAccounts.length" class="dlg-accounts"><span v-for="(name,i) in confirmAccounts.slice(0,6)" :key="i" class="pill group-pill">{{ name }}</span><span v-if="confirmAccounts.length > 6" class="pill tone-neutral">另 {{ confirmAccounts.length - 6 }} 个</span></div>
-        <ul class="dlg-notes"><li>检测顺序 · {{ methodNames(config) }}</li><li v-if="config?.confirmationMethod">疑似降智时追加复检 · {{ detectionMethodLabels[config.confirmationMethod] }}</li><li>提交后立即请求执行，离开页面后后台会继续处理排队任务。</li></ul>
-        <div v-if="config?.moveBeforeDetection" class="notice tone-warning"><TriangleAlert :size="15" /><span>检测前将移入 {{ groupName(config.pendingGroupId) }}，替换原有分组。{{ config.autoRestore ? '明确未降智后移回 ' + restoreLabel(config) + '。' : '未启用自动移回。' }}</span></div>
-        <div v-if="config?.autoDisable" class="notice tone-warning"><TriangleAlert :size="15" aria-hidden="true" /><span>已开启：确认降智后自动关闭该账户调度。</span></div>
-        <div v-if="config?.autoMoveGroup" class="notice tone-warning"><TriangleAlert :size="15" aria-hidden="true" /><span>已开启：确认降智后移入 {{ allGroups.find(g=>g.id===config?.targetGroupId)?.name || config?.targetGroupId }}，替换原有分组。</span></div>
-        <div v-if="muteTouched" class="notice tone-info" role="status"><CircleCheck :size="15" aria-hidden="true" /><span v-if="config?.skipDetectConfirm">已设为不再弹出，以后点击检测会直接加入队列。如需再次开启，请前往「参数配置 → 触发方式 → 手动触发」，打开「手动检测前弹出确认窗口」并保存。</span><span v-else>已恢复，检测前会继续弹出此窗口。</span></div>
-        <div v-if="error" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ error }}</span></div>
+
+        <template v-if="confirmMode === 'standard'">
+          <div class="dlg-summary">
+            <div class="dlg-count"><b class="tabular">{{ confirmIds.length }}</b><span>个账户</span></div>
+            <dl class="dlg-facts">
+              <div><dt>请求模型</dt><dd class="mono">{{ config ? checkModels(config) : '—' }}</dd></div>
+              <div><dt>计量 Key</dt><dd>{{ keyName }}</dd></div>
+            </dl>
+          </div>
+          <div v-if="confirmAccounts.length" class="dlg-accounts"><span v-for="(name,i) in confirmAccounts.slice(0,6)" :key="i" class="pill group-pill">{{ name }}</span><span v-if="confirmAccounts.length > 6" class="pill tone-neutral">另 {{ confirmAccounts.length - 6 }} 个</span></div>
+          <ul class="dlg-notes"><li>检测顺序 · {{ methodNames(config) }}</li><li v-if="config?.confirmationMethod">疑似降智时追加复检 · {{ detectionMethodLabels[config.confirmationMethod] }}</li><li>提交后立即请求执行，离开页面后后台会继续处理排队任务。</li></ul>
+          <div v-if="config?.moveBeforeDetection" class="notice tone-warning"><TriangleAlert :size="15" /><span>检测前将移入 {{ groupName(config.pendingGroupId) }}，替换原有分组。{{ config.autoRestore ? '明确未降智后移回 ' + restoreLabel(config) + '。' : '未启用自动移回。' }}</span></div>
+          <div v-if="config?.autoDisable" class="notice tone-warning"><TriangleAlert :size="15" aria-hidden="true" /><span>已开启：确认降智后自动关闭该账户调度。</span></div>
+          <div v-if="config?.autoMoveGroup" class="notice tone-warning"><TriangleAlert :size="15" aria-hidden="true" /><span>已开启：确认降智后移入 {{ allGroups.find(g=>g.id===config?.targetGroupId)?.name || config?.targetGroupId }}，替换原有分组。</span></div>
+          <div v-if="muteTouched" class="notice tone-info" role="status"><CircleCheck :size="15" aria-hidden="true" /><span v-if="config?.skipDetectConfirm">已设为不再弹出，以后点击检测会直接加入队列。如需再次开启，请前往「参数配置 → 触发方式 → 手动触发」，打开「手动检测前弹出确认窗口」并保存。</span><span v-else>已恢复，检测前会继续弹出此窗口。</span></div>
+          <div v-if="error" class="notice tone-danger"><CircleAlert :size="15" aria-hidden="true" /><span>{{ error }}</span></div>
+        </template>
+
+        <template v-else>
+          <div class="pt-targets">
+            <span class="pt-targets-label">测试账户（{{ Math.min(confirmIds.length, 10) }}）</span>
+            <div class="dlg-accounts">
+              <span v-for="(name,i) in confirmAccounts.slice(0,6)" :key="i" class="pill group-pill">{{ name }}</span>
+              <span v-if="confirmAccounts.length > 6" class="pill tone-neutral">另 {{ Math.min(confirmAccounts.length, 10) - 6 }} 个</span>
+            </div>
+            <span v-if="confirmIds.length > 10" class="pt-limit-tip">即时直测单次最多同时测前 10 个账户</span>
+          </div>
+
+          <div class="pt-params">
+            <label class="pt-field">
+              <span>请求模型</span>
+              <ZInput v-model="promptModel" list="pt-model-datalist" :disabled="promptRunning" placeholder="默认跟随检测模型（如 gpt-6.3-astra）" />
+              <datalist id="pt-model-datalist">
+                <option v-for="m in promptModels" :key="m" :value="m" />
+              </datalist>
+            </label>
+            <label class="pt-field">
+              <span>推理深度</span>
+              <ZSelect v-model="promptReasoning" :options="promptReasoningOptions" :disabled="promptRunning" />
+            </label>
+            <label class="pt-field pt-field-sm">
+              <span>最大输出 Token</span>
+              <ZInput v-model="promptMaxTokens" type="number" :disabled="promptRunning" placeholder="1024" />
+            </label>
+          </div>
+
+          <div class="pt-field">
+            <div class="pt-label-row">
+              <span>提示词（User Prompt）</span>
+              <button type="button" class="link-mini" @click="promptShowSystem = !promptShowSystem">{{ promptShowSystem ? '收起 System 提示词' : '+ 附加 System 提示词' }}</button>
+            </div>
+            <textarea
+              v-model="promptText"
+              class="pt-textarea"
+              rows="3"
+              :disabled="promptRunning"
+              placeholder="输入要直接发给所选账户的提示词…（Ctrl / Cmd + Enter 立即发送）"
+              @keydown.ctrl.enter.prevent="runPromptTest"
+              @keydown.meta.enter.prevent="runPromptTest"
+            />
+          </div>
+
+          <div v-if="promptShowSystem" class="pt-field">
+            <span>System 提示词（instructions，可选）</span>
+            <textarea
+              v-model="promptSystem"
+              class="pt-textarea sm"
+              rows="2"
+              :disabled="promptRunning"
+              placeholder="可选，例如：Answer concisely."
+            />
+          </div>
+
+          <p class="pt-hint">直测将使用计量 Key（{{ keyName }}）直接向所选账户发请求并当场返回正文与报错；不加入检测队列、不修改健康状态、不触发降智移组或改名。</p>
+
+          <div v-if="promptError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ promptError }}</span></div>
+
+          <div v-if="promptRunning" class="pt-loading" role="status">
+            <LoaderCircle :size="16" class="spin" aria-hidden="true" />
+            <span>正在向 {{ Math.min(confirmIds.length, 10) }} 个账户发送请求并等待返回…</span>
+          </div>
+
+          <div v-if="promptResults.length" class="pt-results">
+            <article v-for="(r, idx) in promptResults" :key="r.accountId + ':' + idx" class="pt-card" :class="r.ok ? 'is-ok' : 'is-fail'">
+              <header class="pt-card-head">
+                <b class="pt-acct" :title="promptAccountLabel(r.accountId)">{{ promptAccountLabel(r.accountId) }}</b>
+                <span class="pill sm" :class="r.ok ? (r.partial ? 'tone-warning' : 'tone-success') : 'tone-danger'">
+                  {{ r.ok ? (r.partial ? '已截断' : `HTTP ${r.status ?? 200}`) : (r.status ? `失败 HTTP ${r.status}` : '请求失败') }}
+                </span>
+                <span class="pt-meta tabular">{{ r.elapsedMs < 1000 ? `${r.elapsedMs}ms` : `${(r.elapsedMs / 1000).toFixed(2)}s` }}</span>
+                <span v-if="r.upstreamModel" class="mini-tag mono">{{ r.upstreamModel }}</span>
+                <span v-if="r.usage" class="pt-meta tabular">入 {{ r.usage.inputTokens }} · 出 {{ r.usage.outputTokens }}<template v-if="r.usage.reasoningTokens">（思 {{ r.usage.reasoningTokens }}）</template></span>
+                <button
+                  v-if="r.text || r.rawError || r.error"
+                  type="button"
+                  class="pt-copy-btn"
+                  @click="copyPromptVal(`res-${idx}`, r.text || r.rawError || r.error || '')"
+                >
+                  <Check v-if="promptCopied === `res-${idx}`" :size="11" />
+                  <Copy v-else :size="11" />
+                  <span>{{ promptCopied === `res-${idx}` ? '已复制' : '复制' }}</span>
+                </button>
+              </header>
+
+              <details v-if="r.reasoning" class="pt-reasoning">
+                <summary>查看思考过程（{{ r.reasoning.length }} 字）</summary>
+                <pre class="pt-pre sm">{{ r.reasoning }}</pre>
+              </details>
+
+              <pre v-if="r.text" class="pt-pre">{{ r.text }}</pre>
+              <div v-if="r.error" class="pt-err-msg">{{ r.error }}</div>
+              <details v-if="r.rawError" class="pt-raw-err" :open="!r.text">
+                <summary>查看上游原始报错</summary>
+                <pre class="pt-pre sm mono">{{ formatPromptRawError(r.rawError) }}</pre>
+              </details>
+            </article>
+          </div>
+        </template>
       </div>
-      <template #footer><ZButton class="dlg-mute" :loading="pending==='mute-confirm'" :disabled="busy" @click="toggleConfirm">{{ config?.skipDetectConfirm ? '恢复弹出' : '不再弹出' }}</ZButton><ZButton :disabled="busy" @click="confirmOpen=false">取消</ZButton><ZButton type="primary" :loading="pending==='submit'" :disabled="busy" @click="submit">加入检测队列</ZButton></template>
+      <template #footer>
+        <template v-if="confirmMode === 'standard'">
+          <ZButton class="dlg-mute" :loading="pending==='mute-confirm'" :disabled="busy" @click="toggleConfirm">{{ config?.skipDetectConfirm ? '恢复弹出' : '不再弹出' }}</ZButton>
+          <ZButton :disabled="busy" @click="confirmOpen=false">取消</ZButton>
+          <ZButton type="primary" :loading="pending==='submit'" :disabled="busy" @click="submit">加入检测队列</ZButton>
+        </template>
+        <template v-else>
+          <ZButton v-if="promptResults.length" class="dlg-mute" :disabled="promptRunning" @click="promptResults=[]">清空结果</ZButton>
+          <ZButton :disabled="promptRunning" @click="confirmOpen=false">关闭</ZButton>
+          <ZButton type="primary" :loading="promptRunning" :disabled="promptRunning || !promptText.trim()" @click="runPromptTest">
+            <template #icon><Send :size="14" /></template>{{ promptResults.length ? '再次测试' : '立即测试' }}
+          </ZButton>
+        </template>
+      </template>
     </ViewportDialog>
 
     <ViewportDialog v-model="deleteOpen" title="删除检测历史" width="32rem" :close-on-click-modal="!busy">

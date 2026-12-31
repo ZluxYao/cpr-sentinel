@@ -2981,9 +2981,304 @@ struct StreamResponse {
     pending: Vec<u8>,
     delta: String,
     output: Option<String>,
+    reasoning_delta: String,
+    reasoning_output: Option<String>,
     reasoning_delta_bytes: usize,
     reasoning_snapshot_bytes: usize,
+    upstream_model: Option<String>,
+    usage: Option<PromptTestUsage>,
+    raw_error: Option<String>,
     terminal: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTestUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub reasoning_tokens: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PromptTestParams<'a> {
+    pub account_id: &'a str,
+    pub key_id: &'a str,
+    pub model: &'a str,
+    pub prompt: &'a str,
+    pub system_prompt: &'a str,
+    pub reasoning_effort: &'a str,
+    pub max_output_tokens: u32,
+    pub timeout: std::time::Duration,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTestResult {
+    pub account_id: String,
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub elapsed_ms: u64,
+    pub request_id: Option<String>,
+    pub upstream_model: Option<String>,
+    pub text: String,
+    pub reasoning: Option<String>,
+    pub partial: bool,
+    pub usage: Option<PromptTestUsage>,
+    pub error: Option<String>,
+    pub raw_error: Option<String>,
+}
+
+fn extract_response_usage(response: &Value) -> Option<PromptTestUsage> {
+    let u = response.get("usage").filter(|v| v.is_object())?;
+    let input_tokens = u["input_tokens"].as_u64().unwrap_or(0);
+    let output_tokens = u["output_tokens"].as_u64().unwrap_or(0);
+    let cached_tokens = u
+        .pointer("/input_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning_tokens = u
+        .pointer("/output_tokens_details/reasoning_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if input_tokens == 0 && output_tokens == 0 && cached_tokens == 0 && reasoning_tokens == 0 {
+        return None;
+    }
+    Some(PromptTestUsage {
+        input_tokens,
+        output_tokens,
+        cached_tokens,
+        reasoning_tokens,
+    })
+}
+
+fn extract_fault_raw_error(err: &PluginFault) -> (Option<u16>, Option<String>) {
+    let mut status = err.response.as_ref().map(|r| r.status);
+    let mut raw = err
+        .response
+        .as_ref()
+        .and_then(|r| std::str::from_utf8(&r.body).ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(details) = &err.details {
+        if status.is_none() {
+            status = details
+                .pointer("/provider/status")
+                .or_else(|| details.pointer("/provider/upstream_status_code"))
+                .or_else(|| details.get("status"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok());
+        }
+        if raw.is_none() {
+            raw = details
+                .pointer("/provider/raw_upstream_error")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| (!v.is_null()).then(|| v.to_string()))
+                })
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some(serde_json::to_string_pretty(details).unwrap_or_default()))
+                .filter(|s| !s.trim().is_empty());
+        }
+    }
+    if status.is_none() {
+        status = message_codes(&err.message).into_iter().next();
+    }
+    (status, raw)
+}
+
+/// 面向指定账户即时发送自定义提示词并当场返回正文、思考过程与原始报错；
+/// 不入检测队列、不写健康时间线、不触发移组或改名。
+pub async fn prompt_test_one(host: &HostClient, params: &PromptTestParams<'_>) -> PromptTestResult {
+    let started = tokio::time::Instant::now();
+    let mut body = json!({
+        "model": params.model,
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": params.prompt}]}],
+        "stream": true,
+        "store": false,
+        "max_output_tokens": params.max_output_tokens,
+    });
+    if !params.system_prompt.trim().is_empty() {
+        body["instructions"] = json!(params.system_prompt.trim());
+    }
+    if !params.reasoning_effort.trim().is_empty() {
+        body["reasoning"] = json!({"effort": params.reasoning_effort.trim()});
+    }
+    let req_params = serde_json::to_value(model_execute_request(
+        params.account_id,
+        params.key_id,
+        params.model,
+    ))
+    .unwrap();
+    let req_body = serde_json::to_vec(&body).unwrap();
+    let mut response = StreamResponse::default();
+    let mut request_id: Option<String> = None;
+    let mut open_stream: Option<String> = None;
+
+    let run = async {
+        let mut use_stream = false;
+        match host
+            .call("host.model.execute", req_params.clone(), req_body.clone())
+            .await
+            .map_err(|e| e.into_plugin_fault())
+        {
+            Ok(r) => {
+                let result: ModelExecuteResult = serde_json::from_value(r.result)
+                    .map_err(|_| fault("宿主模型执行结果格式无效"))?;
+                request_id = Some(result.request_id);
+                let batch = if r.payload.is_empty() && result.events == 0 {
+                    ModelEventBatch::default()
+                } else {
+                    ModelEventBatch::decode(&r.payload).map_err(|_| fault("流事件格式无效"))?
+                };
+                if batch.events.len() != result.events as usize {
+                    return Err(fault("流事件数量不一致"));
+                }
+                for e in batch.events {
+                    if let Some(w) = e.wire {
+                        if w.protocol != "openai" {
+                            return Err(fault("模型协议无效"));
+                        }
+                        if response.terminal.is_none() {
+                            response.wire(w.payload)?;
+                        }
+                    }
+                }
+            }
+            Err(err)
+                if err.code == ErrorCode::Capacity
+                    && err.message.contains("requires streaming") =>
+            {
+                use_stream = true;
+            }
+            Err(err) => return Err(err),
+        }
+        if use_stream {
+            let r = host
+                .call("host.model.execute_stream", req_params, req_body)
+                .await
+                .map_err(|e| e.into_plugin_fault())?;
+            let result: ModelStreamResult =
+                serde_json::from_value(r.result).map_err(|_| fault("宿主模型流格式无效"))?;
+            request_id = Some(result.request_id);
+            open_stream = Some(result.stream.clone());
+            loop {
+                let r = host
+                    .call(
+                        "host.model.stream_read",
+                        json!({"stream": result.stream, "maximum_bytes": 262144}),
+                        vec![],
+                    )
+                    .await
+                    .map_err(|e| e.into_plugin_fault())?;
+                let state: ModelStreamReadResult =
+                    serde_json::from_value(r.result).map_err(|_| fault("流状态格式无效"))?;
+                let batch = if r.payload.is_empty() && state.events == 0 {
+                    ModelEventBatch::default()
+                } else {
+                    ModelEventBatch::decode(&r.payload).map_err(|_| fault("流事件格式无效"))?
+                };
+                if batch.events.len() != state.events as usize {
+                    return Err(fault("流事件数量不一致"));
+                }
+                for e in batch.events {
+                    if let Some(w) = e.wire {
+                        if w.protocol != "openai" {
+                            return Err(fault("模型协议无效"));
+                        }
+                        if response.terminal.is_none() {
+                            response.wire(w.payload)?;
+                        }
+                    }
+                }
+                if state.end {
+                    open_stream = None;
+                    break;
+                }
+            }
+        }
+        Ok::<(), PluginFault>(())
+    };
+
+    let outcome = tokio::time::timeout(params.timeout, run).await;
+    if let Some(s) = open_stream {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            host.call("host.model.stream_close", json!({"stream": s}), vec![]),
+        )
+        .await;
+    }
+
+    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let text = response.raw_text();
+    let reasoning = response.raw_reasoning();
+    let upstream_model = response.upstream_model.clone();
+    let usage = response.usage.clone();
+
+    match outcome {
+        Ok(Ok(())) => {
+            let partial = response.terminal != Some("completed");
+            let error = if response.terminal == Some("output_limit") {
+                Some("输出达到最大 Token 上限（max_output_tokens），内容已截断".into())
+            } else if response.terminal.is_none() && text.is_empty() {
+                Some("上游流已结束但未返回任何文本内容".into())
+            } else {
+                None
+            };
+            PromptTestResult {
+                account_id: params.account_id.to_owned(),
+                ok: response.terminal == Some("completed")
+                    || response.terminal == Some("output_limit")
+                    || !text.is_empty(),
+                status: Some(200),
+                elapsed_ms,
+                request_id,
+                upstream_model,
+                text,
+                reasoning,
+                partial,
+                usage,
+                error,
+                raw_error: response.raw_error,
+            }
+        }
+        Ok(Err(err)) => {
+            let (status, fault_raw) = extract_fault_raw_error(&err);
+            PromptTestResult {
+                account_id: params.account_id.to_owned(),
+                ok: false,
+                status,
+                elapsed_ms,
+                request_id,
+                upstream_model,
+                text,
+                reasoning,
+                partial: !response.raw_text().is_empty(),
+                usage,
+                error: Some(err.message),
+                raw_error: response.raw_error.or(fault_raw),
+            }
+        }
+        Err(_) => PromptTestResult {
+            account_id: params.account_id.to_owned(),
+            ok: false,
+            status: Some(504),
+            elapsed_ms,
+            request_id,
+            upstream_model,
+            text,
+            reasoning,
+            partial: !response.raw_text().is_empty(),
+            usage,
+            error: Some(format!(
+                "请求超时（{}s），已返回超时前收到的内容",
+                params.timeout.as_secs()
+            )),
+            raw_error: response.raw_error,
+        },
+    }
 }
 
 impl StreamResponse {
@@ -3054,21 +3349,39 @@ impl StreamResponse {
         match value["type"].as_str().unwrap_or("") {
             "response.created" => {
                 self.top_p = value.pointer("/response/top_p").and_then(Value::as_f64);
+                if let Some(m) = value.pointer("/response/model").and_then(Value::as_str)
+                    && !m.trim().is_empty()
+                {
+                    self.upstream_model = Some(m.trim().to_owned());
+                }
             }
             "response.output_text.delta" => {
                 self.delta.push_str(value["delta"].as_str().unwrap_or(""));
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
-                self.reasoning_delta_bytes += value["delta"].as_str().unwrap_or("").len();
+                let d = value["delta"].as_str().unwrap_or("");
+                self.reasoning_delta_bytes += d.len();
+                if self.reasoning_delta.len() < 64 * 1024 {
+                    self.reasoning_delta.push_str(d);
+                }
             }
             "response.completed" | "response.incomplete" => {
                 self.snapshot(&value["response"]);
+                if let Some(m) = value.pointer("/response/model").and_then(Value::as_str)
+                    && !m.trim().is_empty()
+                {
+                    self.upstream_model = Some(m.trim().to_owned());
+                }
+                if let Some(u) = extract_response_usage(&value["response"]) {
+                    self.usage = Some(u);
+                }
                 if value["type"] == "response.completed" {
                     if value["response"]["status"]
                         .as_str()
                         .is_some_and(|s| s != "completed")
                         || !value["response"]["error"].is_null()
                     {
+                        self.raw_error = serde_json::to_string_pretty(&value["response"]).ok();
                         return Err(fault("模型未完整结束 upstream_error"));
                     }
                     self.top_p = value
@@ -3079,10 +3392,12 @@ impl StreamResponse {
                 } else if value["response"]["incomplete_details"]["reason"] == "max_output_tokens" {
                     self.terminal = Some("output_limit");
                 } else {
+                    self.raw_error = serde_json::to_string_pretty(&value["response"]).ok();
                     return Err(fault("模型未完整结束 upstream_error"));
                 }
             }
             "response.failed" | "error" => {
+                self.raw_error = serde_json::to_string_pretty(&value).ok();
                 let error = value
                     .get("error")
                     .filter(|e| e.is_object())
@@ -3119,16 +3434,20 @@ impl StreamResponse {
     fn snapshot(&mut self, response: &Value) {
         let mut output = Vec::new();
         let mut reasoning = 0;
+        let mut reasoning_parts = Vec::new();
         if let Some(items) = response["output"].as_array() {
             for item in items {
                 if item["type"] == "reasoning" {
                     for key in ["content", "summary"] {
                         if let Some(parts) = item[key].as_array() {
-                            reasoning += parts
-                                .iter()
-                                .filter_map(|p| p["text"].as_str())
-                                .map(str::len)
-                                .sum::<usize>();
+                            for p in parts {
+                                if let Some(t) = p["text"].as_str() {
+                                    reasoning += t.len();
+                                    if !t.trim().is_empty() {
+                                        reasoning_parts.push(t);
+                                    }
+                                }
+                            }
                         }
                     }
                 } else if let Some(parts) = item["content"].as_array() {
@@ -3144,7 +3463,23 @@ impl StreamResponse {
         if !output.is_empty() {
             self.output = Some(output.join("\n"));
         }
+        if !reasoning_parts.is_empty() {
+            self.reasoning_output = Some(reasoning_parts.join("\n"));
+        }
         self.reasoning_snapshot_bytes = reasoning;
+    }
+
+    fn raw_text(&self) -> String {
+        self.output.as_ref().unwrap_or(&self.delta).clone()
+    }
+
+    fn raw_reasoning(&self) -> Option<String> {
+        let s = self
+            .reasoning_output
+            .as_deref()
+            .unwrap_or(self.reasoning_delta.as_str())
+            .trim();
+        (!s.is_empty()).then(|| s.to_owned())
     }
 
     fn output_bytes(&self) -> usize {
@@ -3172,6 +3507,57 @@ impl StreamResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_response_preserves_raw_text_reasoning_usage_and_model_for_prompt_test() {
+        let mut sr = StreamResponse::default();
+        sr.event(json!({
+            "type": "response.created",
+            "response": { "model": "gpt-6.3-astra" }
+        }))
+        .unwrap();
+        sr.event(json!({
+            "type": "response.reasoning_summary_text.delta",
+            "delta": "先想一下"
+        }))
+        .unwrap();
+        sr.event(json!({
+            "type": "response.output_text.delta",
+            "delta": "答案是 42"
+        }))
+        .unwrap();
+        sr.event(json!({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "model": "gpt-6.3-astra",
+                "incomplete_details": { "reason": "max_output_tokens" },
+                "output": [
+                    { "type": "reasoning", "summary": [{ "text": "先想一下" }] },
+                    { "type": "message", "content": [{ "type": "output_text", "text": "答案是 42" }] }
+                ],
+                "usage": {
+                    "input_tokens": 12,
+                    "output_tokens": 34,
+                    "input_tokens_details": { "cached_tokens": 5 },
+                    "output_tokens_details": { "reasoning_tokens": 9 }
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(sr.raw_text(), "答案是 42");
+        assert_eq!(sr.raw_reasoning().as_deref(), Some("先想一下"));
+        assert_eq!(sr.upstream_model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(
+            sr.usage,
+            Some(PromptTestUsage {
+                input_tokens: 12,
+                output_tokens: 34,
+                cached_tokens: 5,
+                reasoning_tokens: 9,
+            })
+        );
+    }
 
     #[test]
     fn status_is_read_from_upstream_failure_message() {

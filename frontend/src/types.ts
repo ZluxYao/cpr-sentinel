@@ -744,5 +744,30 @@ export interface UpstreamErrorPage {
   hiddenProbeCount?: number
   totalApproximate?: boolean
 }
+export interface PromptTestUsage {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  reasoningTokens: number
+}
+export interface PromptTestResult {
+  accountId: string
+  ok: boolean
+  status?: number | null
+  elapsedMs: number
+  requestId?: string | null
+  upstreamModel?: string | null
+  text: string
+  reasoning?: string | null
+  partial: boolean
+  usage?: PromptTestUsage | null
+  error?: string | null
+  rawError?: string | null
+}
+export interface PromptTestResponse {
+  model: string
+  reasoningEffort: string
+  results: PromptTestResult[]
+}
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }

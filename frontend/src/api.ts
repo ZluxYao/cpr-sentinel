@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, FastModeConfig, FastModeTier, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, RequestLogDetail, RequestLogPage, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, UpstreamErrorPage, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
+import type { AccountTimelineDetail, FastModeConfig, FastModeTier, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, PromptTestResponse, RequestLogDetail, RequestLogPage, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, UpstreamErrorPage, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -160,6 +160,14 @@ export const api = {
       accountIds,
       ...(reason?.trim() ? { reason: reason.trim() } : {}),
     }),
+  promptTest: (payload: {
+    accountIds: string[]
+    prompt: string
+    systemPrompt?: string
+    model?: string
+    reasoningEffort?: string
+    maxOutputTokens?: number
+  }) => request<PromptTestResponse>('POST', 'api/accounts/prompt-test', payload),
   moveAccounts: (accountIds: string[], group: 'normal' | 'degraded' | 'original', targetGroupIds: string[]) => request<{ movedIds: string[] }>('POST', `api/move-${group}`, { accountIds, targetGroupIds }),
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   applyWeights: (payload?: { accountIds?: string[]; weights?: WeightConfig; saveRule?: boolean }) =>

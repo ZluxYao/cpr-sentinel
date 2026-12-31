@@ -87,6 +87,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/accounts/update"),
         ("POST", "api/accounts/enabled"),
         ("POST", "api/accounts/delete"),
+        ("POST", "api/accounts/prompt-test"),
         ("GET", "api/models"),
         ("GET", "api/jobs"),
         ("GET", "api/progress"),
@@ -823,6 +824,133 @@ async fn handle(
             "enabled": enabled,
             "updatedIds": account_ids,
             "cancelledJobs": cancelled_jobs,
+        }));
+    }
+    if route == ("POST", "api/accounts/prompt-test") {
+        let body: Value = serde_json::from_slice(&call.payload)
+            .map_err(|_| host::fault("请求正文必须是有效的 JSON"))?;
+        let mut account_ids: Vec<String> = body["accountIds"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        account_ids.retain(|id| seen.insert(id.clone()));
+        if account_ids.is_empty() {
+            return Err(host::fault("请至少选择一个测试账户"));
+        }
+        if account_ids.len() > 10 {
+            return Err(host::fault("即时提示词直测单次最多同时测试 10 个账户"));
+        }
+        let prompt = body["prompt"].as_str().unwrap_or("").trim().to_owned();
+        if prompt.is_empty() {
+            return Err(host::fault("请输入要发送的提示词"));
+        }
+        if prompt.chars().count() > 16_000 {
+            return Err(host::fault("提示词长度不能超过 16,000 字符"));
+        }
+        let system_prompt = body["systemPrompt"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if system_prompt.chars().count() > 8_000 {
+            return Err(host::fault("System 提示词长度不能超过 8,000 字符"));
+        }
+        let (key_id, default_model, default_reasoning, cfg_timeout_secs) = {
+            let mut m = runtime.state.lock().await;
+            m.load(h).await?;
+            let cfg = &m.control.config;
+            (
+                cfg.key_id.trim().to_owned(),
+                cfg.effective_probe_model().to_owned(),
+                cfg.reasoning_effort.trim().to_owned(),
+                cfg.timeout_seconds,
+            )
+        };
+        if key_id.is_empty() {
+            return Err(host::fault(
+                "尚未选择检测计量 Key，请先在「参数配置」中选择计量 Key 后再试",
+            ));
+        }
+        let model = body["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or(default_model);
+        let reasoning_effort = match body.get("reasoningEffort") {
+            Some(Value::String(s)) => s.trim().to_owned(),
+            Some(Value::Null) => String::new(),
+            _ => default_reasoning,
+        };
+        let max_output_tokens = body["maxOutputTokens"]
+            .as_u64()
+            .map(|n| n.clamp(16, 16_384) as u32)
+            .unwrap_or(1024);
+        let base_secs = if cfg_timeout_secs == 0 {
+            60
+        } else {
+            cfg_timeout_secs.clamp(10, 90)
+        };
+        let mut timeout = Duration::from_secs(base_secs);
+        if let Some(budget) = h.remaining_budget() {
+            let safe = budget.saturating_sub(Duration::from_secs(3));
+            if safe >= Duration::from_secs(5) {
+                timeout = timeout.min(safe);
+            }
+        }
+
+        let mut indexed: Vec<(usize, host::PromptTestResult)> =
+            Vec::with_capacity(account_ids.len());
+        let mut offset = 0usize;
+        for chunk in account_ids.chunks(5) {
+            let mut set = tokio::task::JoinSet::new();
+            for (local_idx, aid) in chunk.iter().enumerate() {
+                let idx = offset + local_idx;
+                let h_clone = h.clone();
+                let aid_owned = aid.clone();
+                let key_owned = key_id.clone();
+                let model_owned = model.clone();
+                let prompt_owned = prompt.clone();
+                let sys_owned = system_prompt.clone();
+                let effort_owned = reasoning_effort.clone();
+                set.spawn(async move {
+                    let res = host::prompt_test_one(
+                        &h_clone,
+                        &host::PromptTestParams {
+                            account_id: &aid_owned,
+                            key_id: &key_owned,
+                            model: &model_owned,
+                            prompt: &prompt_owned,
+                            system_prompt: &sys_owned,
+                            reasoning_effort: &effort_owned,
+                            max_output_tokens,
+                            timeout,
+                        },
+                    )
+                    .await;
+                    (idx, res)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok(pair) = joined {
+                    indexed.push(pair);
+                }
+            }
+            offset += chunk.len();
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let results: Vec<host::PromptTestResult> = indexed.into_iter().map(|(_, r)| r).collect();
+        return Ok(json!({
+            "model": model,
+            "reasoningEffort": reasoning_effort,
+            "results": results,
         }));
     }
     if route == ("POST", "api/accounts/delete") {
@@ -2464,6 +2592,7 @@ mod tests {
             ("POST", "api/accounts/update"),
             ("POST", "api/accounts/enabled"),
             ("POST", "api/accounts/delete"),
+            ("POST", "api/accounts/prompt-test"),
             ("POST", "api/weights/apply"),
             ("POST", "api/fast-mode/account"),
             ("GET", "api/siwc/status"),

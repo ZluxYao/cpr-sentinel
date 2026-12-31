@@ -1,5 +1,23 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.45`：「开始账户检测」新增「自定义提示词直测」（当场同步返回完整回复与报错）
+
+- **需求**：用户截图「开始账户检测」弹窗，希望在此直接输入自己的自定义提示词发给选定账号并当场看到返回结果。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：
+    - 新增管理路由 `POST api/accounts/prompt-test`（总路由 56/64）与无副作用直调函数 `host::prompt_test_one`：支持单次 1–10 个账号并行发测（5 路分批）、自定义 User Prompt（上限 16,000 字）、可选 System Prompt（`instructions`）、自定义请求模型、推理深度（`reasoning.effort`）与最大输出 Token（16–16,384）；优先走 `host.model.execute` 缓冲执行并在超限时自动回退流式，结合 `host.remaining_budget()` 预留安全边际防超时；
+    - 扩展 `StreamResponse` 捕获未裁切原始回复正文 `raw_text()`、思考过程 `raw_reasoning()`、实际返回 `upstream_model`、`usage`（入/出/缓存/思考 Token）及流内/HTTP 原始报错 `raw_error`；全程不建 `Job`、不写 `HealthStore`、不触发移组改名；
+    - 新增单元测试 `stream_response_preserves_raw_text_reasoning_usage_and_model_for_prompt_test` 并更新路由注册单测；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：
+    - 「开始账户检测」弹窗顶部新增「常规检测 / 自定义提示词直测」双模式切换（切至直测自动平滑加宽至 `44rem`），批量选择栏新增「提示词直测」快捷入口（即使常规检测点了「不再弹出」也能直达）；
+    - 直测表单支持模型输入 + 懒加载 `datalist` 自动补全、推理深度选择、最大输出 Token、`Ctrl/Cmd + Enter` 快捷发送、可选折叠 System 提示词及 `localStorage` 草稿自动记忆；
+    - 弹窗内当场展示每个账号的状态胶囊（`HTTP 200 / 已截断 / 失败 HTTP xxx`）、耗时、实际返回模型、Token 用量、可折叠思考过程、完整回答正文（带一键复制）及失败时的上游原始报错，支持修改提示词后直接「再次测试」；
+  - 版本与文档：补丁版本号递增至 `0.1.45`（[plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json)、[Cargo.toml](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.toml)、[Cargo.lock](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.lock)、[package.json](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/package.json)），新增 [v0.1.45.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.45.md)，更新 [TASKS.md](file:///Users/zlux/subPlugin/cpr-sentinel/TASKS.md)。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，664ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（87 项单测 + 1 项宿主兼容测试，88/88 全部通过）。
+- **未验证项**：未在独立浏览器实机渲染 CPR 沙箱界面，待推送触发 GitHub Actions 发版后在真实 CPR 宿主机实测自定义提示词当场返回效果。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.44`：放开 CPR 宿主版本上限至 `>=3.70.0-rc.4`，支持 CPR 升级后无感自动重启
 
 - **问题 / 根因**：
