@@ -10,7 +10,7 @@
   - `displayName`: `CPR 哨兵`
   - `main`: `bin/cpr-sentinel`
   - 兼容导入原版 `modeltrace-health-config`（`personal.modeltrace-health`）配置备份 JSON
-- **宿主兼容**：Codex Proxy RS（CPR）`>=3.70.0-rc.4, <=3.70.0`（RPC v9，`middleware v7`）
+- **宿主兼容**：Codex Proxy RS（CPR）`>=3.70.0-rc.4`（RPC v9，`middleware v7`）
 
 ## 目录结构
 

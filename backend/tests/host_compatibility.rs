@@ -10,7 +10,16 @@ fn host_manifest_requires_cpr_370_rpc_v9() {
     assert_eq!(middleware.version, 7);
     assert_eq!(middleware.stages, [Stage::Attempt]);
     let requirement = manifest.engines.codex_proxy_rs;
-    for supported in ["3.70.0-rc.4", "3.70.0+build.1", "3.70.0"] {
+    assert!(!requirement.comparators.is_empty());
+    for supported in [
+        "3.70.0-rc.4",
+        "3.70.0+build.1",
+        "3.70.0",
+        "3.70.1",
+        "3.71.0",
+        "3.99.0",
+        "4.0.0",
+    ] {
         assert!(
             requirement.matches(&Version::parse(supported).unwrap()),
             "{supported}"
@@ -28,7 +37,6 @@ fn host_manifest_requires_cpr_370_rpc_v9() {
         "3.70.0-rc.1",
         "3.70.0-rc.2",
         "3.70.0-rc.3",
-        "3.70.1",
     ] {
         assert!(
             !requirement.matches(&Version::parse(unsupported).unwrap()),

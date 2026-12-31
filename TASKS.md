@@ -81,7 +81,8 @@
 - [x] `v0.1.41`：新增「按套餐 / 单号自动 Fast / Ultrafast 加速」（`config.fastMode` + `FastModeController` `attempt` 中间件 + `POST api/fast-mode/account`）：用户照常只走「正常」分组无需改 Key 授权，选中 Team（或自定义套餐/单号）时无序损改写 OpenAI 顶层 `service_tier`（`priority` / `ultrafast` / `default`），主工具栏新增「Fast 加速」弹窗、账户行展示生效胶囊、「账户设置」与「参数配置」支持单号覆盖与一键「仅 Team 开 Fast / Ultrafast」
 - [x] `v0.1.42`：修复「请求日志」开启「排除测试 Key」后先分页再在前端过滤导致每页只剩几条且总数虚高的问题——下沉至后端并行分批补齐整页真实记录（同时覆盖「上下游全链路」与「仅看上游异常」），≤ 1,200 条窗口返回精确真实总数与排除数，超量窗口标注「约 N 条」并支持页码越界自动钳制
 - [x] `v0.1.43`：「请求日志」诊断详情弹窗补全上下游状态流（`下游 HTTP → 上游 HTTP / WS`）、独立「返回给下游的信息」卡片（含 `HTTP 状态码 / errorKind / errorCode / message`、SSE 先发 200 流内报错提示与 CPR 不落库下游原始正文说明）、完整 `upstreamError`（含 `param / lastEventType / closeReason`），后端 `GET api/logs/detail` 自动并联拉取 `/api/admin/operations/errors` 展示完整上游原始报错正文与本地原因链，并新增可折叠详情原始 JSON 抽屉与一键复制
+- [x] `v0.1.44`：移除 `plugin.json` 中 `engines.codex-proxy-rs` 的 `<=3.70.0` 上限并改为 `>=3.70.0-rc.4`（同步更新 `host_compatibility.rs` 与 `PROJECT.md`），升级 CPR `3.71.0` 及后续正式版后重启可直接自动启动，无需每次手动确认风险
 
 ## 待办
 
-- [ ] 推送 `v0.1.43` 触发 GitHub Actions 发版，在真实 CPR 宿主机验证详情弹窗上游原始报错正文与下游返回信息展示
+- [ ] 在真实 CPR `3.71.0+` 宿主机升级 `v0.1.44` 并确认重启自动启动与 `v0.1.43` 详情弹窗原始报错展示

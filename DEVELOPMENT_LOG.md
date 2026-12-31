@@ -1,5 +1,17 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.44`：放开 CPR 宿主版本上限至 `>=3.70.0-rc.4`，支持 CPR 升级后无感自动重启
+
+- **问题 / 根因**：
+  - 用户将 CPR 升级至 `3.71.0` 时，因 [plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json) 声明了 `>=3.70.0-rc.4, <=3.70.0`，CPR 重启后拒绝自动启动插件并要求手动确认风险。
+  - 核查 CPR 宿主校验源码（[manifest.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-plugin/sdk/src/manifest.rs#L426-L428) 与 [plugins/mod.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-admin/src/model/plugins/mod.rs#L68-L107)）：CPR 仅禁止裸通配符 `*`（`comparators.is_empty()`），允许单下界 `>=3.70.0-rc.4`，且运行时仍严格校验 `manifest v2` / `RPC v9` / 能力版本。
+- **改动**：
+  - [plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json)：`engines.codex-proxy-rs` 改为 `>=3.70.0-rc.4`，版本递增至 `0.1.44`（同步更新 [Cargo.toml](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.toml)、[Cargo.lock](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.lock)、[package.json](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/package.json)）；
+  - [host_compatibility.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/tests/host_compatibility.rs)：补充 `!requirement.comparators.is_empty()` 断言并将 `3.70.1 / 3.71.0 / 3.99.0 / 4.0.0` 纳入支持版本测试；
+  - 新增 [v0.1.44.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.44.md)，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/cpr-sentinel/PROJECT.md) 与 [TASKS.md](file:///Users/zlux/subPlugin/cpr-sentinel/TASKS.md)。
+- **验证**：`cargo fmt --check` 与 `cargo test --locked --offline --test host_compatibility`（1/1）通过。
+- **未验证项**：待 GitHub Actions 发包后在真实 CPR `3.71.0` 宿主机升级并验证重启自动启动。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.43`：「请求日志」诊断详情补全上游原始报错正文、上下游状态码与下游返回信息
 
 - **需求 / 核查**：
