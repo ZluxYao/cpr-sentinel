@@ -83,7 +83,8 @@
 - [x] `v0.1.43`：「请求日志」诊断详情弹窗补全上下游状态流（`下游 HTTP → 上游 HTTP / WS`）、独立「返回给下游的信息」卡片（含 `HTTP 状态码 / errorKind / errorCode / message`、SSE 先发 200 流内报错提示与 CPR 不落库下游原始正文说明）、完整 `upstreamError`（含 `param / lastEventType / closeReason`），后端 `GET api/logs/detail` 自动并联拉取 `/api/admin/operations/errors` 展示完整上游原始报错正文与本地原因链，并新增可折叠详情原始 JSON 抽屉与一键复制
 - [x] `v0.1.44`：移除 `plugin.json` 中 `engines.codex-proxy-rs` 的 `<=3.70.0` 上限并改为 `>=3.70.0-rc.4`（同步更新 `host_compatibility.rs` 与 `PROJECT.md`），升级 CPR `3.71.0` 及后续正式版后重启可直接自动启动，无需每次手动确认风险
 - [x] `v0.1.45`：「开始账户检测」弹窗新增「自定义提示词直测」模式（批量选择栏同步提供直测入口，绕过「不再弹出」限制）；后端新增无锁直调路由 `POST api/accounts/prompt-test`（单次支持 1–10 账号并行发测，不入队列、不改健康状态、不触发降智移组），当场同步返回完整回复正文、思考过程、耗时、实际模型、Token 用量与上游原始报错
+- [x] `v0.1.46`：新增「跨上游加密推理（`encrypted_content`）兼容处理」三档 `attempt` 中间件开关（`关闭 / 仅跨上游或换号自动剥离（推荐）/ 始终剥离 reasoning 加密块`）：本 CPR 同账号正常续聊原字节零改动，仅在检测到外部上游或换号时自动移除 `input[]` 中未被引用的 `type: "reasoning"` 加密块，绝不改动用户/助手消息、工具调用及 `compaction` 压缩块
 
 ## 待办
 
-- [ ] 推送 `v0.1.45` 并在真实 CPR `3.71.0+` 宿主机验证自定义提示词当场直测与返回展示
+- [ ] 推送 `v0.1.46` 并在真实 CPR 宿主机开启「仅跨上游 / 换号自动剥离」验证跨上游对话不再触发 `400 invalid_encrypted_content`

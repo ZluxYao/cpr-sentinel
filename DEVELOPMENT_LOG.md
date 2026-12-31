@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.46`：新增「跨上游加密推理（`encrypted_content`）兼容处理」三档 `attempt` 中间件开关
+
+- **问题 / 需求**：
+  - 用户反馈多轮对话跨上游切换至本 CPR 时触发 OpenAI `HTTP 400 invalid_encrypted_content`，希望在**不误剥正常对话内容**的前提下自动剥离无法解密的加密推理块。
+  - 核查 CPR 源码（[request.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/providers/openai/src/compat/request.rs#L84-L122)）：CPR 仅在同实例感知 `account_switched == true` 时移除 `reasoning.encrypted_content`，对外部上游带入的密文不感知。
+- **改动**：
+  - 后端 [domain.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/domain.rs)：新增 `EncryptedReasoningMode`（`off / cross_upstream / always`，默认 `off`）及 `Config.strip_encrypted_reasoning`；
+  - 后端 [reasoning_guard.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/reasoning_guard.rs)（新增）、[manager.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/manager.rs)、[main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：
+    - 实现 `ReasoningGuard` 挂载于 `attempt` 中间件链首位（位于 `fast_mode` 与 `passive` 之前，关闭时原子短路零开销，冷启动自动按需热读 `control/main`）；
+    - `cross_upstream` 模式追踪 `session_key → (last_account_id, ts)`（支持请求头 `x-session-id` / `session-id` / `conversation-id` 及正文 `prompt_cache_key` / `session_id` / `conversation_id`，2 小时 TTL + 8192 条上限自动清理）：本 CPR 同账号正常续聊直接原字节放行，仅在会话未曾由本 CPR 服务（外部上游带入）、切换账号或无会话标识时触发剥离；
+    - `strip_encrypted_reasoning_items` 严格仅移除 `type == "reasoning"`、含非空 `encrypted_content` 且未被 `item_reference` 引用的项，绝不触碰用户/助手消息、工具调用/输出及 `compaction` 压缩块，无移除项时返回 `None` 保留原字节；
+    - 新增 3 项单元测试验证精准剥离、无改动保原样与跨上游/同号/换号会话状态机；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts) & [Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue)：在「参数配置 → 降智处理」Fast 加速策略下方新增「跨上游加密推理（`encrypted_content`）兼容处理」三档选择下拉与清晰说明；
+  - 版本与文档：补丁版本号递增至 `0.1.46`（[plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json)、[Cargo.toml](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.toml)、[Cargo.lock](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.lock)、[package.json](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/package.json)），新增 [v0.1.46.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.46.md)，更新 [TASKS.md](file:///Users/zlux/subPlugin/cpr-sentinel/TASKS.md)。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，774ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（90 项单测 + 1 项宿主兼容测试，91/91 全部通过）。
+- **未验证项**：未在独立浏览器实机打开设置页，也尚未在真实 CPR 宿主机跨上游对话实测，待推送发版后由用户开启验证。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.45`：「开始账户检测」新增「自定义提示词直测」（当场同步返回完整回复与报错）
 
 - **需求**：用户截图「开始账户检测」弹窗，希望在此直接输入自己的自定义提示词发给选定账号并当场看到返回结果。

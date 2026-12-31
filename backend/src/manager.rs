@@ -120,6 +120,7 @@ pub struct Manager {
     pub control: Control,
     pub passive: Arc<crate::passive::Monitor>,
     pub fast_mode: Arc<crate::fast_mode::FastModeController>,
+    pub reasoning_guard: Arc<crate::reasoning_guard::ReasoningGuard>,
     pub health: crate::health::HealthStore,
     pub lifecycle: crate::lifecycle::LifecycleStore,
     pub usage_acc: Arc<crate::lifecycle::UsageAccumulator>,
@@ -145,6 +146,7 @@ impl Manager {
             control: Control::default(),
             passive: Arc::default(),
             fast_mode: Arc::default(),
+            reasoning_guard: Arc::default(),
             health: crate::health::HealthStore::default(),
             lifecycle: crate::lifecycle::LifecycleStore::default(),
             usage_acc: Arc::default(),
@@ -186,6 +188,8 @@ impl Manager {
             .configure(self.control.config.passive_settings());
         self.fast_mode
             .configure(self.control.config.fast_mode.clone());
+        self.reasoning_guard
+            .configure(self.control.config.strip_encrypted_reasoning);
         self.publish(changed_job);
         Ok(())
     }
@@ -338,6 +342,8 @@ impl Manager {
             .configure(self.control.config.passive_settings());
         self.fast_mode
             .configure(self.control.config.fast_mode.clone());
+        self.reasoning_guard
+            .configure(self.control.config.strip_encrypted_reasoning);
         // retentionDays 已废弃（1.15 起按账户保留最近 N 条），仅归一化旧字段。
         self.control.config.retention_days = HISTORY_RETENTION_DAYS;
         for id in self.control.job_ids.clone() {
@@ -638,6 +644,9 @@ impl Manager {
         state
             .fast_mode
             .configure(state.control.config.fast_mode.clone());
+        state
+            .reasoning_guard
+            .configure(state.control.config.strip_encrypted_reasoning);
         let reply = json!({"revision":state.control.config_revision,"config":state.control.config});
         let monitor = state.passive.clone();
         drop(state);

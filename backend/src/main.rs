@@ -13,6 +13,7 @@ mod naming;
 mod passive;
 mod probe;
 mod progress;
+mod reasoning_guard;
 mod wecom;
 use gateway_plugin_sdk::{
     CallBudgets, Manifest, PluginFault, Stage,
@@ -1903,6 +1904,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let passive = manager.passive.clone();
     let fast_mode = manager.fast_mode.clone();
     let fast_mode_mw = fast_mode.clone();
+    let reasoning_guard_mw = manager.reasoning_guard.clone();
     let completion = passive.clone();
     let usage_acc = manager.usage_acc.clone();
     let management_reload = manager.reload_flag();
@@ -1999,7 +2001,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             metrics_mw.observe_middleware(&call, host::now());
             let passive = passive.clone();
             let fast_mode = fast_mode_mw.clone();
+            let reasoning_guard = reasoning_guard_mw.clone();
             async move {
+                let call = reasoning_guard.apply(call).await;
                 let call = fast_mode.apply(call).await;
                 passive.inspect(call).await
             }

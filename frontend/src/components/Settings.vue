@@ -15,7 +15,7 @@ import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGr
 import { api, date, statusLabels } from '../api'
 import { copyText } from '../clipboard'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
-import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, FastModeTier, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
+import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, EncryptedReasoningMode, FastModeTier, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
 const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; siwcStatus?: SiwcStatus | null; pending?: string }>()
 const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; applyWeights: []; wecomState: [state: WeComState]; refreshSiwc: []; notice: [message: string]; error: [message: string] }>()
@@ -135,6 +135,7 @@ function normalizeFilters(config: Config) {
   config.fastMode.tiers.free ??= 'default'
   config.fastMode.tiers.unknown ??= 'default'
   config.fastMode.accounts ??= {}
+  config.stripEncryptedReasoning ??= 'off'
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
@@ -657,6 +658,11 @@ const fastModeSelectOptions: { value: FastModeTier; label: string }[] = [
   { value: 'fast', label: '强制 Fast (priority)' },
   { value: 'ultrafast', label: '强制 Ultrafast' },
   { value: 'disabled', label: '强制关闭 Fast' },
+]
+const encryptedReasoningOptions: { value: EncryptedReasoningMode; label: string }[] = [
+  { value: 'off', label: '关闭（原样透传）' },
+  { value: 'cross_upstream', label: '仅跨上游 / 换号自动剥离（推荐）' },
+  { value: 'always', label: '始终剥离 reasoning 加密块' },
 ]
 function applyFastModePreset(kind: 'team_fast' | 'team_ultrafast' | 'all_default') {
   if (!cfg.value.fastMode) return
@@ -1591,6 +1597,22 @@ function save() {
             <span class="help">当前有 <b>{{ fastAccountOverrideCount }}</b> 个账号设置了单号覆盖（优先级高于套餐规则）。</span>
             <ZButton size="small" :disabled="busy" @click="clearFastAccountOverrides">清空全部单号覆盖</ZButton>
           </div>
+        </div>
+      </div>
+
+      <div class="action-section span-all" role="group" :aria-labelledby="id('enc-reasoning')">
+        <h4 :id="id('enc-reasoning')"><ShieldAlert :size="16" />跨上游加密推理（<code>encrypted_content</code>）兼容处理</h4>
+        <div class="action-box">
+          <div class="action-row">
+            <div class="field" style="flex: 1 1 280px; max-width: 420px;">
+              <label class="field-label" :for="id('enc-reasoning-mode')">剥离策略</label>
+              <ZSelect :id="id('enc-reasoning-mode')" v-model="cfg.stripEncryptedReasoning" :options="encryptedReasoningOptions" aria-label="跨上游加密推理剥离策略" />
+            </div>
+          </div>
+          <p class="help">
+            当多轮对话上一轮来自外部中转 / 其他渠道，下一轮切到本 CPR 账号时，OpenAI 会因无法解密 <code>gAAA...</code> 思考密文而报 <code>HTTP 400 invalid_encrypted_content</code>。
+            开启「<b>仅跨上游 / 换号自动剥离</b>」后，本 CPR <b>同账号正常续聊原字节透传零影响</b>，仅在检测到外部上游或换号时自动移除 <code>input[]</code> 中未被引用的 <code>type: "reasoning"</code> 加密块，<b>绝不改动用户/助手消息、工具调用及 <code>compaction</code> 压缩块</b>。
+          </p>
         </div>
       </div>
     </section>

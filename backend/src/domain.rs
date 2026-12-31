@@ -188,6 +188,10 @@ pub struct Config {
     /// Attempt-stage Fast / Ultrafast acceleration rules (per-plan & per-account).
     #[serde(default)]
     pub fast_mode: FastModeConfig,
+    /// Attempt-stage stripping of un-decryptable `reasoning.encrypted_content`
+    /// when requests arrive from an external upstream or switch accounts.
+    #[serde(default)]
+    pub strip_encrypted_reasoning: EncryptedReasoningMode,
     /// Header 7-day remaining quota estimation & expiry warning configuration.
     #[serde(default)]
     pub quota_estimate: crate::health::QuotaEstimateConfig,
@@ -332,6 +336,16 @@ impl WeightConfig {
         }
         self.default_weight
     }
+}
+
+/// Attempt-stage stripping mode for un-decryptable `reasoning.encrypted_content`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptedReasoningMode {
+    #[default]
+    Off,
+    CrossUpstream,
+    Always,
 }
 
 /// Attempt-stage Fast / Ultrafast mode applied to OpenAI `service_tier`.
@@ -725,6 +739,7 @@ impl Default for Config {
             naming: crate::naming::NamingConfig::default(),
             weights: WeightConfig::default(),
             fast_mode: FastModeConfig::default(),
+            strip_encrypted_reasoning: EncryptedReasoningMode::default(),
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
             wecom: crate::wecom::WeComConfig::default(),
             region_presets: default_region_presets(),
