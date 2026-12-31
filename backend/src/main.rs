@@ -436,7 +436,39 @@ async fn handle(
     }
     if route == ("GET", "api/logs/detail") {
         let id = query(&call.request, "id");
-        return host::usage_record_detail(h, &id).await;
+        let mut detail = host::usage_record_detail(h, &id).await?;
+        let req_id = detail["requestId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.trim())
+            .to_owned();
+        let outcome = detail["logicalOutcome"].as_str().unwrap_or("");
+        let attempt_count = detail["attemptCount"].as_u64().unwrap_or(0);
+        let has_err =
+            outcome != "succeeded" || attempt_count > 1 || detail["upstreamError"].is_object();
+        let ops_items = if has_err && !req_id.is_empty() {
+            host::ops_errors(
+                h,
+                &host::OpsErrorsQueryParams {
+                    page: 1,
+                    page_size: 50,
+                    range: "30d",
+                    request_id: &req_id,
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("items").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(obj) = detail.as_object_mut() {
+            obj.insert("opsErrors".into(), Value::Array(ops_items));
+        }
+        return Ok(detail);
     }
     if route == ("GET", "api/logs/upstream-errors") {
         let page = query(&call.request, "page").parse::<u32>().unwrap_or(1);

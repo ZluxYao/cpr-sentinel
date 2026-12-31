@@ -690,6 +690,8 @@ export interface RequestLogDetail {
   } | null
   attempts?: RequestLogAttempt[]
   attemptsComplete?: boolean
+  opsErrors?: UpstreamErrorItem[]
+  metadata?: Record<string, unknown> | null
 }
 export interface UpstreamErrorItem {
   id: string

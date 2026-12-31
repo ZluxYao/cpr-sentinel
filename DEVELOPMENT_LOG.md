@@ -1,5 +1,29 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.43`：「请求日志」诊断详情补全上游原始报错正文、上下游状态码与下游返回信息
+
+- **需求 / 核查**：
+  - 用户在「上下游全链路诊断详情」弹窗截图反馈希望更清晰地看到**上游原始报错与状态码**，以及**返回给下游的原始信息**。
+  - 核查 CPR 3.70 宿主源码（[wire.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-api/src/admin/observability/wire.rs)、[presenter.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-api/src/admin/observability/presenter.rs#L697) 与 [export/mod.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-api/src/admin/observability/export/mod.rs#L144)）：
+    - CPR `/api/admin/usage/records/detail` 仅返回摘要字段（`clientStatusCode`、`upstreamStatusCode`、`websocketCloseCode`、`errorKind`、`errorCode`、`message`、`upstreamError`），不包含完整上游原始报错响应正文；
+    - 完整受控错误正文（上游原始错误 JSON 与本地原因链 `errorDetails`）存储在 CPR `/api/admin/operations/errors?requestId=...`；
+    - **宿主真实限制**：CPR 不落库返回给下游客户端的完整响应正文 JSON（尤其 SSE 场景已先下发 `HTTP 200` 响应头，错误经流内事件下发），数据库仅留存 `clientStatusCode`、`errorKind`、`errorCode`、`message` 及尝试级 `downstreamCommitted`。
+- **改动**：
+  - 后端 [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs#L437-L473)：
+    - 增强 `GET api/logs/detail`：当记录为异常结局、多轮尝试（`attemptCount > 1`）或存在 `upstreamError` 时，自动按 `requestId` 并联调用 `host::ops_errors`（30 天范围、最多 50 条）并将结果挂载至响应的 `opsErrors` 字段（查询失败或无数据时降级为 `[]`，不影响主详情加载）。
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts#L632-L696) & [LogsView.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/LogsView.vue)：
+    - 顶部状态条新增 `下游 HTTP <clientStatusCode> → 上游 HTTP <upstreamStatusCode>`（含 `WS <websocketCloseCode>`）直观状态流；
+    - 左侧「下游部分」新增独立「返回给下游的信息」卡片，集中展示 `HTTP 状态码`、`errorKind`、`errorCode`、`message` 与一键复制；当 `HTTP 200` 且请求失败/未完成时明确标注 SSE 流头已先返回 200、错误经流内事件下发，并如实注明 CPR 不落库完整下游响应正文 JSON；
+    - 右侧「上游部分」完整展开 `upstreamStatusCode`、`websocketCloseCode` 及 `upstreamError` 全部字段（`code`、`errorType`、`message`、`param`、`lastEventType`、`closeReason`）并支持一键复制；
+    - 新增「上游原始报错正文与本地原因链」专区，将 `opsErrors[].errorDetails` 自动美化格式化为可滚动代码块并支持逐条复制；多轮尝试时在「上游尝试轨迹」中按 `attemptIndex` 关联对应原始报错；
+    - 弹窗底部新增可折叠「查看详情原始 JSON」抽屉与一键复制按钮。
+  - 版本与文档：补丁版本号递增至 `0.1.43`（[plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json)、[Cargo.toml](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.toml)、[Cargo.lock](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.lock)、[package.json](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/package.json)），新增 [v0.1.43.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.43.md)，同步更新 [TASKS.md](file:///Users/zlux/subPlugin/cpr-sentinel/TASKS.md)。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，740ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（86 项单测 + 1 项宿主兼容测试，87/87 全部通过）。
+- **未验证项**：
+  - 未在独立浏览器实机打开 CPR 沙箱 iframe 渲染页面（该插件依赖 CPR `window.codexProxyPlugin` v2 宿主桥接），待推送触发 GitHub Actions 打包并在真实 CPR 宿主机验证实际弹窗视觉效果与真实 `opsErrors` 原始正文渲染。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.42`：修复「请求日志」排除测试 Key 先分页再隐藏导致每页仅剩几条与总数虚高
 
 - **问题 / 根因**：

@@ -347,6 +347,78 @@ const latencyWaterfall = computed(() => {
 function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
   return outcomeBadge(a.outcome, false)
 }
+
+function formatRawJson(val: unknown): string {
+  if (val == null) return ''
+  if (typeof val === 'string') {
+    const trimmed = val.trim()
+    if (!trimmed) return ''
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2)
+    } catch {
+      return trimmed
+    }
+  }
+  try {
+    return JSON.stringify(val, null, 2)
+  } catch {
+    return String(val)
+  }
+}
+
+const detailClientStatus = computed(() => detail.value?.clientStatusCode ?? detail.value?.statusCode ?? null)
+
+const detailIsSseStreamError = computed(() => {
+  const d = detail.value
+  if (!d) return false
+  return isErrorOutcome(d.logicalOutcome) && detailClientStatus.value === 200
+})
+
+const hasDownstreamErrorBox = computed(() => {
+  const d = detail.value
+  if (!d) return false
+  return Boolean(
+    isErrorOutcome(d.logicalOutcome)
+      || d.message
+      || d.errorCode
+      || d.errorKind,
+  )
+})
+
+const downstreamCopyText = computed(() => {
+  const d = detail.value
+  if (!d) return ''
+  return JSON.stringify({
+    clientStatusCode: detailClientStatus.value,
+    logicalOutcome: d.logicalOutcome,
+    errorOrigin: d.errorOrigin ?? null,
+    errorKind: d.errorKind ?? null,
+    errorCode: d.errorCode ?? null,
+    message: d.message ?? null,
+  }, null, 2)
+})
+
+const upstreamErrorCopyText = computed(() => {
+  const d = detail.value
+  if (!d) return ''
+  return JSON.stringify({
+    upstreamStatusCode: d.upstreamStatusCode ?? null,
+    websocketCloseCode: d.websocketCloseCode ?? null,
+    upstreamRequestId: d.upstreamRequestId ?? null,
+    upstreamError: d.upstreamError ?? null,
+  }, null, 2)
+})
+
+const detailOpsErrors = computed<UpstreamErrorItem[]>(() => {
+  const items = detail.value?.opsErrors ?? []
+  return [...items].sort((a, b) => (a.attemptIndex ?? 9999) - (b.attemptIndex ?? 9999))
+})
+
+function opsErrorsForAttempt(attemptIndex: number): UpstreamErrorItem[] {
+  return detailOpsErrors.value.filter(e => e.attemptIndex === attemptIndex)
+}
+
+const detailRawJson = computed(() => (detail.value ? formatRawJson(detail.value) : ''))
 </script>
 
 <template>
@@ -590,6 +662,12 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
           <div class="ld-banner-left">
             <span class="pill dot" :class="[outcomeBadge(detail.logicalOutcome, detail.recovered).tone, { pulse: outcomeBadge(detail.logicalOutcome, detail.recovered).pulse }]">{{ outcomeBadge(detail.logicalOutcome, detail.recovered).text }}</span>
             <span v-if="originBadge(detail.errorOrigin, detail.logicalOutcome)" class="pill" :class="originBadge(detail.errorOrigin, detail.logicalOutcome)!.tone">{{ originBadge(detail.errorOrigin, detail.logicalOutcome)!.text }}</span>
+            <span class="ld-status-flow tabular">
+              <span class="status-code" :class="statusCodeTone(detailClientStatus)">下游 {{ detailClientStatus ?? '—' }}</span>
+              <span class="ld-flow-arrow" aria-hidden="true">→</span>
+              <span class="status-code" :class="statusCodeTone(detail.upstreamStatusCode)">上游 {{ detail.upstreamStatusCode ?? '—' }}</span>
+              <span v-if="detail.websocketCloseCode != null" class="status-code tone-warning">WS {{ detail.websocketCloseCode }}</span>
+            </span>
             <span v-if="detail.attemptCount && detail.attemptCount > 1" class="pill tone-info">共 {{ detail.attemptCount }} 次上游尝试</span>
             <button type="button" class="ld-id-btn mono" title="点击复制请求 ID" @click="copyVal('reqId', detail.requestId || detail.id)">
               <span>{{ detail.requestId || detail.id }}</span>
@@ -609,8 +687,8 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
           <section class="ld-card is-down">
             <header class="ld-card-head">
               <span class="dir-tag is-down"><ArrowDownLeft :size="13" />下游部分（客户端 → 网关）</span>
-              <span class="status-code tabular" :class="statusCodeTone(detail.clientStatusCode ?? detail.statusCode)">
-                HTTP {{ detail.clientStatusCode ?? detail.statusCode ?? '—' }}
+              <span class="status-code tabular" :class="statusCodeTone(detailClientStatus)">
+                HTTP {{ detailClientStatus ?? '—' }}
               </span>
             </header>
             <dl class="ld-kv">
@@ -630,16 +708,38 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
                 合计 <b>{{ detail.billing.totalAmountDisplay }}</b>
                 <span class="muted">（入 {{ detail.billing.inputAmountDisplay }} · 缓 {{ detail.billing.cacheReadAmountDisplay }} · 出 {{ detail.billing.outputAmountDisplay }}）</span>
               </dd></div>
-              <div v-if="detail.message && isErrorOutcome(detail.logicalOutcome)"><dt>下游报错</dt><dd class="ld-err">{{ detail.errorCode ? `[${detail.errorCode}] ` : '' }}{{ detail.message }}</dd></div>
             </dl>
+            <div v-if="hasDownstreamErrorBox" class="ld-down-err">
+              <div class="ld-box-head">
+                <span class="ld-box-title">
+                  <CircleAlert :size="14" />
+                  <b>返回给下游的信息</b>
+                </span>
+                <div class="ld-box-tags">
+                  <span class="status-code tabular" :class="statusCodeTone(detailClientStatus)">HTTP {{ detailClientStatus ?? '—' }}</span>
+                  <span v-if="detail.errorKind" class="mini-tag mono">{{ detail.errorKind }}</span>
+                  <span v-if="detail.errorCode" class="mini-tag is-err-code mono">{{ detail.errorCode }}</span>
+                  <button type="button" class="ld-copy-mini" title="复制下游返回信息" @click="copyVal('downErr', downstreamCopyText)">
+                    <Check v-if="copiedField === 'downErr'" :size="11" />
+                    <Copy v-else :size="11" />
+                    <span>{{ copiedField === 'downErr' ? '已复制' : '复制' }}</span>
+                  </button>
+                </div>
+              </div>
+              <p v-if="detailIsSseStreamError" class="ld-sse-hint">SSE 响应头已先返回 HTTP 200，后续中断/错误经流内事件透传给下游客户端。</p>
+              <p v-if="detail.message" class="ld-box-msg">{{ detail.message }}</p>
+              <p v-else class="ld-box-note">无网关摘要消息，请结合右侧上游原始错误判断。</p>
+              <p class="ld-box-note">注：CPR 宿主不落库完整下游响应正文 JSON，此处展示网关记录的下游状态码、错误类型、错误码与返回消息。</p>
+            </div>
           </section>
 
           <!-- Upstream Card -->
           <section class="ld-card is-up">
             <header class="ld-card-head">
               <span class="dir-tag is-up"><ArrowUpRight :size="13" />上游部分（网关 → 账号池）</span>
-              <span class="status-code tabular" :class="statusCodeTone(detail.upstreamStatusCode)">
-                HTTP {{ detail.upstreamStatusCode ?? '—' }}
+              <span class="ld-card-codes tabular">
+                <span class="status-code" :class="statusCodeTone(detail.upstreamStatusCode)">HTTP {{ detail.upstreamStatusCode ?? '—' }}</span>
+                <span v-if="detail.websocketCloseCode != null" class="status-code tone-warning">WS {{ detail.websocketCloseCode }}</span>
               </span>
             </header>
             <dl class="ld-kv">
@@ -662,12 +762,62 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
               </div>
             </dl>
             <div v-if="detail.upstreamError" class="ld-up-err">
-              <div class="ld-up-err-head"><ShieldAlert :size="14" /><b>上游原始错误</b><span v-if="detail.upstreamError.code || detail.upstreamError.errorType" class="mono">{{ detail.upstreamError.code || detail.upstreamError.errorType }}</span></div>
-              <p v-if="detail.upstreamError.message">{{ detail.upstreamError.message }}</p>
-              <p v-if="detail.upstreamError.closeReason" class="muted">关闭原因：{{ detail.upstreamError.closeReason }}</p>
+              <div class="ld-box-head">
+                <span class="ld-box-title">
+                  <ShieldAlert :size="14" />
+                  <b>上游原始错误</b>
+                </span>
+                <div class="ld-box-tags">
+                  <span v-if="detail.upstreamStatusCode != null" class="status-code tabular" :class="statusCodeTone(detail.upstreamStatusCode)">HTTP {{ detail.upstreamStatusCode }}</span>
+                  <span v-if="detail.websocketCloseCode != null" class="status-code tone-warning tabular">WS {{ detail.websocketCloseCode }}</span>
+                  <span v-if="detail.upstreamError.code" class="mini-tag is-err-code mono">{{ detail.upstreamError.code }}</span>
+                  <span v-if="detail.upstreamError.errorType && detail.upstreamError.errorType !== detail.upstreamError.code" class="mini-tag mono">{{ detail.upstreamError.errorType }}</span>
+                  <button type="button" class="ld-copy-mini" title="复制上游原始错误" @click="copyVal('upErr', upstreamErrorCopyText)">
+                    <Check v-if="copiedField === 'upErr'" :size="11" />
+                    <Copy v-else :size="11" />
+                    <span>{{ copiedField === 'upErr' ? '已复制' : '复制' }}</span>
+                  </button>
+                </div>
+              </div>
+              <p v-if="detail.upstreamError.message" class="ld-box-msg">{{ detail.upstreamError.message }}</p>
+              <div v-if="detail.upstreamError.param || detail.upstreamError.lastEventType || detail.upstreamError.closeReason" class="ld-up-err-meta">
+                <span v-if="detail.upstreamError.param"><b>参数位置：</b><code class="mono">{{ detail.upstreamError.param }}</code></span>
+                <span v-if="detail.upstreamError.lastEventType"><b>最后事件：</b><code class="mono">{{ detail.upstreamError.lastEventType }}</code></span>
+                <span v-if="detail.upstreamError.closeReason"><b>关闭原因：</b>{{ detail.upstreamError.closeReason }}</span>
+              </div>
             </div>
           </section>
         </div>
+
+        <!-- Upstream Raw Error Body / Local Cause Chain (from CPR ops_errors) -->
+        <section v-if="detailOpsErrors.length" class="ld-section">
+          <h4>上游原始报错正文与本地原因链（{{ detailOpsErrors.length }} 条）</h4>
+          <div class="ld-ops-list">
+            <article v-for="(oe, idx) in detailOpsErrors" :key="oe.id || idx" class="ld-ops-item">
+              <div class="ld-ops-head">
+                <span v-if="oe.attemptIndex != null" class="pill sm tone-warning">第 #{{ oe.attemptIndex }} 次尝试</span>
+                <span class="status-code tabular" :class="statusCodeTone(oe.upstreamStatusCode)">上游 HTTP {{ oe.upstreamStatusCode ?? '—' }}</span>
+                <span class="status-code tabular" :class="statusCodeTone(oe.clientStatusCode)">下游 HTTP {{ oe.clientStatusCode ?? '—' }}</span>
+                <span v-if="oe.providerErrorCode" class="mini-tag is-err-code mono">{{ oe.providerErrorCode }}</span>
+                <span v-if="oe.failureClass" class="mini-tag">{{ oe.failureClass }}</span>
+                <span v-if="oe.accountEmail || oe.accountName" class="muted">{{ oe.accountEmail || oe.accountName }}</span>
+                <span v-if="oe.upstreamRequestId" class="mono muted ld-ops-reqid" :title="oe.upstreamRequestId">{{ oe.upstreamRequestId }}</span>
+                <button
+                  type="button"
+                  class="ld-copy-mini ld-ops-copy"
+                  title="复制该条原始报错"
+                  @click="copyVal(`ops-${idx}`, formatRawJson(oe.errorDetails || oe.message || ''))"
+                >
+                  <Check v-if="copiedField === `ops-${idx}`" :size="11" />
+                  <Copy v-else :size="11" />
+                  <span>{{ copiedField === `ops-${idx}` ? '已复制' : '复制原文' }}</span>
+                </button>
+              </div>
+              <p v-if="oe.message" class="ld-ops-msg">{{ oe.message }}</p>
+              <pre v-if="oe.errorDetails" class="ld-raw-pre mono">{{ formatRawJson(oe.errorDetails) }}</pre>
+            </article>
+          </div>
+        </section>
 
         <!-- Latency Waterfall -->
         <section v-if="latencyWaterfall.length" class="ld-section">
@@ -703,9 +853,28 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
                 <span v-if="a.sendState" class="muted">发送状态：{{ a.sendState }}</span>
                 <span v-if="a.firstTokenMs != null" class="muted tabular">首字 {{ fmtMs(a.firstTokenMs) }}</span>
               </div>
+              <div v-if="detail.attempts.length > 1 && opsErrorsForAttempt(a.attemptIndex).length" class="ld-attempt-errs">
+                <div v-for="(ae, aeIdx) in opsErrorsForAttempt(a.attemptIndex)" :key="ae.id || aeIdx" class="ld-attempt-err-item">
+                  <p v-if="ae.message" class="ld-ops-msg">{{ ae.message }}</p>
+                  <pre v-if="ae.errorDetails" class="ld-raw-pre sm mono">{{ formatRawJson(ae.errorDetails) }}</pre>
+                </div>
+              </div>
             </article>
           </div>
         </section>
+
+        <!-- Full Detail Raw JSON Drawer -->
+        <details class="ld-raw-details">
+          <summary class="ld-raw-summary">
+            <span>查看详情原始 JSON（含上下游字段与原始报错）</span>
+            <button type="button" class="ld-copy-mini" @click.stop.prevent="copyVal('rawJson', detailRawJson)">
+              <Check v-if="copiedField === 'rawJson'" :size="11" />
+              <Copy v-else :size="11" />
+              <span>{{ copiedField === 'rawJson' ? '已复制' : '复制 JSON' }}</span>
+            </button>
+          </summary>
+          <pre class="ld-raw-pre mono">{{ detailRawJson }}</pre>
+        </details>
       </div>
       <template #footer>
         <ZButton @click="detailOpen = false">关闭</ZButton>
@@ -843,10 +1012,73 @@ function attemptTone(a: RequestLogAttempt): { text: string; tone: string } {
 .ld-up-err {
   padding: 9px 11px; border-radius: var(--radius-sm);
   background: var(--red-tint); border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
-  color: var(--red-text); display: flex; flex-direction: column; gap: 4px;
+  color: var(--red-text); display: flex; flex-direction: column; gap: 6px;
 }
-.ld-up-err-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ld-up-err p { margin: 0; color: inherit; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.ld-down-err {
+  padding: 9px 11px; border-radius: var(--radius-sm);
+  background: var(--surface-fill); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--separator));
+  color: var(--label); display: flex; flex-direction: column; gap: 6px;
+}
+.ld-status-flow { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ld-flow-arrow { color: var(--label-3); font-size: 11px; }
+.ld-card-codes { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ld-box-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+}
+.ld-box-title { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.ld-box-tags { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ld-box-msg { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+.ld-sse-hint {
+  margin: 0; padding: 4px 8px; border-radius: 5px; font-size: 11.5px; line-height: 1.45;
+  background: var(--orange-tint); color: var(--orange-text);
+}
+.ld-box-note { margin: 0; font-size: 11px; line-height: 1.45; color: var(--label-3); }
+.ld-up-err-meta {
+  display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.45;
+  padding-top: 4px; border-top: 1px dashed color-mix(in srgb, var(--red) 28%, transparent);
+  overflow-wrap: anywhere;
+}
+.ld-copy-mini {
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border-radius: 5px;
+  border: 1px solid var(--separator); background: var(--surface); color: var(--label-2);
+  font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.ld-copy-mini:hover { border-color: var(--accent); color: var(--accent-text); }
+
+.ld-ops-list { display: flex; flex-direction: column; gap: 8px; }
+.ld-ops-item {
+  padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--surface-fill); border: 1px solid var(--separator);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.ld-ops-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+.ld-ops-reqid { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ld-ops-copy { margin-left: auto; }
+.ld-ops-msg { margin: 0; font-size: 12px; color: var(--red-text); line-height: 1.45; overflow-wrap: anywhere; }
+
+.ld-raw-pre {
+  margin: 0; padding: 9px 11px; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--separator);
+  color: var(--label); font-size: 11.5px; line-height: 1.5;
+  max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
+.ld-raw-pre.sm { max-height: 160px; font-size: 11px; }
+.ld-attempt-errs {
+  display: flex; flex-direction: column; gap: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--separator);
+}
+.ld-attempt-err-item { display: flex; flex-direction: column; gap: 4px; }
+
+.ld-raw-details {
+  border: 1px solid var(--separator); border-radius: var(--radius-md);
+  background: var(--surface-fill); padding: 8px 12px;
+}
+.ld-raw-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12px; font-weight: 600; color: var(--label-2); cursor: pointer; list-style: none;
+}
+.ld-raw-summary::-webkit-details-marker { display: none; }
+.ld-raw-details[open] .ld-raw-summary { margin-bottom: 8px; }
 
 .ld-section { display: flex; flex-direction: column; gap: 8px; }
 .ld-section h4 { font-size: 13px; font-weight: 600; color: var(--label); }
