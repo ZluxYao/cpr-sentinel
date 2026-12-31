@@ -1,5 +1,26 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.41`：新增按套餐 / 单号自动 Fast / Ultrafast 加速（`attempt` 中间件无侵入注入，用户照常走「正常」分组）
+
+- **需求 / 背景**：
+  - 用户希望仅给 Team 账号开启 Fast（或 Ultrafast，因 Team Fast 免费），同时让所有下游用户继续只走「正常」分组而不必修改任何用户 API Key 的分组授权，也不影响同组内的 Plus / Pro 账号。
+  - 核对 CPR 宿主源码（[scope.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-core/src/account/scope.rs#L448-L462) 与 [provider/mod.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/providers/openai/src/provider/mod.rs#L924-L1005)）：CPR 原生分组 `fast_mode` 仅合并当前 Key 授权范围内的分组，且 OpenAI `attempt` 中间件执行在选定 `account_id` 之后、发往上游之前，可精准按选中账号改写正文 `service_tier`。
+- **改动**：
+  - 后端 [domain.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/domain.rs)：新增 `FastModeTier`（`default / fast / ultrafast / disabled`）与 `FastModeConfig`（`enabled` 默认 `false`、`defaultMode`、按套餐规则 `tiers` 默认 `team5x/team=fast` 其余 `default`、单号覆盖 `accounts`）并挂入 `Config.fast_mode` 与校验逻辑；
+  - 后端 [fast_mode.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/fast_mode.rs)（新增）：实现线程安全 `FastModeController`（未开启时原子短路零开销、内存缓存 `account_id -> plan_type` 并带 30s 冷却自动刷新新号、跳过内部探测/`/admin/`/`audio-probe-`/`guardian_housekeeper`）及零依赖保序顶层 JSON 补丁器 `patch_service_tier_preserving_order`（仅改写或追加顶层 `service_tier`，完整保留原始请求体字段顺序与嵌套结构）；
+  - 后端 [manager.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/manager.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：将 `FastModeController` 挂载到 `Manager`/`Runtime` 与 `.middleware(...)`（位于 `passive.inspect` 之前），在配置加载/保存与账户目录拉取时热更新，新增 `POST api/fast-mode/account` 管理路由（总路由 55 条 ≤ 64 上限）并补齐路由单测；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[Settings.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/components/Settings.vue)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：
+    - 主页工具栏新增「Fast 加速」按钮与弹窗（总开关、3 个一键预设「仅 Team 开 Fast」「仅 Team 开 Ultrafast」「全部关闭」、8 档套餐下拉与实时生效账号数预览）；
+    - 主表「状态 / 负载」列权重下方在生效时展示紧凑加速胶囊（`Fast` / `Ultrafast` / `禁Fast`），点击直达该号设置；
+    - 单号「账户设置」弹窗新增「Fast / Ultrafast 加速覆盖」下拉；「参数配置 → 降智处理」同步展示完整套餐 Fast 配置与一键清空单号覆盖；
+  - 测试与版本：新增 6 项 Rust 单元测试与 `protocol_smoke.py` 端到端二进制中间件回归 `test_fast_mode_attempt_middleware_injects_team_and_per_account_override`；版本号递增至 `0.1.41`（`plugin.json`、`backend/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json`），新增 [v0.1.41.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.41.md)，同步更新 `TASKS.md`。
+- **验证**：
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（85 项单测 + 1 项宿主兼容测试，86/86 全部通过）；
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，714ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 端到端冒烟：`protocol_smoke.py` 新增 `test_fast_mode_attempt_middleware_injects_team_and_per_account_override` 针对真实编译二进制验证 Team 注入 `priority`、Plus 原样 `preserve`、单号覆盖 `ultrafast` 与清空恢复全部通过（`2.716s`）。
+- **未验证项**：
+  - 尚未在独立浏览器页面走查新版 Vue 界面（该插件前端运行在 CPR 宿主的 `window.codexProxyPlugin` v2 沙箱协议内），也尚未推送至 GitHub Actions 打包 Linux 产物并在真实 CPR 宿主机实测。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.40`：智能自适应流式/缓冲执行切换，并修复 `main` 分支 CI 模拟宿主校验
 
 - **问题 / 根因**：

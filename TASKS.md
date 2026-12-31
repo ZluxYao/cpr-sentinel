@@ -78,7 +78,8 @@
 - [x] `v0.1.38`：修复「请求日志」将 `running` 进行中请求误显为红色「失败」及成功行误显「未分类」；新增 `3h` 窗口并将默认筛选改为「近 3 小时 + 仅失败」；收紧列宽避免最右侧用量列裁切
 - [x] `v0.1.39`：突破 CPR 16 路流句柄限制（题库/音频/`top_p`/高并发改走 `host.model.execute` 缓冲执行并保留流式回退），将「并行检测数」放开至 `0–100`（`0` = 不限排队，最高 100 路全并发），主页队列卡展示并行上限并支持一键跳转调整
 - [x] `v0.1.40`：优化高并发执行策略为按本波实际并发数自适应切换（`≤ 16` 路保持流式保留实时字节进度与超时抢救，`> 16` 路自动切 `host.model.execute` 突破流句柄上限），补齐 `protocol_smoke.py` 模拟宿主对 `host.model.execute` 的支持与 20 路全并发/超限回退流式回归测试，修复 `main` 分支 CI 校验
+- [x] `v0.1.41`：新增「按套餐 / 单号自动 Fast / Ultrafast 加速」（`config.fastMode` + `FastModeController` `attempt` 中间件 + `POST api/fast-mode/account`）：用户照常只走「正常」分组无需改 Key 授权，选中 Team（或自定义套餐/单号）时无序损改写 OpenAI 顶层 `service_tier`（`priority` / `ultrafast` / `default`），主工具栏新增「Fast 加速」弹窗、账户行展示生效胶囊、「账户设置」与「参数配置」支持单号覆盖与一键「仅 Team 开 Fast / Ultrafast」
 
 ## 待办
 
-- [ ] 推送 `v0.1.40` 确认 GitHub Actions `main` 与 tag 双绿灯，并在真实 CPR 宿主机实测 `maxConcurrency = 0`（不限排队）大批量并行检测表现
+- [ ] 提交并推送 `v0.1.41` 触发 GitHub Actions 双架构发版，在真实 CPR 宿主机开启「仅 Team 开 Fast」实测验证 Team 加速与 Plus/Pro 原样透传效果

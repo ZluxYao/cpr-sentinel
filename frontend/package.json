@@ -1,6 +1,6 @@
 {
   "name": "cpr-sentinel-frontend",
-  "version": "0.1.40",
+  "version": "0.1.41",
   "private": true,
   "type": "module",
   "engines": {

@@ -627,6 +627,34 @@
   border: 1px solid color-mix(in srgb, var(--teal-text) 34%, transparent);
   color: var(--teal-text); font-weight: 700; line-height: 1.45;
 }
+.lm-fast-val {
+  display: inline-flex; align-items: center; padding: 0 5px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; line-height: 1.45;
+}
+.lm-fast-btn.tone-fast-fast .lm-fast-val {
+  background: color-mix(in srgb, var(--green-text) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green-text) 36%, transparent);
+  color: var(--green-text);
+}
+.lm-fast-btn.tone-fast-ultrafast .lm-fast-val {
+  background: color-mix(in srgb, var(--purple-text, #7c3aed) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--purple-text, #7c3aed) 36%, transparent);
+  color: var(--purple-text, #7c3aed);
+}
+.lm-fast-btn.tone-fast-disabled .lm-fast-val {
+  background: color-mix(in srgb, var(--orange-text) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--orange-text) 36%, transparent);
+  color: var(--orange-text);
+}
+.lm-fast-btn.tone-fast-default .lm-fast-val {
+  background: var(--fill-1, rgba(120, 120, 128, 0.1));
+  color: var(--label-2); font-weight: 500;
+}
+.is-fast-active {
+  border-color: color-mix(in srgb, var(--green-text) 45%, transparent) !important;
+  color: var(--green-text) !important;
+}
+.fm-select { width: 152px; flex-shrink: 0; }
 .region-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .region-preset-btn {
   display: inline-flex; align-items: center; height: 28px; padding: 0 11px;

@@ -15,7 +15,7 @@ import { emptySchedule, matchesSchedule, normalizeSchedules, period, useNormalGr
 import { api, date, statusLabels } from '../api'
 import { copyText } from '../clipboard'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from '../types'
-import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
+import type { PassiveRule, Account, Bank, Banks, Config, DetectionMethod, FastModeTier, ProbeCase, ProbeMatchMode, ProbeRole, SchedulePlan, ScheduleStates, SiwcStatus, ErrorTrigger, Group, TriggerCode, WeComState } from '../types'
 
 const props = defineProps<{ config: Config; scheduleStates: ScheduleStates; revision: number; banks: Banks; keys: { id: string; name: string }[]; accounts: Account[]; accountsReady: boolean; groups: Group[]; selected: string[]; nextDue: number | null; scheduleError: string | null; busy: boolean; errorTrigger?: ErrorTrigger; wecomState?: WeComState; siwcStatus?: SiwcStatus | null; pending?: string }>()
 const emit = defineEmits<{ save: [config: Config]; run:[id:string]; downgrade:[]; bank: [operation: 'check' | 'apply' | 'rollback' | 'builtin']; applyNaming: []; applyWeights: []; wecomState: [state: WeComState]; refreshSiwc: []; notice: [message: string]; error: [message: string] }>()
@@ -115,6 +115,26 @@ function normalizeFilters(config: Config) {
   config.weights.tiers.go ??= 1
   config.weights.tiers.free ??= 1
   config.weights.tiers.unknown ??= 1
+  config.fastMode ??= {
+    enabled: false,
+    defaultMode: 'default',
+    tiers: { team5x: 'fast', team: 'fast', pro500: 'default', pro200: 'default', pro100: 'default', pro: 'default', plus: 'default', go: 'default', free: 'default', unknown: 'default' },
+    accounts: {},
+  }
+  config.fastMode.enabled ??= false
+  config.fastMode.defaultMode ??= 'default'
+  config.fastMode.tiers ??= {}
+  config.fastMode.tiers.team5x ??= 'fast'
+  config.fastMode.tiers.team ??= 'fast'
+  config.fastMode.tiers.pro500 ??= 'default'
+  config.fastMode.tiers.pro200 ??= 'default'
+  config.fastMode.tiers.pro100 ??= 'default'
+  config.fastMode.tiers.pro ??= 'default'
+  config.fastMode.tiers.plus ??= 'default'
+  config.fastMode.tiers.go ??= 'default'
+  config.fastMode.tiers.free ??= 'default'
+  config.fastMode.tiers.unknown ??= 'default'
+  config.fastMode.accounts ??= {}
   config.quotaEstimate ??= {
     enabled: true, expiryWarnDays: 7, estimateFromUsage: true, useLimit: true, countBy: 'verdict', todayUsageMode: 'real',
     planQuota: { plus: 70, team: 70, team5x: 350, pro: 1100, pro100: 550, pro200: 1100, pro500: 2800, go: 30 },
@@ -632,6 +652,33 @@ const recoveryNamingError = computed(() => {
   return ''
 })
 const weightTierKeys = ['team5x', 'team', 'pro500', 'pro200', 'pro100', 'plus', 'go', 'free'] as const
+const fastModeSelectOptions: { value: FastModeTier; label: string }[] = [
+  { value: 'default', label: '跟随客户端' },
+  { value: 'fast', label: '强制 Fast (priority)' },
+  { value: 'ultrafast', label: '强制 Ultrafast' },
+  { value: 'disabled', label: '强制关闭 Fast' },
+]
+function applyFastModePreset(kind: 'team_fast' | 'team_ultrafast' | 'all_default') {
+  if (!cfg.value.fastMode) return
+  const base: Record<string, FastModeTier> = {
+    team5x: 'default', team: 'default', pro500: 'default', pro200: 'default', pro100: 'default', pro: 'default', plus: 'default', go: 'default', free: 'default', unknown: 'default',
+  }
+  if (kind === 'team_fast') {
+    cfg.value.fastMode.enabled = true
+    base.team5x = 'fast'
+    base.team = 'fast'
+  } else if (kind === 'team_ultrafast') {
+    cfg.value.fastMode.enabled = true
+    base.team5x = 'ultrafast'
+    base.team = 'ultrafast'
+  }
+  cfg.value.fastMode.defaultMode = 'default'
+  cfg.value.fastMode.tiers = base
+}
+function clearFastAccountOverrides() {
+  if (cfg.value.fastMode) cfg.value.fastMode.accounts = {}
+}
+const fastAccountOverrideCount = computed(() => Object.keys(cfg.value.fastMode?.accounts ?? {}).length)
 const planQuotaKeys = ['plus', 'team', 'team5x', 'pro', 'pro100', 'pro200', 'pro500', 'go'] as const
 const planQuotaLabels: Record<(typeof planQuotaKeys)[number], string> = {
   plus: 'plus',
@@ -1512,6 +1559,37 @@ function save() {
               <label class="field-label" :for="id('wt-default')">其他默认</label>
               <input :id="id('wt-default')" v-model.number="cfg.weights.defaultWeight" class="control mono" type="number" min="1" max="100" step="1">
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="cfg.fastMode" class="action-section span-all" role="group" :aria-labelledby="id('fast-mode')">
+        <h4 :id="id('fast-mode')"><Zap :size="16" />Fast / Ultrafast 加速策略（按套餐 / 单号）</h4>
+        <div class="action-box">
+          <div class="action-row">
+            <ZSwitch v-model="cfg.fastMode.enabled" label="开启按套餐 / 单号自动注入 service_tier" />
+            <div class="region-presets">
+              <button type="button" class="region-preset-btn" @click="applyFastModePreset('team_fast')">仅 Team 开 Fast</button>
+              <button type="button" class="region-preset-btn" @click="applyFastModePreset('team_ultrafast')">仅 Team 开 Ultrafast</button>
+              <button type="button" class="region-preset-btn" @click="applyFastModePreset('all_default')">全部跟随默认</button>
+            </div>
+          </div>
+          <p class="help">
+            在 CPR 选定上游账号后的 <code>attempt</code> 阶段自动改写 OpenAI 请求体 <code>service_tier</code>（保留原字段顺序），<b>所有用户照常走「正常」分组、无需改 Key 分组权限</b>。也可在主页点单号「设置」覆盖单个账号。
+          </p>
+          <div class="quota-tier-grid">
+            <div v-for="tk in weightTierKeys" :key="tk" class="field">
+              <label class="field-label" :for="id(`fm-${tk}`)">{{ namingTierNames[tk] }}</label>
+              <ZSelect :id="id(`fm-${tk}`)" v-model="cfg.fastMode.tiers[tk]" :disabled="!cfg.fastMode.enabled" :options="fastModeSelectOptions" :aria-label="`${namingTierNames[tk]} Fast 加速模式`" @update:model-value="tk === 'pro200' && $event && (cfg.fastMode!.tiers.pro = $event)" />
+            </div>
+            <div class="field">
+              <label class="field-label" :for="id('fm-default')">其他默认</label>
+              <ZSelect :id="id('fm-default')" v-model="cfg.fastMode.defaultMode" :disabled="!cfg.fastMode.enabled" :options="fastModeSelectOptions" aria-label="其他套餐默认 Fast 加速模式" />
+            </div>
+          </div>
+          <div v-if="fastAccountOverrideCount > 0" class="action-row">
+            <span class="help">当前有 <b>{{ fastAccountOverrideCount }}</b> 个账号设置了单号覆盖（优先级高于套餐规则）。</span>
+            <ZButton size="small" :disabled="busy" @click="clearFastAccountOverrides">清空全部单号覆盖</ZButton>
           </div>
         </div>
       </div>

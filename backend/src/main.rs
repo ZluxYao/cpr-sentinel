@@ -1,6 +1,7 @@
 mod banks;
 mod domain;
 mod engine;
+mod fast_mode;
 mod health;
 mod host;
 mod lifecycle;
@@ -105,6 +106,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/move-degraded"),
         ("POST", "api/naming/apply"),
         ("POST", "api/weights/apply"),
+        ("POST", "api/fast-mode/account"),
         ("GET", "api/siwc/status"),
         ("POST", "api/siwc/action"),
         ("POST", "api/subscriptions/sync"),
@@ -156,6 +158,7 @@ struct Runtime {
     queue: Mutex<()>,
     state: Mutex<manager::Manager>,
     passive: Arc<passive::Monitor>,
+    fast_mode: Arc<fast_mode::FastModeController>,
     metrics: Arc<metrics::RuntimeMetrics>,
     model_catalog: Arc<std::sync::Mutex<ModelCatalogCache>>,
     today_usage_cache: Arc<std::sync::Mutex<Option<(u64, Value)>>>,
@@ -189,6 +192,7 @@ async fn handle(
         }
         let offset = query(&call.request, "offset").parse::<usize>().unwrap_or(0);
         let mut rows = monitor.accounts(h).await?;
+        runtime.fast_mode.update_account_plans(&rows);
         let now_ms = host::now();
         runtime.metrics.enrich_accounts(&mut rows, now_ms);
         {
@@ -1108,6 +1112,69 @@ async fn handle(
             "weights": weights_cfg,
         }));
     }
+    if route == ("POST", "api/fast-mode/account") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload).map_err(|_| host::fault("请求体不是有效JSON"))?
+        };
+        let account_ids: Vec<String> =
+            if let Some(arr) = body.get("accountIds").and_then(Value::as_array) {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .map(str::to_owned)
+                    .collect()
+            } else if let Some(id) = body.get("accountId").and_then(Value::as_str).map(str::trim)
+                && !id.is_empty()
+                && id.len() <= 128
+            {
+                vec![id.to_owned()]
+            } else {
+                vec![]
+            };
+        if account_ids.is_empty() || account_ids.len() > 1000 {
+            return Err(host::fault("请提供 1 至 1000 个有效账户 ID"));
+        }
+        // mode: null / "" / "inherit" clears the per-account override so it follows plan tier rule.
+        let parsed_mode: Option<domain::FastModeTier> = match body.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s))
+                if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("inherit") =>
+            {
+                None
+            }
+            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
+                host::fault("Fast 档位无效（可选 inherit/default/fast/ultrafast/disabled）")
+            })?),
+        };
+        let enable_global = body.get("enableGlobal").and_then(Value::as_bool);
+        let mut m = runtime.state.lock().await;
+        m.load(h).await?;
+        if let Some(on) = enable_global {
+            m.control.config.fast_mode.enabled = on;
+        }
+        for id in &account_ids {
+            if let Some(tier) = parsed_mode {
+                m.control.config.fast_mode.accounts.insert(id.clone(), tier);
+            } else {
+                m.control.config.fast_mode.accounts.remove(id);
+            }
+        }
+        m.control.config.fast_mode.validate().map_err(host::fault)?;
+        m.control.config_revision += 1;
+        m.save(h).await?;
+        let fm = m.control.config.fast_mode.clone();
+        let rev = m.control.config_revision;
+        m.fast_mode.configure(fm.clone());
+        return Ok(json!({
+            "ok": true,
+            "updated": account_ids.len(),
+            "fastMode": fm,
+            "revision": rev,
+        }));
+    }
     if route == ("POST", "api/wecom/preview") {
         let body: Value = if call.payload.is_empty() {
             json!({})
@@ -1631,6 +1698,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let metrics_obs = metrics.clone();
     let manager = manager::Manager::new(progress.clone());
     let passive = manager.passive.clone();
+    let fast_mode = manager.fast_mode.clone();
+    let fast_mode_mw = fast_mode.clone();
     let completion = passive.clone();
     let usage_acc = manager.usage_acc.clone();
     let management_reload = manager.reload_flag();
@@ -1638,6 +1707,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         queue: Mutex::new(()),
         state: Mutex::new(manager),
         passive: passive.clone(),
+        fast_mode,
         metrics,
         model_catalog: Arc::default(),
         today_usage_cache: Arc::default(),
@@ -1724,7 +1794,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?
         .middleware(move |call: gateway_plugin_sdk::client::RequestCall| {
             metrics_mw.observe_middleware(&call, host::now());
-            passive.clone().inspect(call)
+            let passive = passive.clone();
+            let fast_mode = fast_mode_mw.clone();
+            async move {
+                let call = fast_mode.apply(call).await;
+                passive.inspect(call).await
+            }
         })?
         // Keep existing CPR scheduler bindings valid on upgrade. Passive
         // observations can only enqueue tests, never exclude candidates.
@@ -2315,6 +2390,7 @@ mod tests {
             ("POST", "api/accounts/enabled"),
             ("POST", "api/accounts/delete"),
             ("POST", "api/weights/apply"),
+            ("POST", "api/fast-mode/account"),
             ("GET", "api/siwc/status"),
             ("POST", "api/siwc/action"),
             ("POST", "api/move-normal"),

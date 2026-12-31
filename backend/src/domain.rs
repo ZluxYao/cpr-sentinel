@@ -185,6 +185,9 @@ pub struct Config {
     /// Per-plan scheduling weight (CPR strict tier priority, higher = preferred).
     #[serde(default)]
     pub weights: WeightConfig,
+    /// Attempt-stage Fast / Ultrafast acceleration rules (per-plan & per-account).
+    #[serde(default)]
+    pub fast_mode: FastModeConfig,
     /// Header 7-day remaining quota estimation & expiry warning configuration.
     #[serde(default)]
     pub quota_estimate: crate::health::QuotaEstimateConfig,
@@ -328,6 +331,117 @@ impl WeightConfig {
             return w;
         }
         self.default_weight
+    }
+}
+
+/// Attempt-stage Fast / Ultrafast mode applied to OpenAI `service_tier`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FastModeTier {
+    #[default]
+    Default,
+    Fast,
+    Ultrafast,
+    Disabled,
+}
+
+pub fn default_fast_mode_tiers() -> BTreeMap<String, FastModeTier> {
+    [
+        ("team5x", FastModeTier::Fast),
+        ("team", FastModeTier::Fast),
+        ("pro500", FastModeTier::Default),
+        ("pro200", FastModeTier::Default),
+        ("pro100", FastModeTier::Default),
+        ("pro", FastModeTier::Default),
+        ("plus", FastModeTier::Default),
+        ("go", FastModeTier::Default),
+        ("free", FastModeTier::Default),
+        ("unknown", FastModeTier::Default),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+/// Per-plan & per-account Fast acceleration rules applied in the `attempt` middleware.
+/// Off by default; once enabled, defaults to enabling Fast (`priority`) only for Team tiers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct FastModeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub default_mode: FastModeTier,
+    #[serde(default = "default_fast_mode_tiers")]
+    pub tiers: BTreeMap<String, FastModeTier>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, FastModeTier>,
+}
+
+impl Default for FastModeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            default_mode: FastModeTier::Default,
+            tiers: default_fast_mode_tiers(),
+            accounts: BTreeMap::new(),
+        }
+    }
+}
+
+impl FastModeConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.tiers.len() > 32 {
+            return Err("套餐 Fast 规则最多 32 项".into());
+        }
+        for plan in self.tiers.keys() {
+            if plan.trim().is_empty() || plan.len() > 32 {
+                return Err("套餐 Fast 规则包含无效套餐标识".into());
+            }
+        }
+        if self.accounts.len() > 2000 {
+            return Err("单号 Fast 覆盖最多 2000 条".into());
+        }
+        for id in self.accounts.keys() {
+            if id.trim().is_empty() || id.len() > 128 {
+                return Err("单号 Fast 覆盖包含无效账户 ID".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mode_for_plan(&self, plan_type: Option<&str>) -> FastModeTier {
+        let key = crate::naming::normalize_plan_key(plan_type);
+        if let Some(&m) = self.tiers.get(&key) {
+            return m;
+        }
+        if key == "pro"
+            && let Some(&m) = self.tiers.get("pro200")
+        {
+            return m;
+        }
+        if key == "pro200"
+            && let Some(&m) = self.tiers.get("pro")
+        {
+            return m;
+        }
+        if key == "team5x"
+            && let Some(&m) = self.tiers.get("team")
+        {
+            return m;
+        }
+        self.default_mode
+    }
+
+    #[cfg(test)]
+    pub fn resolve_for_account(&self, account_id: &str, plan_type: Option<&str>) -> FastModeTier {
+        if !self.enabled {
+            return FastModeTier::Default;
+        }
+        if let Some(&override_mode) = self.accounts.get(account_id) {
+            return override_mode;
+        }
+        self.mode_for_plan(plan_type)
     }
 }
 // Retain the flat configuration wire format used by existing backups and reports.
@@ -610,6 +724,7 @@ impl Default for Config {
             recovery: crate::health::RecoveryConfig::default(),
             naming: crate::naming::NamingConfig::default(),
             weights: WeightConfig::default(),
+            fast_mode: FastModeConfig::default(),
             quota_estimate: crate::health::QuotaEstimateConfig::default(),
             wecom: crate::wecom::WeComConfig::default(),
             region_presets: default_region_presets(),
@@ -816,6 +931,7 @@ impl Config {
         self.recovery.validate()?;
         self.naming.validate()?;
         self.weights.validate()?;
+        self.fast_mode.validate()?;
         self.quota_estimate.validate()?;
         self.wecom.validate()?;
         if self.region_presets.len() > 30 {

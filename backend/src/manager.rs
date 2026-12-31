@@ -119,6 +119,7 @@ impl Default for Control {
 pub struct Manager {
     pub control: Control,
     pub passive: Arc<crate::passive::Monitor>,
+    pub fast_mode: Arc<crate::fast_mode::FastModeController>,
     pub health: crate::health::HealthStore,
     pub lifecycle: crate::lifecycle::LifecycleStore,
     pub usage_acc: Arc<crate::lifecycle::UsageAccumulator>,
@@ -143,6 +144,7 @@ impl Manager {
         Self {
             control: Control::default(),
             passive: Arc::default(),
+            fast_mode: Arc::default(),
             health: crate::health::HealthStore::default(),
             lifecycle: crate::lifecycle::LifecycleStore::default(),
             usage_acc: Arc::default(),
@@ -182,6 +184,8 @@ impl Manager {
         }
         self.passive
             .configure(self.control.config.passive_settings());
+        self.fast_mode
+            .configure(self.control.config.fast_mode.clone());
         self.publish(changed_job);
         Ok(())
     }
@@ -332,6 +336,8 @@ impl Manager {
         }
         self.passive
             .configure(self.control.config.passive_settings());
+        self.fast_mode
+            .configure(self.control.config.fast_mode.clone());
         // retentionDays 已废弃（1.15 起按账户保留最近 N 条），仅归一化旧字段。
         self.control.config.retention_days = HISTORY_RETENTION_DAYS;
         for id in self.control.job_ids.clone() {
@@ -629,6 +635,9 @@ impl Manager {
             state.prune(host).await?;
         }
         state.loaded = true;
+        state
+            .fast_mode
+            .configure(state.control.config.fast_mode.clone());
         let reply = json!({"revision":state.control.config_revision,"config":state.control.config});
         let monitor = state.passive.clone();
         drop(state);

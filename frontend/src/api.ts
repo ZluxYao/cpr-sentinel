@@ -1,4 +1,4 @@
-import type { AccountTimelineDetail, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, RequestLogDetail, RequestLogPage, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, UpstreamErrorPage, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
+import type { AccountTimelineDetail, FastModeConfig, FastModeTier, HealthSnapshot, LifecycleDetailResponse, LifecycleProfileView, LifecycleResponse, MigrationPreview, NormalConcurrencyResponse, OutboundProxy, PassiveStatus, RequestLogDetail, RequestLogPage, SiwcBeginResult, SiwcSlotView, SiwcStatus, TodayUsageSummary, UpstreamErrorPage, Account, Banks, Config, ErrorTrigger, Group, Job, Report, ScheduleState, ScheduleStates, WeComConfig, WeComPreview, WeComState, WeightConfig } from './types'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const host = window.codexProxyPlugin
@@ -160,6 +160,8 @@ export const api = {
   applyNaming: (accountIds?: string[]) => request<{ updated: number; skipped: number; failed: number; errors: string[] }>('POST', 'api/naming/apply', accountIds ? { accountIds } : {}),
   applyWeights: (payload?: { accountIds?: string[]; weights?: WeightConfig; saveRule?: boolean }) =>
     request<{ ok: boolean; updated: number; skipped: number; updatedWeights?: Record<string, number>; weights?: WeightConfig }>('POST', 'api/weights/apply', payload ?? {}),
+  setAccountFastMode: (payload: { accountId?: string; accountIds?: string[]; mode: FastModeTier | 'inherit' | null; enableGlobal?: boolean }) =>
+    request<{ ok: boolean; updated: number; fastMode: FastModeConfig; revision: number }>('POST', 'api/fast-mode/account', payload),
   siwcStatus: () => request<SiwcStatus>('GET', 'api/siwc/status'),
   siwcAction: <T = Record<string, unknown>>(payload: Record<string, unknown>) =>
     request<T>('POST', 'api/siwc/action', payload),

@@ -27,7 +27,7 @@ import { api, active, date, percent, status, statusLabels, verdict } from './api
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, Group, Job, OutboundProxy, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, FastModeConfig, FastModeTier, Group, Job, OutboundProxy, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -1222,6 +1222,140 @@ async function submitWeights(fromSettings = false) {
   }
 }
 
+// ── Per-plan & per-account Fast / Ultrafast acceleration modal ───────────────
+const FAST_MODE_OPTIONS: { value: FastModeTier; label: string }[] = [
+  { value: 'default', label: '跟随客户端' },
+  { value: 'fast', label: '强制 Fast (priority)' },
+  { value: 'ultrafast', label: '强制 Ultrafast' },
+  { value: 'disabled', label: '强制关闭 Fast' },
+]
+const FAST_MODE_SHORT: Record<FastModeTier, string> = {
+  default: '跟随',
+  fast: 'Fast',
+  ultrafast: 'Ultrafast',
+  disabled: '禁Fast',
+}
+function defaultFastModeConfig(): FastModeConfig {
+  return {
+    enabled: false,
+    defaultMode: 'default',
+    tiers: { team5x: 'fast', team: 'fast', pro500: 'default', pro200: 'default', pro100: 'default', pro: 'default', plus: 'default', go: 'default', free: 'default', unknown: 'default' },
+    accounts: {},
+  }
+}
+function fastModeTierForPlan(fm: FastModeConfig, planType?: string | null): FastModeTier {
+  const k = normalizeTierKey(planType)
+  if (k && fm.tiers[k]) return fm.tiers[k]!
+  if (k === 'pro200' && fm.tiers.pro) return fm.tiers.pro
+  if (k === 'team5x' && fm.tiers.team) return fm.tiers.team
+  return fm.defaultMode || 'default'
+}
+function effectiveFastModeForAccount(a: Account): { mode: FastModeTier; source: 'off' | 'account' | 'tier'; inherited: FastModeTier } {
+  const fm = config.value?.fastMode
+  const inherited = fm ? fastModeTierForPlan(fm, a.planType) : 'default'
+  if (!fm?.enabled) return { mode: 'default', source: 'off', inherited }
+  const ov = fm.accounts?.[a.id]
+  if (ov) return { mode: ov, source: 'account', inherited }
+  return { mode: inherited, source: 'tier', inherited }
+}
+const fastModeToolbarSummary = computed(() => {
+  const fm = config.value?.fastMode
+  if (!fm?.enabled) return ''
+  const active = WEIGHT_TIERS.filter(t => fm.tiers[t.key] && fm.tiers[t.key] !== 'default')
+  const ovCount = Object.keys(fm.accounts ?? {}).length
+  if (active.length === 2 && active.every(t => t.key === 'team' || t.key === 'team5x') && fm.tiers.team === fm.tiers.team5x && ovCount === 0) {
+    return `Team ${FAST_MODE_SHORT[fm.tiers.team!]}`
+  }
+  if (active.length === 1 && ovCount === 0) {
+    return `${active[0]!.label} ${FAST_MODE_SHORT[fm.tiers[active[0]!.key]!]}`
+  }
+  return ovCount > 0 ? `已开 · ${ovCount}单号` : '已开启'
+})
+const fastModeOpen = ref(false)
+const fastModeDraft = ref<FastModeConfig>(defaultFastModeConfig())
+const fastModeError = ref('')
+const fastModeAllTierCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const a of accounts.value) {
+    if (!a.supported) continue
+    const k = normalizeTierKey(a.planType) || 'unknown'
+    counts[k] = (counts[k] || 0) + 1
+  }
+  return counts
+})
+const fastModeDraftPreview = computed(() => {
+  let fast = 0, ultrafast = 0, disabled = 0
+  if (!fastModeDraft.value.enabled) return { fast, ultrafast, disabled }
+  for (const a of accounts.value) {
+    if (!a.supported) continue
+    const m = fastModeDraft.value.accounts?.[a.id] ?? fastModeTierForPlan(fastModeDraft.value, a.planType)
+    if (m === 'fast') fast++
+    else if (m === 'ultrafast') ultrafast++
+    else if (m === 'disabled') disabled++
+  }
+  return { fast, ultrafast, disabled }
+})
+function openFastModeDialog() {
+  fastModeError.value = ''
+  const src = config.value?.fastMode
+  const def = defaultFastModeConfig()
+  fastModeDraft.value = {
+    enabled: Boolean(src?.enabled),
+    defaultMode: src?.defaultMode ?? def.defaultMode,
+    tiers: { ...def.tiers, ...(src?.tiers ?? {}) },
+    accounts: { ...(src?.accounts ?? {}) },
+  }
+  fastModeOpen.value = true
+}
+function applyFastModeModalPreset(kind: 'team_fast' | 'team_ultrafast' | 'all_default') {
+  fastModeError.value = ''
+  const base: Record<string, FastModeTier> = {
+    team5x: 'default', team: 'default', pro500: 'default', pro200: 'default', pro100: 'default', pro: 'default', plus: 'default', go: 'default', free: 'default', unknown: 'default',
+  }
+  if (kind === 'team_fast') {
+    fastModeDraft.value.enabled = true
+    base.team5x = 'fast'
+    base.team = 'fast'
+  } else if (kind === 'team_ultrafast') {
+    fastModeDraft.value.enabled = true
+    base.team5x = 'ultrafast'
+    base.team = 'ultrafast'
+  } else {
+    fastModeDraft.value.enabled = false
+  }
+  fastModeDraft.value.defaultMode = 'default'
+  fastModeDraft.value.tiers = base
+}
+async function submitFastModeDialog() {
+  if (!config.value) return
+  fastModeError.value = ''
+  const tiers = { ...fastModeDraft.value.tiers }
+  tiers.pro = tiers.pro200 ?? tiers.pro ?? fastModeDraft.value.defaultMode
+  const nextFast: FastModeConfig = {
+    enabled: fastModeDraft.value.enabled,
+    defaultMode: fastModeDraft.value.defaultMode,
+    tiers,
+    accounts: { ...(fastModeDraft.value.accounts ?? {}) },
+  }
+  busy.value = true
+  pending.value = 'save-fast-mode'
+  error.value = ''
+  try {
+    const res = await api.save({ ...config.value, fastMode: nextFast }, revision.value)
+    config.value = res.config
+    revision.value = res.revision
+    fastModeOpen.value = false
+    notice.value = nextFast.enabled
+      ? `已保存并立即生效 Fast 加速策略（当前命中 ${fastModeDraftPreview.value.fast} 个 Fast / ${fastModeDraftPreview.value.ultrafast} 个 Ultrafast 账号）。`
+      : '已关闭 Fast / Ultrafast 自动加速策略。'
+  } catch (e) {
+    fastModeError.value = (e as Error).message
+  } finally {
+    busy.value = false
+    pending.value = ''
+  }
+}
+
 async function applyNamingAll(accountIds?: string[]) {
   await action(async () => {
     const r = await api.applyNaming(accountIds?.length ? accountIds : undefined)
@@ -1990,12 +2124,27 @@ const acctForm = ref({
   quota5hLimit: '',
   quota7dLimit: '',
   weight: '1',
+  fastMode: 'inherit' as 'inherit' | FastModeTier,
   groupIds: [] as string[],
 })
 const acctSettingsError = ref('')
+const acctFastModeOptions = computed(() => {
+  const target = acctSettingsTarget.value
+  const fm = config.value?.fastMode
+  const inherited = target && fm ? fastModeTierForPlan(fm, target.planType) : 'default'
+  const inheritDesc = fm?.enabled ? `当前：${FAST_MODE_SHORT[inherited]}` : '总开关未开启'
+  return [
+    { value: 'inherit', label: `跟随套餐规则（${inheritDesc}）` },
+    { value: 'default', label: '跟随客户端（不注入）' },
+    { value: 'fast', label: '强制 Fast (priority)' },
+    { value: 'ultrafast', label: '强制 Ultrafast' },
+    { value: 'disabled', label: '强制关闭 Fast' },
+  ]
+})
 function openAccountSettings(a: Account) {
   acctSettingsError.value = ''
   acctSettingsTarget.value = a
+  const curFast = config.value?.fastMode?.accounts?.[a.id] ?? 'inherit'
   acctForm.value = {
     name: a.name || '',
     billingRegion: healthOf(a)?.regionOverride || '',
@@ -2007,6 +2156,7 @@ function openAccountSettings(a: Account) {
     quota5hLimit: a.quota5hLimitPercent != null ? String(a.quota5hLimitPercent) : '',
     quota7dLimit: a.quota7dLimitPercent != null ? String(a.quota7dLimitPercent) : '',
     weight: a.weight != null && a.weight >= 1 ? String(a.weight) : '1',
+    fastMode: curFast,
     groupIds: a.groups.map(g => g.id),
   }
   acctSettingsOpen.value = true
@@ -2129,6 +2279,9 @@ async function submitAccountSettings() {
   const q7Changed = acctHas7dQuota.value && q7 !== prevQ7
   const nextRegion = regionText || null
   const prevRegion = healthOf(target)?.regionOverride ?? null
+  const prevFast: 'inherit' | FastModeTier = config.value?.fastMode?.accounts?.[target.id] ?? 'inherit'
+  const nextFast = acctForm.value.fastMode
+  const fastChanged = target.supported && nextFast !== prevFast
   const notesText = trimInput(acctForm.value.notes)
   await action(async () => {
     const tasks: Promise<unknown>[] = [
@@ -2153,6 +2306,14 @@ async function submitAccountSettings() {
           const existing = healthAccounts.value[target.id]
           if (existing) existing.regionOverride = nextRegion
           else healthAccounts.value[target.id] = { currentState: 'unknown', blips: 0, bars: [], recentSegments: [], regionOverride: nextRegion }
+        }),
+      )
+    }
+    if (fastChanged) {
+      tasks.push(
+        api.setAccountFastMode({ accountId: target.id, mode: nextFast === 'inherit' ? null : nextFast }).then(res => {
+          if (config.value) config.value = { ...config.value, fastMode: res.fastMode }
+          revision.value = res.revision
         }),
       )
     }
@@ -2363,6 +2524,7 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZButton :disabled="busy || !filtered.length" title="批量统一修改已选或当前筛选账户的并发上限、RPM 上限、使用额度上限、充值地区与出口代理" @click="openLimitsDialog()"><template #icon><SlidersHorizontal :size="15" /></template>改并发/限额</ZButton>
             <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-naming'" :title="selectedAccounts.length ? `按三态命名规则批量重命名已选的 ${selectedAccounts.length} 个账户` : '按三态命名规则一键批量重命名全部 OpenAI 账户'" @click="applyNamingAll(selectedAccounts.length ? selectedAccounts.map(a => a.id) : undefined)"><template #icon><Tag :size="15" /></template>{{ selectedAccounts.length ? `一键改名（${selectedAccounts.length}）` : '一键改名' }}</ZButton>
             <ZButton :disabled="busy || !accounts.length" :loading="pending==='apply-weights'" :title="selectedAccounts.length ? `按套餐优先级一键修改已选 ${selectedAccounts.length} 个账户的调度权重（1–100，默认 Team 100 最高，其他 1）` : '按套餐优先级一键修改全部 OpenAI 账户的调度权重（1–100，数值越大优先级越高，默认 Team 100、其他 1）'" @click="openWeightsDialog"><template #icon><Scale :size="15" /></template>{{ selectedAccounts.length ? `一键改权重（${selectedAccounts.length}）` : '一键改权重' }}</ZButton>
+            <ZButton :disabled="busy || !config" :loading="pending==='save-fast-mode'" :class="{ 'is-fast-active': config?.fastMode?.enabled }" title="按套餐（如仅 Team）或单号自动注入 service_tier 开启 Fast / Ultrafast，所有用户照常走「正常」分组无需改 Key 授权" @click="openFastModeDialog"><template #icon><Zap :size="15" /></template>{{ fastModeToolbarSummary ? `Fast · ${fastModeToolbarSummary}` : 'Fast 加速' }}</ZButton>
             <ZButton :disabled="busy" :loading="pending==='sync-subs'" title="从 CPR 同步所有 OpenAI 账户的订阅到期时间（缺到期日的付费账户自动刷新一次 OAuth 令牌再重试）" @click="syncSubscriptions"><template #icon><CalendarClock :size="15" /></template>同步到期</ZButton>
             <ZButton :disabled="busy || accountsLoading" :loading="accountsLoading" @click="loadAccounts()"><template #icon><RefreshCw :size="15" /></template>刷新账户</ZButton>
             <ZButton type="primary" :disabled="busy || !chosen.length" @click="openSubmit(chosen.map(a=>a.id))"><template #icon><Play :size="15" /></template>检测所选（{{ chosen.length }}）</ZButton>
@@ -2525,6 +2687,18 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
                 >
                   <span class="lm-k">权重</span>
                   <b class="lm-weight-val">{{ row.weight ?? 1 }}</b>
+                </button>
+                <button
+                  v-if="row.supported && config?.fastMode?.enabled && (effectiveFastModeForAccount(row).mode !== 'default' || effectiveFastModeForAccount(row).source === 'account')"
+                  type="button"
+                  class="lm-row lm-weight-btn lm-fast-btn"
+                  :class="`tone-fast-${effectiveFastModeForAccount(row).mode}`"
+                  :title="`Fast 加速：${FAST_MODE_SHORT[effectiveFastModeForAccount(row).mode]}（${effectiveFastModeForAccount(row).source === 'account' ? '单号覆盖' : '套餐规则'}）· 点击修改该账户设置`"
+                  :aria-label="`修改 ${row.email || row.name} 的 Fast 加速设置`"
+                  @click.stop="openAccountSettings(row)"
+                >
+                  <span class="lm-k">加速</span>
+                  <b class="lm-fast-val">{{ FAST_MODE_SHORT[effectiveFastModeForAccount(row).mode] }}</b>
                 </button>
               </div>
             </div>
@@ -2954,6 +3128,11 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZInput v-model="acctForm.weight" type="number" min="1" max="100" placeholder="默认 1（1-100）" aria-label="调度权重" />
           </div>
         </div>
+        <div v-if="acctSettingsTarget?.supported" class="limits-field">
+          <label class="limits-label">Fast / Ultrafast 加速覆盖</label>
+          <ZSelect v-model="acctForm.fastMode" :options="acctFastModeOptions" aria-label="账户 Fast 加速覆盖" />
+          <span v-if="!config?.fastMode?.enabled" class="help">提示：当前未开启全局「Fast 加速」总开关，需在主工具栏「Fast 加速」或「参数配置」中开启后生效。</span>
+        </div>
         <div class="acct-set-grid2">
           <div class="limits-field">
             <label class="limits-label">5h 额度上限 (%)</label>
@@ -3095,6 +3274,57 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             <ZButton :disabled="busy" @click="weightsOpen=false">取消</ZButton>
             <ZButton type="primary" :loading="pending==='apply-weights'" :disabled="busy || !weightsTargetRows.length" @click="submitWeights(false)">
               保存规则并应用{{ weightsPreviewDiff.change ? `（更新 ${weightsPreviewDiff.change} 个）` : '' }}
+            </ZButton>
+          </div>
+        </div>
+      </template>
+    </ViewportDialog>
+
+    <ViewportDialog v-model="fastModeOpen" title="Fast / Ultrafast 加速策略（按套餐 / 单号）" width="38rem" :close-on-click-modal="!busy">
+      <div class="limits-dlg">
+        <div class="action-row">
+          <ZSwitch v-model="fastModeDraft.enabled" label="开启自动 Fast / Ultrafast 加速" />
+          <span class="pill sm" :class="fastModeDraft.enabled ? 'tone-success' : 'tone-neutral'">{{ fastModeDraft.enabled ? '开启后立即生效' : '未开启' }}</span>
+        </div>
+        <p class="dlg-lead">
+          在 CPR 选定上游账号后自动改写 OpenAI 请求体 <code>service_tier</code>，<b>所有下游用户照常走「正常」分组，无需修改任何 Key 分组权限</b>。未命中的套餐（如 Plus / Pro）原样透传不加加速。
+        </p>
+        <div class="region-presets">
+          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_fast')">仅 Team 开 Fast（推荐）</button>
+          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_ultrafast')">仅 Team 开 Ultrafast</button>
+          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('all_default')">全部关闭</button>
+        </div>
+        <div class="weight-tier-grid">
+          <div v-for="item in WEIGHT_TIERS" :key="item.key" class="weight-tier-row">
+            <div class="wt-left">
+              <span class="pill sm plan-pill" :class="planTierClass(item.key)" :style="planStyle(item.key)">{{ item.label }}</span>
+              <span class="wt-cnt tabular">{{ fastModeAllTierCounts[item.key] ?? 0 }} 号</span>
+            </div>
+            <ZSelect v-model="fastModeDraft.tiers[item.key]" class="fm-select" :disabled="!fastModeDraft.enabled" :options="FAST_MODE_OPTIONS" :aria-label="`${item.label} Fast 模式`" />
+          </div>
+          <div class="weight-tier-row">
+            <div class="wt-left">
+              <span class="pill sm">其他默认</span>
+              <span class="wt-cnt tabular">{{ fastModeAllTierCounts.unknown ?? 0 }} 号</span>
+            </div>
+            <ZSelect v-model="fastModeDraft.defaultMode" class="fm-select" :disabled="!fastModeDraft.enabled" :options="FAST_MODE_OPTIONS" aria-label="其他套餐默认 Fast 模式" />
+          </div>
+        </div>
+        <p class="help tabular">
+          <template v-if="fastModeDraft.enabled">
+            生效预览：<b>{{ fastModeDraftPreview.fast }}</b> 个 Fast、<b>{{ fastModeDraftPreview.ultrafast }}</b> 个 Ultrafast<template v-if="fastModeDraftPreview.disabled">、<b>{{ fastModeDraftPreview.disabled }}</b> 个禁用</template><template v-if="Object.keys(fastModeDraft.accounts ?? {}).length">（含 {{ Object.keys(fastModeDraft.accounts ?? {}).length }} 个单号覆盖）</template>。
+            也可点击任意账号行的「设置」单独覆盖某一个号。
+          </template>
+          <template v-else>开启上方开关并保存后生效；若由 CPR 直接按档位给用户扣费且不想涨价，请同步核对 CPR 价格覆盖。</template>
+        </p>
+      </div>
+      <template #footer>
+        <div class="dlg-footer-stack">
+          <div v-if="fastModeError" class="notice tone-danger" role="alert"><CircleAlert :size="15" aria-hidden="true" /><span>{{ fastModeError }}</span></div>
+          <div class="dlg-footer-btns">
+            <ZButton :disabled="busy" @click="fastModeOpen=false">取消</ZButton>
+            <ZButton type="primary" :loading="pending==='save-fast-mode'" :disabled="busy || !config" @click="submitFastModeDialog">
+              保存并立即生效
             </ZButton>
           </div>
         </div>

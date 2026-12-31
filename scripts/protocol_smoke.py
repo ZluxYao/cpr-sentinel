@@ -3677,6 +3677,57 @@ class Integration(unittest.TestCase):
         self.assertEqual(report['attempts'][-1]['diagnostics']['kind'],'persistence_limit')
         self.assertEqual(self.host.disable_calls,0);self.assertEqual(len(self.host.executions),1)
 
+    def test_fast_mode_attempt_middleware_injects_team_and_per_account_override(self):
+        self.host.additional_accounts=[
+            {'id':'acct-team','name':'team-1','email':'t@example.com','provider':'openai','authenticationKind':'oauth','enabled':True,'status':'normal','planType':'team','groups':[{'id':'group-normal','name':'normal'}]},
+        ]
+        # Enable fastMode (default preset: team/team5x -> fast, plus -> default)
+        self.config(fastMode={'enabled':True,'defaultMode':'default','tiers':{'team':'fast','team5x':'fast','plus':'default'},'accounts':{}})
+        # Warm account plans cache via api/accounts
+        self.host.request('api/accounts')
+
+        def run_attempt(account, req_body):
+            head=dict(settings_sources={},request_id=f'fm-{account}',client_key_id='key-test',account_group_ids=['group-normal'],
+                      mount='attempt',attempt_index=1,operation='generate',protocol='openai',endpoint='/v1/responses',
+                      transport='http_sse',provider='openai',model='gpt-5.4',account_id=account,
+                      account_relation='unknown',headers=[])
+            i=self.host.start_call('middleware.handle',head,req_body,stage='attempt')
+            meta,data,body=self.host.receive()
+            self.assertEqual(meta.get('method'),'host.middleware.next',meta)
+            self.host.send({'type':'result','id':meta['id']},dict(response=f'fm-{account}',protocol='openai',status=200,
+                           metadata=dict(provider='openai',upstream_model='gpt-5.4',provider_account_id=account,transport='http_sse'),
+                           headers=[],body=dict(handle='body',framing='sse_event')))
+            self.host.send({'type':'credit','id':i,'bytes':256*1024,'frames':32})
+            self.host.finish_call(i,'middleware.handle')
+            self.assertEqual(self.host.receive()[0]['type'],'end')
+            return data['body'], body
+
+        orig=b'{"model":"gpt-5.4","input":"hello"}'
+        # Team account gets service_tier="priority" preserving exact key order
+        kind, body = run_attempt('acct-team', orig)
+        self.assertEqual(kind, 'replace')
+        self.assertEqual(body, b'{"model":"gpt-5.4","input":"hello","service_tier":"priority"}')
+
+        # Plus account stays completely untouched (preserve)
+        kind, body = run_attempt('acct-test', orig)
+        self.assertEqual(kind, 'preserve')
+        self.assertEqual(body, b'')
+
+        # Per-account override via POST api/fast-mode/account sets Plus account to ultrafast
+        res = self.host.request('api/fast-mode/account', {'accountId':'acct-test','mode':'ultrafast'})
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['fastMode']['accounts'].get('acct-test'), 'ultrafast')
+        kind, body = run_attempt('acct-test', orig)
+        self.assertEqual(kind, 'replace')
+        self.assertEqual(body, b'{"model":"gpt-5.4","input":"hello","service_tier":"ultrafast"}')
+
+        # Clearing per-account override restores Plus to preserve
+        res2 = self.host.request('api/fast-mode/account', {'accountId':'acct-test','mode':None})
+        self.assertTrue(res2['ok'])
+        self.assertNotIn('acct-test', res2['fastMode'].get('accounts', {}))
+        kind, body = run_attempt('acct-test', orig)
+        self.assertEqual(kind, 'preserve')
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--binary',type=Path,default=BINARY);args,remaining=parser.parse_known_args();BINARY=args.binary
     unittest.main(argv=[sys.argv[0],*remaining])
