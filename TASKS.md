@@ -84,7 +84,8 @@
 - [x] `v0.1.44`：移除 `plugin.json` 中 `engines.codex-proxy-rs` 的 `<=3.70.0` 上限并改为 `>=3.70.0-rc.4`（同步更新 `host_compatibility.rs` 与 `PROJECT.md`），升级 CPR `3.71.0` 及后续正式版后重启可直接自动启动，无需每次手动确认风险
 - [x] `v0.1.45`：「开始账户检测」弹窗新增「自定义提示词直测」模式（批量选择栏同步提供直测入口，绕过「不再弹出」限制）；后端新增无锁直调路由 `POST api/accounts/prompt-test`（单次支持 1–10 账号并行发测，不入队列、不改健康状态、不触发降智移组），当场同步返回完整回复正文、思考过程、耗时、实际模型、Token 用量与上游原始报错
 - [x] `v0.1.46`：新增「跨上游加密推理（`encrypted_content`）兼容处理」三档 `attempt` 中间件开关（`关闭 / 仅跨上游或换号自动剥离（推荐）/ 始终剥离 reasoning 加密块`）：本 CPR 同账号正常续聊原字节零改动，仅在检测到外部上游或换号时自动移除 `input[]` 中未被引用的 `type: "reasoning"` 加密块，绝不改动用户/助手消息、工具调用及 `compaction` 压缩块
+- [x] `v0.1.47`：「Fast 加速」弹窗新增「免费 Fast 1x 计费（CPR 模型定价一键设为 1x / 恢复官方价格）」与预设「仅 Team 开 Fast + 其他禁 Fast（推荐）」；后端新增无锁管理路由 `POST api/fast-mode/pricing`（对接 CPR `/api/admin/settings/pricing` 与 `/api/admin/settings/pricing/update`），将所有 OpenAI 模型的 `fast / long_fast` 档位单价一键同步为 `standard / long_standard`（可选含 `ultrafast`），严格保留其他自定义单价与倍率
 
 ## 待办
 
-- [ ] 推送 `v0.1.46` 并在真实 CPR 宿主机开启「仅跨上游 / 换号自动剥离」验证跨上游对话不再触发 `400 invalid_encrypted_content`
+- [ ] 推送 `v0.1.47` 并在真实 CPR 宿主机验证「一键将 Fast 设为 1x 标准价」后 Fast 请求账单按 1 倍计费

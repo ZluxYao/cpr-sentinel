@@ -1,5 +1,24 @@
 # CPR 哨兵（`cpr-sentinel`）开发日志
 
+## 2026-12-31 (Asia/Shanghai) — `v0.1.47`：「Fast 加速」新增一键将 CPR 的 Fast 档位设为 1x 标准价与恢复默认
+
+- **需求 / 核查**：
+  - 用户开启 Team 免费 Fast 后发现 CPR 计费账本与哨兵已用金额按官方 `fast` 价目算成了双倍（`2x`），希望开启免费 Fast 时全部按 `1x` 计费。
+  - 核查 CPR 源码（[calculate.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/providers/openai/src/billing/calculate.rs#L178-L265)、[pricing.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-core/src/metering/pricing.rs#L53-L88)、[settings.rs](file:///Users/zlux/subPlugin/refs/codex-proxy-rs-zyycn/backend/crates/gateway-api/src/admin/settings.rs#L340-L455)）：CPR 定价覆盖按 `(provider, model, band)` 全局生效，支持将每个 OpenAI 模型的 `fast / long_fast` 档位单价覆盖为与 `standard / long_standard` 一致（从而 `multiplier = 100%`），且无法按账号套餐单独设价。
+- **改动**：
+  - 后端 [host.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/host.rs) & [main.rs](file:///Users/zlux/subPlugin/cpr-sentinel/backend/src/main.rs)：
+    - 新增 `FastPricingStatus`、`analyze_openai_fast_pricing`、`plan_openai_fast_pricing_1x`、`plan_openai_fast_pricing_restore`、`get_pricing_catalog` 与 `update_pricing_models`；
+    - 新增无锁管理路由 `POST api/fast-mode/pricing`（总路由 57/64），支持 `status`（查询当前 OpenAI Fast 模型 1x 覆盖进度）、`apply_1x`（将所有含 `fast / long_fast` 档位的 OpenAI 模型覆盖为对应的 `standard / long_standard`，可选含 `ultrafast / long_ultrafast`，保留既有自定义 `standard` 单价与 `multiplierBps`）及 `restore`（仅移除 `fast` 相关档位覆盖，无其他自定义项时 `reset` 还原）；
+    - 新增单元测试 `fast_pricing_1x_plan_and_restore_preserve_custom_bands_and_multiplier` 并更新路由单测；
+  - 前端 [types.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/types.ts)、[api.ts](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/api.ts)、[App.vue](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/App.vue)、[style.css](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/src/style.css)：
+    - 「Fast 加速」弹窗打开时自动读取并展示当前 1x 覆盖进度，提供「一键将 Fast 设为 1x 标准价」「恢复官方 Fast 价格」与「同时含 Ultrafast」选项；
+    - 新增推荐预设 **「仅 Team 开 Fast + 其他禁 Fast（推荐）」**，确保只有免费 Fast 的 Team 走 `priority`，其他付费套餐不会被客户端主动传 `priority` 扣掉双倍真实额度；
+  - 版本与文档：补丁版本号递增至 `0.1.47`（[plugin.json](file:///Users/zlux/subPlugin/cpr-sentinel/plugin.json)、[Cargo.toml](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.toml)、[Cargo.lock](file:///Users/zlux/subPlugin/cpr-sentinel/backend/Cargo.lock)、[package.json](file:///Users/zlux/subPlugin/cpr-sentinel/frontend/package.json)），新增 [v0.1.47.md](file:///Users/zlux/subPlugin/cpr-sentinel/docs/releases/v0.1.47.md)，更新 [TASKS.md](file:///Users/zlux/subPlugin/cpr-sentinel/TASKS.md)。
+- **验证**：
+  - 前端：`npm run build`（`vue-tsc --noEmit && vite build`，790ms）通过、`node scripts/api_smoke.mjs` 通过；
+  - 后端：`cargo fmt --check` 通过、`cargo clippy --locked --offline --all-targets -- -D warnings`（0 警告）、`cargo test --locked --offline`（91 项单测 + 1 项宿主兼容测试，92/92 全部通过）。
+- **未验证项**：未在独立浏览器实机打开弹窗，也尚未在真实 CPR 宿主机实测调用 `/api/admin/settings/pricing/update` 后的实时账单效果，待推送发版后由用户验证。
+
 ## 2026-12-31 (Asia/Shanghai) — `v0.1.46`：新增「跨上游加密推理（`encrypted_content`）兼容处理」三档 `attempt` 中间件开关
 
 - **问题 / 需求**：

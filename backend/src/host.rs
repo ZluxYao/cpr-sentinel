@@ -3089,6 +3089,282 @@ fn extract_fault_raw_error(err: &PluginFault) -> (Option<u16>, Option<String>) {
     (status, raw)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastPricingStatus {
+    pub total_fast_models: usize,
+    pub fast_1x_models: usize,
+    pub total_ultrafast_models: usize,
+    pub ultrafast_1x_models: usize,
+    pub fast_overridden_models: usize,
+    pub sample_models: Vec<String>,
+}
+
+fn pricing_band<'a>(catalog: &'a Value, model: &str, band: &str) -> Option<&'a Value> {
+    for layer in ["overrides", "synced", "defaults"] {
+        if let Some(v) = catalog
+            .get(layer)
+            .and_then(|m| m.get("openai"))
+            .and_then(|m| m.get(model))
+            .and_then(|m| m.get("bands"))
+            .and_then(|b| b.get(band))
+            .filter(|v| v.is_object())
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn openai_pricing_models(catalog: &Value) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for layer in ["defaults", "synced", "overrides"] {
+        if let Some(map) = catalog
+            .get(layer)
+            .and_then(|m| m.get("openai"))
+            .and_then(Value::as_object)
+        {
+            for k in map.keys() {
+                names.insert(k.clone());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+pub fn analyze_openai_fast_pricing(catalog: &Value) -> FastPricingStatus {
+    let mut status = FastPricingStatus::default();
+    let overrides = catalog
+        .get("overrides")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_object);
+    for model in openai_pricing_models(catalog) {
+        let Some(std_band) = pricing_band(catalog, &model, "standard") else {
+            continue;
+        };
+        let long_std = pricing_band(catalog, &model, "long_standard");
+        let fast = pricing_band(catalog, &model, "fast");
+        let long_fast = pricing_band(catalog, &model, "long_fast");
+        if fast.is_some() || long_fast.is_some() {
+            status.total_fast_models += 1;
+            let fast_ok = fast.is_none_or(|f| f == std_band);
+            let long_ok = long_fast.is_none_or(|lf| long_std.is_none_or(|ls| lf == ls));
+            if fast_ok && long_ok {
+                status.fast_1x_models += 1;
+            }
+            if status.sample_models.len() < 8 {
+                status.sample_models.push(model.clone());
+            }
+            if let Some(ov_bands) = overrides
+                .and_then(|m| m.get(&model))
+                .and_then(|m| m.get("bands"))
+                .and_then(Value::as_object)
+                && (ov_bands.contains_key("fast")
+                    || ov_bands.contains_key("long_fast")
+                    || ov_bands.contains_key("ultrafast")
+                    || ov_bands.contains_key("long_ultrafast"))
+            {
+                status.fast_overridden_models += 1;
+            }
+        }
+        let ultra = pricing_band(catalog, &model, "ultrafast");
+        let long_ultra = pricing_band(catalog, &model, "long_ultrafast");
+        if ultra.is_some() || long_ultra.is_some() {
+            status.total_ultrafast_models += 1;
+            let u_ok = ultra.is_none_or(|u| u == std_band);
+            let lu_ok = long_ultra.is_none_or(|lu| long_std.is_none_or(|ls| lu == ls));
+            if u_ok && lu_ok {
+                status.ultrafast_1x_models += 1;
+            }
+        }
+    }
+    status
+}
+
+pub fn plan_openai_fast_pricing_1x(
+    catalog: &Value,
+    include_ultrafast: bool,
+) -> Vec<(Vec<String>, Value)> {
+    let supported: std::collections::HashSet<&str> = catalog
+        .get("supportedBands")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_else(|| {
+            [
+                "standard",
+                "fast",
+                "ultrafast",
+                "long_standard",
+                "long_fast",
+                "long_ultrafast",
+            ]
+            .into_iter()
+            .collect()
+        });
+    let defaults = catalog
+        .get("defaults")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_object);
+    let overrides = catalog
+        .get("overrides")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_object);
+
+    let mut grouped: std::collections::BTreeMap<String, (Vec<String>, Value)> =
+        std::collections::BTreeMap::new();
+    for model in openai_pricing_models(catalog) {
+        let Some(std_band) = pricing_band(catalog, &model, "standard") else {
+            continue;
+        };
+        let long_std = pricing_band(catalog, &model, "long_standard");
+        let has_fast = pricing_band(catalog, &model, "fast").is_some();
+        let has_long_fast = pricing_band(catalog, &model, "long_fast").is_some();
+        let has_ultra = include_ultrafast && pricing_band(catalog, &model, "ultrafast").is_some();
+        let has_long_ultra =
+            include_ultrafast && pricing_band(catalog, &model, "long_ultrafast").is_some();
+        if !(has_fast || has_long_fast || has_ultra || has_long_ultra) {
+            continue;
+        }
+        let existing_ov = overrides.and_then(|m| m.get(&model));
+        let multiplier_bps = existing_ov
+            .and_then(|o| o.get("multiplierBps"))
+            .and_then(Value::as_u64)
+            .unwrap_or(10_000);
+        let mut bands = existing_ov
+            .and_then(|o| o.get("bands"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if !defaults.is_some_and(|d| d.contains_key(&model)) && !bands.contains_key("standard") {
+            bands.insert("standard".into(), std_band.clone());
+        }
+        let mut touched = false;
+        if has_fast && supported.contains("fast") {
+            bands.insert("fast".into(), std_band.clone());
+            touched = true;
+        }
+        if has_long_fast
+            && supported.contains("long_fast")
+            && let Some(ls) = long_std
+        {
+            bands.insert("long_fast".into(), ls.clone());
+            touched = true;
+        }
+        if has_ultra && supported.contains("ultrafast") {
+            bands.insert("ultrafast".into(), std_band.clone());
+            touched = true;
+        }
+        if has_long_ultra
+            && supported.contains("long_ultrafast")
+            && let Some(ls) = long_std
+        {
+            bands.insert("long_ultrafast".into(), ls.clone());
+            touched = true;
+        }
+        if !touched {
+            continue;
+        }
+        let next = json!({
+            "multiplierBps": multiplier_bps,
+            "bands": Value::Object(bands),
+        });
+        if existing_ov == Some(&next) {
+            continue;
+        }
+        let key = serde_json::to_string(&next).unwrap_or_default();
+        grouped
+            .entry(key)
+            .or_insert_with(|| (Vec::new(), next))
+            .0
+            .push(model);
+    }
+    grouped.into_values().collect()
+}
+
+pub fn plan_openai_fast_pricing_restore(
+    catalog: &Value,
+    include_ultrafast: bool,
+) -> (Vec<String>, Vec<(Vec<String>, Value)>) {
+    let defaults = catalog
+        .get("defaults")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_object);
+    let Some(overrides) = catalog
+        .get("overrides")
+        .and_then(|m| m.get("openai"))
+        .and_then(Value::as_object)
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut to_reset = Vec::new();
+    let mut grouped: std::collections::BTreeMap<String, (Vec<String>, Value)> =
+        std::collections::BTreeMap::new();
+    for (model, ov) in overrides {
+        let Some(orig_bands) = ov.get("bands").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut bands = orig_bands.clone();
+        let mut removed = bands.remove("fast").is_some() | bands.remove("long_fast").is_some();
+        if include_ultrafast {
+            removed |=
+                bands.remove("ultrafast").is_some() | bands.remove("long_ultrafast").is_some();
+        }
+        if !removed {
+            continue;
+        }
+        let multiplier_bps = ov
+            .get("multiplierBps")
+            .and_then(Value::as_u64)
+            .unwrap_or(10_000);
+        if bands.is_empty()
+            && multiplier_bps == 10_000
+            && defaults.is_some_and(|d| d.contains_key(model))
+        {
+            to_reset.push(model.clone());
+        } else {
+            let next = json!({
+                "multiplierBps": multiplier_bps,
+                "bands": Value::Object(bands),
+            });
+            let key = serde_json::to_string(&next).unwrap_or_default();
+            grouped
+                .entry(key)
+                .or_insert_with(|| (Vec::new(), next))
+                .0
+                .push(model.clone());
+        }
+    }
+    (to_reset, grouped.into_values().collect())
+}
+
+pub async fn get_pricing_catalog(host: &HostClient) -> Result<Value, PluginFault> {
+    admin(host, "GET", "/api/admin/settings/pricing", None).await
+}
+
+pub async fn update_pricing_models(
+    host: &HostClient,
+    provider: &str,
+    models: &[String],
+    change: Value,
+) -> Result<(), PluginFault> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    admin(
+        host,
+        "POST",
+        "/api/admin/settings/pricing/update",
+        Some(json!({
+            "provider": provider,
+            "models": models,
+            "change": change,
+        })),
+    )
+    .await?;
+    Ok(())
+}
+
 /// 面向指定账户即时发送自定义提示词并当场返回正文、思考过程与原始报错；
 /// 不入检测队列、不写健康时间线、不触发移组或改名。
 pub async fn prompt_test_one(host: &HostClient, params: &PromptTestParams<'_>) -> PromptTestResult {
@@ -3507,6 +3783,80 @@ impl StreamResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_pricing_1x_plan_and_restore_preserve_custom_bands_and_multiplier() {
+        let catalog = json!({
+            "supportedBands": {
+                "openai": ["standard", "fast", "ultrafast", "long_standard", "long_fast", "long_ultrafast"]
+            },
+            "defaults": {
+                "openai": {
+                    "gpt-6.3-astra": {
+                        "multiplierBps": 10000,
+                        "bands": {
+                            "standard": {"input": "2.5", "output": "15", "cacheRead": "0.25", "cacheWrite": "0"},
+                            "fast": {"input": "5", "output": "30", "cacheRead": "0.5", "cacheWrite": "0"},
+                            "long_standard": {"input": "5", "output": "22.5", "cacheRead": "0.5", "cacheWrite": "0"},
+                            "long_fast": {"input": "10", "output": "45", "cacheRead": "1", "cacheWrite": "0"}
+                        }
+                    },
+                    "gpt-5.6-sol": {
+                        "multiplierBps": 10000,
+                        "bands": {
+                            "standard": {"input": "1.25", "output": "10", "cacheRead": "0.125", "cacheWrite": "0"},
+                            "fast": {"input": "2.5", "output": "20", "cacheRead": "0.25", "cacheWrite": "0"}
+                        }
+                    }
+                }
+            },
+            "synced": {},
+            "overrides": {
+                "openai": {
+                    "gpt-5.6-sol": {
+                        "multiplierBps": 12000,
+                        "bands": {
+                            "standard": {"input": "1.5", "output": "12", "cacheRead": "0.15", "cacheWrite": "0"}
+                        }
+                    }
+                }
+            }
+        });
+        let st = analyze_openai_fast_pricing(&catalog);
+        assert_eq!(st.total_fast_models, 2);
+        assert_eq!(st.fast_1x_models, 0);
+
+        let updates = plan_openai_fast_pricing_1x(&catalog, false);
+        assert_eq!(updates.len(), 2);
+        let astra = updates
+            .iter()
+            .find(|(ms, _)| ms.contains(&"gpt-6.3-astra".to_owned()))
+            .unwrap();
+        assert_eq!(astra.1["bands"]["fast"]["input"], "2.5");
+        assert_eq!(astra.1["bands"]["long_fast"]["input"], "5");
+        let sol = updates
+            .iter()
+            .find(|(ms, _)| ms.contains(&"gpt-5.6-sol".to_owned()))
+            .unwrap();
+        assert_eq!(sol.1["multiplierBps"], 12000);
+        assert_eq!(sol.1["bands"]["standard"]["input"], "1.5");
+        assert_eq!(sol.1["bands"]["fast"]["input"], "1.5");
+
+        let mut after = catalog.clone();
+        after["overrides"]["openai"]["gpt-6.3-astra"] = astra.1.clone();
+        after["overrides"]["openai"]["gpt-5.6-sol"] = sol.1.clone();
+        let st2 = analyze_openai_fast_pricing(&after);
+        assert_eq!(st2.fast_1x_models, 2);
+        assert_eq!(st2.fast_overridden_models, 2);
+
+        let (to_reset, to_replace) = plan_openai_fast_pricing_restore(&after, false);
+        assert_eq!(to_reset, vec!["gpt-6.3-astra"]);
+        assert_eq!(to_replace.len(), 1);
+        assert_eq!(to_replace[0].0, vec!["gpt-5.6-sol"]);
+        assert_eq!(to_replace[0].1["multiplierBps"], 12000);
+        assert!(to_replace[0].1["bands"].get("fast").is_none());
+        assert_eq!(to_replace[0].1["bands"]["standard"]["input"], "1.5");
+    }
 
     #[test]
     fn stream_response_preserves_raw_text_reasoning_usage_and_model_for_prompt_test() {

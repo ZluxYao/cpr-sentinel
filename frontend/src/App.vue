@@ -28,7 +28,7 @@ import { copyText } from './clipboard'
 import { createRequestId } from './request-id'
 import { useVisibleArea } from './visible-area'
 import { detectionMethodLabels, detectionMethodsOf, detectionModel, usesDetectionMethod } from './types'
-import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, FastModeConfig, FastModeTier, Group, Job, OutboundProxy, PromptTestResult, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
+import type { Account, AccountHealthView, AccountTimelineDetail, AudioSignal, Banks, Config, DetectionConfig, ErrorTrigger, FastModeConfig, FastModeTier, FastPricingStatus, Group, Job, OutboundProxy, PromptTestResult, Report, ScheduleStates, SiwcSlotView, SiwcStatus, TodayUsageMode, TriggerCode, WeComState, WeightConfig } from './types'
 
 type Tone = 'success' | 'danger' | 'warning' | 'info' | 'primary' | 'neutral'
 type Diagnostics = NonNullable<Report['attempts'][number]['diagnostics']>
@@ -1405,6 +1405,10 @@ const fastModeToolbarSummary = computed(() => {
 const fastModeOpen = ref(false)
 const fastModeDraft = ref<FastModeConfig>(defaultFastModeConfig())
 const fastModeError = ref('')
+const fastPricingStatus = ref<FastPricingStatus | null>(null)
+const fastPricingBusy = ref<'' | 'status' | 'apply_1x' | 'restore'>('')
+const fastPricingIncludeUltra = ref(false)
+const fastPricingNote = ref('')
 const fastModeAllTierCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const a of accounts.value) {
@@ -1437,8 +1441,45 @@ function openFastModeDialog() {
     accounts: { ...(src?.accounts ?? {}) },
   }
   fastModeOpen.value = true
+  fastPricingNote.value = ''
+  void loadFastPricingStatus()
 }
-function applyFastModeModalPreset(kind: 'team_fast' | 'team_ultrafast' | 'all_default') {
+async function loadFastPricingStatus() {
+  fastPricingBusy.value = 'status'
+  try {
+    const res = await api.fastModePricing('status')
+    fastPricingStatus.value = res.status
+  } catch (e) {
+    fastModeError.value = (e as Error).message
+  } finally {
+    if (fastPricingBusy.value === 'status') fastPricingBusy.value = ''
+  }
+}
+async function runFastPricingAction(action: 'apply_1x' | 'restore') {
+  if (fastPricingBusy.value) return
+  fastModeError.value = ''
+  fastPricingNote.value = ''
+  fastPricingBusy.value = action
+  try {
+    const res = await api.fastModePricing(action, fastPricingIncludeUltra.value)
+    fastPricingStatus.value = res.status
+    if (action === 'apply_1x') {
+      fastPricingNote.value = res.updated > 0
+        ? `已将 ${res.updated} 个 OpenAI 模型的 Fast 档位设为 1x 标准价（当前 ${res.status.fast1xModels}/${res.status.totalFastModels} 个 1x）。`
+        : `全部 ${res.status.totalFastModels} 个 OpenAI Fast 模型均已是 1x 标准价。`
+    } else {
+      const changed = res.updated + res.reset
+      fastPricingNote.value = changed > 0
+        ? `已恢复 ${changed} 个 OpenAI 模型的官方 Fast 价格（其他自定义单价与倍率已保留）。`
+        : '当前没有需要恢复的 Fast 价格覆盖。'
+    }
+  } catch (e) {
+    fastModeError.value = (e as Error).message
+  } finally {
+    fastPricingBusy.value = ''
+  }
+}
+function applyFastModeModalPreset(kind: 'team_fast' | 'team_fast_strict' | 'team_ultrafast' | 'all_default') {
   fastModeError.value = ''
   const base: Record<string, FastModeTier> = {
     team5x: 'default', team: 'default', pro500: 'default', pro200: 'default', pro100: 'default', pro: 'default', plus: 'default', go: 'default', free: 'default', unknown: 'default',
@@ -1447,14 +1488,28 @@ function applyFastModeModalPreset(kind: 'team_fast' | 'team_ultrafast' | 'all_de
     fastModeDraft.value.enabled = true
     base.team5x = 'fast'
     base.team = 'fast'
+    fastModeDraft.value.defaultMode = 'default'
+  } else if (kind === 'team_fast_strict') {
+    fastModeDraft.value.enabled = true
+    base.team5x = 'fast'
+    base.team = 'fast'
+    base.pro500 = 'disabled'
+    base.pro200 = 'disabled'
+    base.pro100 = 'disabled'
+    base.pro = 'disabled'
+    base.plus = 'disabled'
+    base.go = 'disabled'
+    base.free = 'disabled'
+    fastModeDraft.value.defaultMode = 'disabled'
   } else if (kind === 'team_ultrafast') {
     fastModeDraft.value.enabled = true
     base.team5x = 'ultrafast'
     base.team = 'ultrafast'
+    fastModeDraft.value.defaultMode = 'default'
   } else {
     fastModeDraft.value.enabled = false
+    fastModeDraft.value.defaultMode = 'default'
   }
-  fastModeDraft.value.defaultMode = 'default'
   fastModeDraft.value.tiers = base
 }
 async function submitFastModeDialog() {
@@ -3422,7 +3477,8 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
           在 CPR 选定上游账号后自动改写 OpenAI 请求体 <code>service_tier</code>，<b>所有下游用户照常走「正常」分组，无需修改任何 Key 分组权限</b>。未命中的套餐（如 Plus / Pro）原样透传不加加速。
         </p>
         <div class="region-presets">
-          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_fast')">仅 Team 开 Fast（推荐）</button>
+          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_fast_strict')">仅 Team 开 Fast + 其他禁 Fast（推荐）</button>
+          <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_fast')">仅 Team 开 Fast</button>
           <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('team_ultrafast')">仅 Team 开 Ultrafast</button>
           <button type="button" class="region-preset-btn" @click="applyFastModeModalPreset('all_default')">全部关闭</button>
         </div>
@@ -3447,8 +3503,40 @@ onUnmounted(() => { disposed=true; toolbarObserver?.disconnect(); if(timer) clea
             生效预览：<b>{{ fastModeDraftPreview.fast }}</b> 个 Fast、<b>{{ fastModeDraftPreview.ultrafast }}</b> 个 Ultrafast<template v-if="fastModeDraftPreview.disabled">、<b>{{ fastModeDraftPreview.disabled }}</b> 个禁用</template><template v-if="Object.keys(fastModeDraft.accounts ?? {}).length">（含 {{ Object.keys(fastModeDraft.accounts ?? {}).length }} 个单号覆盖）</template>。
             也可点击任意账号行的「设置」单独覆盖某一个号。
           </template>
-          <template v-else>开启上方开关并保存后生效；若由 CPR 直接按档位给用户扣费且不想涨价，请同步核对 CPR 价格覆盖。</template>
+          <template v-else>开启上方开关并保存后生效。</template>
         </p>
+
+        <div class="fp-box">
+          <div class="fp-head">
+            <b>免费 Fast 1x 计费（CPR 模型定价）</b>
+            <span
+              v-if="fastPricingStatus"
+              class="pill sm tabular"
+              :class="fastPricingStatus.totalFastModels > 0 && fastPricingStatus.fast1xModels >= fastPricingStatus.totalFastModels ? 'tone-success' : 'tone-warning'"
+            >
+              <template v-if="fastPricingStatus.totalFastModels > 0 && fastPricingStatus.fast1xModels >= fastPricingStatus.totalFastModels">
+                已全部 1x（{{ fastPricingStatus.fast1xModels }}/{{ fastPricingStatus.totalFastModels }} 模型）
+              </template>
+              <template v-else>
+                当前 1x：{{ fastPricingStatus.fast1xModels }}/{{ fastPricingStatus.totalFastModels }} 模型（其余按双倍计费）
+              </template>
+            </span>
+            <span v-else class="pill sm tone-neutral">{{ fastPricingBusy === 'status' ? '读取定价中…' : '未读取' }}</span>
+          </div>
+          <div class="fp-actions">
+            <ZButton size="small" type="primary" variant="plain" :loading="fastPricingBusy === 'apply_1x'" :disabled="!!fastPricingBusy || busy" @click="runFastPricingAction('apply_1x')">
+              一键将 Fast 设为 1x 标准价
+            </ZButton>
+            <ZButton size="small" :loading="fastPricingBusy === 'restore'" :disabled="!!fastPricingBusy || busy || !fastPricingStatus?.fastOverriddenModels" @click="runFastPricingAction('restore')">
+              恢复官方 Fast 价格
+            </ZButton>
+            <ZCheckbox v-model="fastPricingIncludeUltra" :disabled="!!fastPricingBusy" label="同时含 Ultrafast" />
+          </div>
+          <p v-if="fastPricingNote" class="fp-note">{{ fastPricingNote }}</p>
+          <p class="help">
+            将 CPR 中所有 OpenAI 模型的 <code>fast / long_fast</code> 档位单价同步为 <code>standard / long_standard</code>：发往上游仍是 <code>priority</code> 真实加速，但 CPR 计费账本、下游扣费及哨兵已用金额均按 <b>1 倍标准价</b> 算（保留其他自定义单价与倍率）。CPR 定价覆盖按模型全局生效，建议配合上方「仅 Team 开 Fast + 其他禁 Fast」使用。
+          </p>
+        </div>
       </div>
       <template #footer>
         <div class="dlg-footer-stack">

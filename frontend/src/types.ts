@@ -770,5 +770,20 @@ export interface PromptTestResponse {
   reasoningEffort: string
   results: PromptTestResult[]
 }
+export interface FastPricingStatus {
+  totalFastModels: number
+  fast1xModels: number
+  totalUltrafastModels: number
+  ultrafast1xModels: number
+  fastOverriddenModels: number
+  sampleModels: string[]
+}
+export interface FastPricingResponse {
+  ok: boolean
+  action: 'status' | 'apply_1x' | 'restore'
+  updated: number
+  reset: number
+  status: FastPricingStatus
+}
 export interface Bridge { version: number; theme: string; request(input: { method: string; path: string; query?: string; contentType?: string; body?: string }): Promise<{ status: number; contentType: string; body: ArrayBuffer }> }
 declare global { interface Window { codexProxyPlugin?: Bridge } }

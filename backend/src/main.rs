@@ -109,6 +109,7 @@ fn registration() -> ManagementRegistration {
         ("POST", "api/naming/apply"),
         ("POST", "api/weights/apply"),
         ("POST", "api/fast-mode/account"),
+        ("POST", "api/fast-mode/pricing"),
         ("GET", "api/siwc/status"),
         ("POST", "api/siwc/action"),
         ("POST", "api/subscriptions/sync"),
@@ -1314,6 +1315,79 @@ async fn handle(
             "skipped": skipped,
             "updatedWeights": applied_weights,
             "weights": weights_cfg,
+        }));
+    }
+    if route == ("POST", "api/fast-mode/pricing") {
+        let body: Value = if call.payload.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&call.payload)
+                .map_err(|_| host::fault("请求正文必须是有效的 JSON"))?
+        };
+        let action = body["action"].as_str().unwrap_or("status").trim();
+        let include_ultrafast = body["includeUltrafast"].as_bool().unwrap_or(false);
+        let catalog = host::get_pricing_catalog(h).await?;
+        let mut updated = 0usize;
+        let mut reset_count = 0usize;
+        match action {
+            "status" => {
+                let st = host::analyze_openai_fast_pricing(&catalog);
+                return Ok(json!({
+                    "ok": true,
+                    "action": "status",
+                    "updated": 0,
+                    "reset": 0,
+                    "status": st,
+                }));
+            }
+            "apply_1x" => {
+                let batches = host::plan_openai_fast_pricing_1x(&catalog, include_ultrafast);
+                for (models, pricing) in batches {
+                    let count = models.len();
+                    host::update_pricing_models(
+                        h,
+                        "openai",
+                        &models,
+                        json!({"action": "replace", "pricing": pricing}),
+                    )
+                    .await?;
+                    updated += count;
+                }
+            }
+            "restore" => {
+                let (to_reset, to_replace) =
+                    host::plan_openai_fast_pricing_restore(&catalog, include_ultrafast);
+                if !to_reset.is_empty() {
+                    reset_count += to_reset.len();
+                    host::update_pricing_models(h, "openai", &to_reset, json!({"action": "reset"}))
+                        .await?;
+                }
+                for (models, pricing) in to_replace {
+                    let count = models.len();
+                    host::update_pricing_models(
+                        h,
+                        "openai",
+                        &models,
+                        json!({"action": "replace", "pricing": pricing}),
+                    )
+                    .await?;
+                    updated += count;
+                }
+            }
+            _ => {
+                return Err(host::fault(
+                    "不支持的 Fast 计费操作（仅支持 status / apply_1x / restore）",
+                ));
+            }
+        }
+        let refreshed = host::get_pricing_catalog(h).await?;
+        let st = host::analyze_openai_fast_pricing(&refreshed);
+        return Ok(json!({
+            "ok": true,
+            "action": action,
+            "updated": updated,
+            "reset": reset_count,
+            "status": st,
         }));
     }
     if route == ("POST", "api/fast-mode/account") {
@@ -2599,6 +2673,7 @@ mod tests {
             ("POST", "api/accounts/prompt-test"),
             ("POST", "api/weights/apply"),
             ("POST", "api/fast-mode/account"),
+            ("POST", "api/fast-mode/pricing"),
             ("GET", "api/siwc/status"),
             ("POST", "api/siwc/action"),
             ("POST", "api/move-normal"),
